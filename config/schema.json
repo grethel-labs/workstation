@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "workstation scaffold example",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "service",
+    "environment"
+  ],
+  "properties": {
+    "service": {
+      "const": "workstation"
+    },
+    "environment": {
+      "const": "example"
+    }
+  }
+}
