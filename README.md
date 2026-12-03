@@ -5,21 +5,19 @@
 
 # workstation
 
-Deploys configurable Linux workstation VMs with FreeIPA identities and encrypted desktop streaming. Supports Proxmox and libvirt with selectable, externally enforced home-network access.
+This repository is the place for the configuration, the [OpsTend](https://github.com/grethel-labs/opstend) adapter and the tests for running Linux workstation VMs with desktop streaming in a fleet. Today it contains only a scaffold: a service contract and a validator for an example configuration.
 
-[Architecture](docs/architecture.md) · [Quickstart](#quickstart) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+[Quickstart](#quickstart) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
-**Status: initial scaffold.** No deployment or operational service is implemented or tested.
+**Status: initial scaffold.** Nothing is deployed by this repository. No service and no OpsTend adapter is implemented or tested.
 
 ## Purpose and boundaries
 
-The local workstation will use IPA identities and Sunshine; a MacBook will connect through NetBird and Moonlight. Streaming requires explicit VPN rules. Host and router rules must enforce isolated, selected_targets or full_lan; none automatically exports a LAN route to VPN clients.
+A workstation is a Linux VM on Proxmox VE or libvirt with FreeIPA identities, whose desktop is streamed with Sunshine to a Moonlight client over a VPN. This repository contains no VM definition, no enrollment and no streaming configuration. No upstream software is bundled or pinned here.
 
-See the [target architecture](docs/architecture.md). Planned upstream projects: Proxmox VE, libvirt, FreeIPA, Sunshine, Moonlight, NetBird. Upstream selections and versions are not bundled or pinned here.
+## What exists
 
-## Capabilities and targets
-
-Implemented: local example validation and scaffold checks only. Planned: VM provisioning, enrollment, streaming and externally enforced LAN access profiles. No deployment target is currently supported or tested. Planned targets: Proxmox VE and libvirt Linux VMs.
+`./bin/service` implements `validate` and `status` for the example configuration. `plan`, `apply`, `health`, `backup`, `restore`, `upgrade` and `destroy` answer `not_implemented` (exit code 3). No deployment target is supported or tested.
 
 ## Quickstart
 
@@ -39,9 +37,9 @@ Secret values must be resolved from protected references at runtime, never store
 
 ## Documentation and related projects
 
-[Architecture source and export](docs/architecture.md) · [Branding](docs/branding.md) · [Operations](docs/operations/README.md) · [Service contract](docs/contract.md) · [OpsTend integration](integration/opstend/README.md)
+[Service contract](docs/contract.md) · [Deployment](deploy/README.md) · [Operations](docs/operations/README.md) · [OpsTend integration](integration/opstend/README.md) · [Branding](docs/branding.md)
 
-Related: [directory](https://github.com/grethel-labs/directory) · [gateway](https://github.com/grethel-labs/gateway) · [OpsTend](https://github.com/grethel-labs/opstend). Their future integration is not implemented here.
+Related: [directory](https://github.com/grethel-labs/directory) · [gateway](https://github.com/grethel-labs/gateway) · [OpsTend](https://github.com/grethel-labs/opstend). No integration with them is implemented here.
 
 ## Development and license
 
