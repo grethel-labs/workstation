@@ -1,0 +1,16 @@
+@startuml
+title Purpose – none of this is implemented in this repository
+actor "Person" as person
+node "Moonlight client" as client
+cloud "VPN\n(gateway)" as vpn
+node "Proxmox VE or libvirt host" as host {
+  node "Linux workstation VM" as vm {
+    component "Sunshine\nstreams the desktop" as sunshine
+  }
+}
+node "FreeIPA\n(directory)" as ipa
+person --> client
+client --> vpn
+vpn --> sunshine : desktop stream
+vm ..> ipa : Linux identities
+@enduml
