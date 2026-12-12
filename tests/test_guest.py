@@ -1,0 +1,214 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from workstation.config import load_config  # noqa: E402
+from workstation.guest import Guest, guest_document  # noqa: E402
+from workstation.ssh import SshRunner  # noqa: E402
+
+PROVISION = ROOT / 'guest/provision.py'
+
+
+def document(**over):
+    doc = {
+        'address': '10.0.0.80',
+        'users': [
+            {'name': 'anna', 'password': 'pw-anna-123', 'console': True, 'browser': False},
+            {'name': 'ben', 'password': 'pw-ben-456', 'console': False, 'browser': True},
+            {'name': 'carl', 'password': 'pw-carl-789', 'console': False, 'browser': True},
+        ],
+        'screens': 1,
+        'browser': {'enabled': True, 'allowed_networks': ['10.0.0.0/24', 'fd00::/64'], 'tls_cert': None, 'tls_key': None},
+        'stream': {'enabled': True, 'allowed_networks': ['192.168.5.0/24']},
+        'source_network': '10.0.9.0/24',
+    }
+    doc.update(over)
+    return doc
+
+
+class ProvisionDryRun(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / 'root'
+        self.log = Path(self.tmp.name) / 'commands.log'
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_provision(self, doc, *args):
+        env = dict(os.environ, WS_GUEST_ROOT=str(self.root), WS_GUEST_DRYRUN='1', WS_GUEST_CMDLOG=str(self.log))
+        p = subprocess.run([sys.executable, str(PROVISION), *args], input=json.dumps(doc), capture_output=True,
+                           text=True, env=env)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        return json.loads(p.stdout.strip().splitlines()[-1])
+
+    def commands(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def read(self, path):
+        return (self.root / path.lstrip('/')).read_text()
+
+    def exists(self, path):
+        return (self.root / path.lstrip('/')).exists()
+
+    def snapshot(self):
+        return {str(p.relative_to(self.root)): p.read_bytes() for p in sorted(self.root.rglob('*')) if p.is_file()}
+
+    def test_users_and_passwords(self):
+        self.run_provision(document())
+        cmds = self.commands()
+        for name in ('anna', 'ben', 'carl'):
+            add = [c for c in cmds if c['argv'][:1] == ['useradd'] and c['argv'][-1] == name]
+            self.assertEqual(len(add), 1, name)
+            self.assertIn('render,video,input,ssl-cert', add[0]['argv'])
+        chpasswd = [c for c in cmds if c['argv'] == ['chpasswd']]
+        self.assertEqual(len(chpasswd), 1)
+        self.assertEqual(chpasswd[0]['stdin'], 'anna:pw-anna-123\nben:pw-ben-456\ncarl:pw-carl-789\n')
+        for c in cmds:
+            for pw in ('pw-anna-123', 'pw-ben-456', 'pw-carl-789'):
+                self.assertFalse(any(pw in a for a in c['argv']), c)
+
+    def test_console_user(self):
+        self.run_provision(document())
+        conf = self.read('/etc/lightdm/lightdm.conf.d/50-workstation.conf')
+        self.assertIn('autologin-user=anna', conf)
+        self.assertIn('autologin-session=xfce', conf)
+        sun = self.read('/home/anna/.config/sunshine/sunshine.conf')
+        for line in ('capture = x11', 'encoder = software', 'channels = 2', 'origin_web_ui_allowed = pc'):
+            self.assertIn(line, sun)
+        self.assertIn('sunshine.service', self.read('/home/anna/.config/autostart/workstation-sunshine.desktop'))
+        self.assertFalse(self.exists('/etc/workstation/kasm/anna.env'))
+
+    def test_browser_sessions(self):
+        result = self.run_provision(document())
+        self.assertEqual(self.read('/etc/workstation/kasm/ben.env'), 'WS_DISPLAY=10\n')
+        self.assertEqual(self.read('/etc/workstation/kasm/carl.env'), 'WS_DISPLAY=11\n')
+        ben = self.read('/home/ben/.vnc/kasmvnc.yaml')
+        self.assertIn('websocket_port: 8443', ben)
+        self.assertIn('require_ssl: true', ben)
+        self.assertIn('pem_certificate: /etc/workstation/tls/cert.pem', ben)
+        self.assertIn('websocket_port: 8444', self.read('/home/carl/.vnc/kasmvnc.yaml'))
+        self.assertIn('MESA_VK_WSI_DEBUG=sw', self.read('/home/ben/.vnc/xstartup'))
+        unit = self.read('/etc/systemd/system/workstation-kasm@.service')
+        self.assertIn('User=%i', unit)
+        self.assertIn('-hw3d -drinode /dev/dri/renderD128', unit)
+        kasmpw = [c for c in self.commands() if c['argv'][:1] == ['runuser'] and 'kasmvncpasswd' in c['argv']]
+        self.assertEqual([c['stdin'] for c in kasmpw], ['pw-ben-456\npw-ben-456\n', 'pw-carl-789\npw-carl-789\n'])
+        self.assertEqual([(k['user'], k['port']) for k in result['kasm']], [('ben', 8443), ('carl', 8444)])
+        enabled = [c['argv'] for c in self.commands() if c['argv'][:2] == ['systemctl', 'enable']]
+        self.assertIn(['systemctl', 'enable', '--now', 'workstation-kasm@ben.service'], enabled)
+
+    def test_console_user_with_browser(self):
+        doc = document()
+        doc['users'][0]['browser'] = True
+        result = self.run_provision(doc)
+        self.assertEqual([k['user'] for k in result['kasm']], ['anna', 'ben', 'carl'])
+
+    def test_sunshine_credentials_before_passwords_once(self):
+        self.run_provision(document())
+        argvs = [c['argv'] for c in self.commands()]
+        creds = [i for i, a in enumerate(argvs) if '--creds' in a]
+        passwd = argvs.index(['chpasswd'])
+        self.assertEqual(len(creds), 1)
+        self.assertLess(creds[0], passwd)
+        self.assertEqual(argvs[creds[0]][:4], ['runuser', '-u', 'anna', '--'])
+        stored = self.read('/etc/workstation/sunshine-admin').splitlines()
+        self.assertEqual(stored[0], 'admin')
+        self.assertEqual(oct((self.root / 'etc/workstation/sunshine-admin').stat().st_mode & 0o777), '0o600')
+        self.log.unlink()
+        self.run_provision(document())
+        self.assertFalse(any('--creds' in c['argv'] for c in self.commands()))
+
+    def test_firewall(self):
+        self.run_provision(document())
+        nft = self.read('/etc/nftables.conf')
+        self.assertIn('policy drop', nft)
+        self.assertIn('ip saddr 10.0.9.0/24 tcp dport 22 accept', nft)
+        self.assertIn('ip saddr 10.0.0.0/24 tcp dport { 8443, 8444 } accept', nft)
+        self.assertIn('ip6 saddr fd00::/64 tcp dport { 8443, 8444 } accept', nft)
+        self.assertIn('ip saddr 192.168.5.0/24 tcp dport { 47984, 47989, 48010 } accept', nft)
+        self.assertIn('ip saddr 192.168.5.0/24 udp dport { 47998-48000, 48002, 48010 } accept', nft)
+        self.assertNotIn('47990', nft)
+
+    def test_stream_off_no_sunshine(self):
+        doc = document(stream={'enabled': False, 'allowed_networks': []})
+        result = self.run_provision(doc)
+        self.assertFalse(self.exists('/home/anna/.config/autostart/workstation-sunshine.desktop'))
+        self.assertNotIn('47984', self.read('/etc/nftables.conf'))
+        self.assertFalse(result['sunshine'])
+
+    def test_packages(self):
+        self.run_provision(document())
+        apt = next(c['argv'] for c in self.commands() if c['argv'][:2] == ['apt-get', 'install'])
+        for pkg in ('xfce4', 'lightdm', 'qemu-guest-agent', 'pipewire-pulse', 'nftables', 'mesa-vulkan-drivers', 'openssl'):
+            self.assertIn(pkg, apt)
+        downloads = [c['argv'] for c in self.commands() if c['argv'][:1] == ['download']]
+        self.assertEqual(len(downloads), 2)
+        enabled = [c['argv'] for c in self.commands() if c['argv'][:2] == ['systemctl', 'enable']]
+        self.assertIn(['systemctl', 'enable', '--now', 'qemu-guest-agent.service'], enabled)
+
+    def test_self_signed_certificate(self):
+        self.run_provision(document())
+        gen = [c['argv'] for c in self.commands() if c['argv'][:2] == ['openssl', 'req']]
+        self.assertEqual(len(gen), 1)
+        self.assertIn('subjectAltName=IP:10.0.0.80', gen[0])
+
+    def test_given_certificate(self):
+        doc = document()
+        doc['browser']['tls_cert'] = '-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n'
+        doc['browser']['tls_key'] = '-----BEGIN PRIVATE KEY-----\nY\n-----END PRIVATE KEY-----\n'
+        self.run_provision(doc)
+        self.assertIn('BEGIN CERTIFICATE', self.read('/etc/workstation/tls/cert.pem'))
+        self.assertEqual(oct((self.root / 'etc/workstation/tls/key.pem').stat().st_mode & 0o777), '0o640')
+        self.assertFalse([c for c in self.commands() if c['argv'][:2] == ['openssl', 'req']])
+
+    def test_idempotent(self):
+        self.run_provision(document())
+        first = self.snapshot()
+        self.run_provision(document())
+        self.assertEqual(first, self.snapshot())
+
+    def test_bad_document(self):
+        env = dict(os.environ, WS_GUEST_ROOT=str(self.root), WS_GUEST_DRYRUN='1', WS_GUEST_CMDLOG=str(self.log))
+        bad = document()
+        bad['users'][0]['name'] = 'x;rm'
+        p = subprocess.run([sys.executable, str(PROVISION)], input=json.dumps(bad), capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 2)
+
+
+class GuestClientTest(unittest.TestCase):
+    def setUp(self):
+        self.cfg = load_config(ROOT / 'examples/config.json')
+        for name, value in (('WS_PW_ANNA', 'pw-anna-123'), ('WS_PW_BEN', 'pw-ben-456'), ('WS_PW_CARLA', 'pw-carla-1')):
+            os.environ[name] = value
+
+    def test_document(self):
+        ws = self.cfg.workstations[0]
+        doc = guest_document(ws, self.cfg.provisioning)
+        self.assertEqual(doc['address'], '10.0.0.80')
+        self.assertEqual(doc['users'][0], {'name': 'anna', 'password': 'pw-anna-123', 'console': True, 'browser': False})
+        self.assertEqual(doc['source_network'], '10.0.0.0/24')
+        self.assertIsNone(doc['browser']['tls_cert'])
+
+    def test_provision_passes_secrets_on_stdin(self):
+        runner = mock.create_autospec(SshRunner, instance=True)
+        runner.run.return_value = '{"kasm": [], "sunshine": true}\n'
+        Guest(runner).provision(self.cfg.workstations[0], self.cfg.provisioning)
+        runner.copy.assert_called_once()
+        cmd, = [c for c in runner.run.call_args_list if 'provision.py' in ' '.join(c[0][0])]
+        self.assertEqual(cmd[0][0], ['sudo', 'python3', '/var/lib/workstation/guest/provision.py', 'apply'])
+        self.assertIn('pw-anna-123', cmd[1]['stdin'])
+        for call in runner.run.call_args_list:
+            self.assertFalse(any('pw-' in a for a in call[0][0]))
+
+
+if __name__ == '__main__':
+    unittest.main()

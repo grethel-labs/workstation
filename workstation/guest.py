@@ -1,0 +1,76 @@
+"""Provision and check a workstation guest over SSH as wsadmin."""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+from .config import Provisioning, Workstation
+from .ssh import RemoteError, SshRunner
+
+GUEST_DIR = Path(__file__).resolve().parents[1] / 'guest'
+REMOTE_DIR = '/var/lib/workstation'
+
+
+def guest_document(ws: Workstation, prov: Provisioning) -> dict:
+    """The JSON document provision.py reads on stdin; resolves the secrets."""
+    return {
+        'address': ws.address,
+        'users': [{'name': u.name, 'password': u.password.resolve(), 'console': u.console, 'browser': u.browser}
+                  for u in ws.users],
+        'screens': ws.screens,
+        'browser': {'enabled': ws.browser.enabled, 'allowed_networks': ws.browser.allowed_networks,
+                    'tls_cert': ws.browser.tls_cert.resolve() if ws.browser.tls_cert else None,
+                    'tls_key': ws.browser.tls_key.resolve() if ws.browser.tls_key else None},
+        'stream': {'enabled': ws.stream.enabled, 'allowed_networks': ws.stream.allowed_networks},
+        'source_network': prov.source_network,
+    }
+
+
+def _json(out: str) -> dict:
+    lines = out.strip().splitlines()
+    try:
+        return json.loads(lines[-1]) if lines else {}
+    except ValueError:
+        raise RemoteError(f'guest answer is not JSON: {out[-200:]}') from None
+
+
+class Guest:
+    def __init__(self, runner: SshRunner) -> None:
+        self.runner = runner
+
+    def wait_ready(self, timeout: float = 900) -> None:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                self.runner.run(['cloud-init', 'status', '--wait'], timeout=max(30.0, deadline - time.monotonic()))
+                return
+            except RemoteError as exc:
+                if time.monotonic() > deadline:
+                    raise RemoteError(f'guest not ready within {int(timeout)} s: {exc}') from None
+                time.sleep(10)
+
+    def _upload(self) -> None:
+        self.runner.run(['sudo', 'install', '-d', '-o', 'wsadmin', '-m', '0755', REMOTE_DIR])
+        self.runner.run(['rm', '-rf', f'{REMOTE_DIR}/guest'])
+        self.runner.copy(GUEST_DIR, f'{REMOTE_DIR}/guest')
+
+    def provision(self, ws: Workstation, prov: Provisioning) -> dict:
+        self._upload()
+        doc = json.dumps(guest_document(ws, prov))
+        try:
+            out = self.runner.run(['sudo', 'python3', f'{REMOTE_DIR}/guest/provision.py', 'apply'], stdin=doc, timeout=3600)
+        except RemoteError as exc:
+            try:
+                detail = _json(exc.stdout).get('error')
+            except RemoteError:
+                detail = None
+            raise RemoteError(f'{ws.name}: provisioning failed: {detail or exc}') from None
+        return _json(out)
+
+    def health(self) -> dict:
+        return _json(self.runner.run(['sudo', 'python3', f'{REMOTE_DIR}/guest/provision.py', 'health'], timeout=120))
+
+    def sunshine_accept(self, pin: str, name: str) -> dict:
+        return _json(self.runner.run(['sudo', 'python3', f'{REMOTE_DIR}/guest/provision.py', 'sunshine-accept', pin, name],
+                                     timeout=150))

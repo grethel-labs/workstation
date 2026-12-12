@@ -1,0 +1,465 @@
+#!/usr/bin/env python3
+"""Set up a workstation guest (Ubuntu 26.04). Run as root; reads one JSON document on stdin.
+
+    provision.py apply                 set up users, GPU console, browser sessions, Sunshine, firewall
+    provision.py health                report what runs (JSON)
+    provision.py sunshine-accept PIN NAME   accept a pending Moonlight pairing
+
+Idempotent: files are rewritten only when their content changes. Secrets (passwords, TLS
+key) arrive on stdin and are handed to tools on stdin, never as arguments.
+WS_GUEST_ROOT and WS_GUEST_DRYRUN=1 (with WS_GUEST_CMDLOG) are for tests.
+"""
+from __future__ import annotations
+
+import hashlib
+import ipaddress
+import json
+import os
+import pwd
+import re
+import secrets
+import socket
+import ssl
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+ROOT = os.environ.get('WS_GUEST_ROOT', '')
+DRYRUN = os.environ.get('WS_GUEST_DRYRUN') == '1'
+CMDLOG = os.environ.get('WS_GUEST_CMDLOG')
+
+PACKAGES = ('xfce4', 'xfce4-terminal', 'xfce4-goodies', 'dbus-x11', 'lightdm', 'lightdm-gtk-greeter', 'xserver-xorg-core',
+            'xserver-xorg-input-libinput', 'mesa-utils', 'mesa-utils-bin', 'vulkan-tools', 'mesa-vulkan-drivers',
+            'pipewire', 'pipewire-pulse', 'wireplumber', 'nftables', 'qemu-guest-agent', 'openssl', 'curl',
+            'ca-certificates', 'ssl-cert')
+PINS = {
+    'kasmvnc': {
+        'version': '1.5.2',
+        'url': 'https://github.com/kasmtech/KasmVNC/releases/download/v1.5.2/kasmvncserver_ubuntu_resolute_1.5.2_amd64.deb',
+        'sha256': 'caaae8b563570cabed436914187b961f7b563f9e4473e3bb3b09d99e0fd3348d',
+        'package': 'kasmvncserver',
+    },
+    'sunshine': {
+        'version': '2026.914.233613',
+        'url': 'https://github.com/LizardByte/Sunshine/releases/download/v2026.914.233613/'
+               'sunshine_2026.914.233613-1+ubuntu26.04_amd64.deb',
+        'sha256': 'b8a8ceeeb2b3f30a18a994ad268c94e0c91170f33a864c7aad31eed927ad7d47',
+        'package': 'sunshine',
+    },
+}
+USER_RE = re.compile(r'^[a-z_][a-z0-9_-]{0,30}$')
+KASM_BASE_DISPLAY, KASM_BASE_PORT = 10, 8443
+SUNSHINE_TCP = (47984, 47989, 48010)
+SUNSHINE_UDP = ('47998-48000', '48002', '48010')
+TLS_DIR = '/etc/workstation/tls'
+GROUPS = 'render,video,input,ssl-cert'
+
+
+class Invalid(ValueError):
+    pass
+
+
+def p(path: str) -> Path:
+    return Path(ROOT + path)
+
+
+def run(argv: list[str], stdin: str | None = None, check: bool = True, user: str | None = None) -> str:
+    if user is not None:
+        argv = ['runuser', '-u', user, '--'] + argv
+    if DRYRUN:
+        if CMDLOG:
+            with open(CMDLOG, 'a') as f:
+                f.write(json.dumps({'argv': argv, 'stdin': stdin}) + '\n')
+        return ''
+    proc = subprocess.run(argv, input=stdin, capture_output=True, text=True,
+                          env=dict(os.environ, DEBIAN_FRONTEND='noninteractive'))
+    if check and proc.returncode != 0:
+        raise RuntimeError(f'{argv[0]} failed ({proc.returncode}): {proc.stderr.strip()[-400:]}')
+    return proc.stdout
+
+
+def write(path: str, content: str, mode: int = 0o644, owner: str | None = None) -> bool:
+    """Write when the content differs; return True when something changed."""
+    target = p(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    changed = not target.exists() or target.read_text() != content
+    if changed:
+        tmp = target.with_name(target.name + '.tmp')
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+        with os.fdopen(fd, 'w') as f:
+            f.write(content)
+        os.chmod(tmp, mode)
+        os.replace(tmp, target)
+    if owner is not None:
+        run(['chown', f'{owner}:{owner}', path])
+    return changed
+
+
+def user_exists(name: str) -> bool:
+    if DRYRUN:
+        return False
+    try:
+        pwd.getpwnam(name)
+        return True
+    except KeyError:
+        return False
+
+
+def home(name: str) -> str:
+    return f'/home/{name}'
+
+
+# --- validation -----------------------------------------------------------------------
+
+def validate(doc: dict) -> dict:
+    if not isinstance(doc, dict):
+        raise Invalid('document must be an object')
+    users = doc.get('users')
+    if not isinstance(users, list) or not users:
+        raise Invalid('users missing')
+    for u in users:
+        if not isinstance(u, dict) or not USER_RE.fullmatch(str(u.get('name', ''))) or u['name'] in ('root', 'wsadmin'):
+            raise Invalid('bad user name')
+        if not isinstance(u.get('password'), str) or not u['password'] or '\n' in u['password'] or ':' in u['name']:
+            raise Invalid(f'bad password for {u["name"]}')
+    ipaddress.ip_address(doc['address'])
+    for part in ('browser', 'stream'):
+        for net in doc[part].get('allowed_networks', []):
+            ipaddress.ip_network(net, strict=True)
+    ipaddress.ip_network(doc['source_network'], strict=True)
+    screens = int(doc.get('screens', 1))
+    if not 1 <= screens <= 4:
+        raise Invalid('screens out of range')
+    return doc
+
+
+# --- steps ----------------------------------------------------------------------------
+
+def install_packages() -> None:
+    run(['apt-get', 'update', '-q'])
+    run(['apt-get', 'install', '-y', '-q', *PACKAGES])
+    cache = '/var/cache/workstation'
+    p(cache).mkdir(parents=True, exist_ok=True)
+    for pin in PINS.values():
+        installed = '' if DRYRUN else run(['dpkg-query', '-W', '-f', '${Version}', pin['package']], check=False)
+        if installed.startswith(pin['version']):
+            continue
+        deb = f'{cache}/{pin["package"]}_{pin["version"]}.deb'
+        if DRYRUN:
+            run(['download', pin['url'], deb])
+        else:
+            with urllib.request.urlopen(pin['url'], timeout=120) as resp:  # noqa: S310 (fixed https URL)
+                data = resp.read()
+            digest = hashlib.sha256(data).hexdigest()
+            if digest != pin['sha256']:
+                raise RuntimeError(f'{pin["package"]} download has checksum {digest}, expected {pin["sha256"]}')
+            p(deb).write_bytes(data)
+        run(['apt-get', 'install', '-y', '-q', deb])
+    run(['systemctl', 'enable', '--now', 'qemu-guest-agent.service'])
+
+
+def create_users(users: list[dict]) -> None:
+    for u in users:
+        if user_exists(u['name']):
+            run(['usermod', '-aG', GROUPS, u['name']])
+        else:
+            run(['useradd', '--create-home', '--shell', '/bin/bash', '--groups', GROUPS, u['name']])
+
+
+def set_passwords(users: list[dict]) -> None:
+    run(['chpasswd'], stdin=''.join(f'{u["name"]}:{u["password"]}\n' for u in users))
+
+
+def sunshine_credentials(console: dict | None, doc: dict) -> None:
+    """Set random admin credentials for Sunshine's local API, once.
+
+    Sunshine takes new credentials only on its command line. This runs before any user
+    has a password or a session (first provisioning), so no one but root can see it.
+    """
+    creds = '/etc/workstation/sunshine-admin'
+    if console is None or not doc['stream']['enabled'] or p(creds).exists():
+        return
+    name = console['name']
+    p(f'{home(name)}/.config/sunshine').mkdir(parents=True, exist_ok=True)
+    run(['chown', '-R', f'{name}:{name}', f'{home(name)}/.config'])
+    password = secrets.token_urlsafe(24)
+    run(['sunshine', f'{home(name)}/.config/sunshine/sunshine.conf', '--creds', 'admin', password], user=name)
+    write(creds, f'admin\n{password}\n', 0o600)
+
+
+def setup_tls(doc: dict) -> str:
+    cert, key = f'{TLS_DIR}/cert.pem', f'{TLS_DIR}/key.pem'
+    b = doc['browser']
+    if b.get('tls_cert') and b.get('tls_key'):
+        write(cert, b['tls_cert'], 0o644)
+        write(key, b['tls_key'], 0o640)
+    elif not p(cert).exists():
+        p(TLS_DIR).mkdir(parents=True, exist_ok=True)
+        run(['openssl', 'req', '-x509', '-newkey', 'rsa:3072', '-nodes', '-days', '3650', '-subj',
+             f'/CN=workstation {doc["address"]}', '-addext', f'subjectAltName=IP:{doc["address"]}',
+             '-keyout', key, '-out', cert])
+    run(['chown', 'root:ssl-cert', key])
+    run(['chmod', '0640', key])
+    return cert
+
+
+def fingerprint(cert_path: str) -> str | None:
+    target = p(cert_path)
+    if not target.exists():
+        return None
+    try:
+        der = ssl.PEM_cert_to_DER_cert(target.read_text())
+    except ValueError:
+        return None
+    digest = hashlib.sha256(der).hexdigest().upper()
+    return ':'.join(digest[i:i + 2] for i in range(0, 64, 2))
+
+
+def setup_console(console: dict | None, doc: dict) -> bool:
+    lightdm = '/etc/lightdm/lightdm.conf.d/50-workstation.conf'
+    if console is None:
+        write(lightdm, '[Seat:*]\nuser-session=xfce\n')
+    else:
+        write(lightdm, f'[Seat:*]\nuser-session=xfce\nautologin-user={console["name"]}\nautologin-session=xfce\n'
+                       'autologin-user-timeout=0\n')
+    write('/etc/X11/default-display-manager', '/usr/sbin/lightdm\n')
+    run(['systemctl', 'set-default', 'graphical.target'])
+    run(['systemctl', 'enable', 'lightdm.service'])
+    stream = doc['stream']['enabled'] and console is not None
+    if console is None:
+        return False
+    name = console['name']
+    autostart = f'{home(name)}/.config/autostart/workstation-sunshine.desktop'
+    if not stream:
+        if p(autostart).exists() and not DRYRUN:
+            p(autostart).unlink()
+        return False
+    p(f'{home(name)}/.config/autostart').mkdir(parents=True, exist_ok=True)
+    write(f'{home(name)}/.config/sunshine/sunshine.conf',
+          'capture = x11\nencoder = software\nchannels = 2\norigin_web_ui_allowed = pc\n'
+          f'sunshine_name = {socket.gethostname() if not DRYRUN else "workstation"}\n', 0o600, owner=name)
+    write(autostart,
+          '[Desktop Entry]\nType=Application\nName=Sunshine (workstation)\n'
+          'Exec=sh -c "systemctl --user import-environment DISPLAY XAUTHORITY && systemctl --user restart sunshine.service"\n'
+          'X-GNOME-Autostart-enabled=true\nNoDisplay=true\n', 0o644, owner=name)
+    return True
+
+
+def setup_browser(users: list[dict], doc: dict, cert: str) -> list[dict]:
+    write('/etc/systemd/system/workstation-kasm@.service', KASM_UNIT)
+    run(['systemctl', 'daemon-reload'])
+    sessions = []
+    browser_users = [u for u in users if u['browser']] if doc['browser']['enabled'] else []
+    for i, u in enumerate(browser_users):
+        name, display, port = u['name'], KASM_BASE_DISPLAY + i, KASM_BASE_PORT + i
+        vnc = f'{home(name)}/.vnc'
+        write(f'/etc/workstation/kasm/{name}.env', f'WS_DISPLAY={display}\n')
+        write(f'{vnc}/kasmvnc.yaml', KASM_YAML.format(port=port, cert=cert, key=f'{TLS_DIR}/key.pem'), 0o644, owner=name)
+        write(f'{vnc}/xstartup', XSTARTUP, 0o755, owner=name)
+        write(f'{vnc}/.de-was-selected', '', 0o644, owner=name)
+        run(['kasmvncpasswd', '-u', name, '-w', f'{home(name)}/.kasmpasswd'], stdin=f'{u["password"]}\n{u["password"]}\n',
+            user=name)
+        run(['systemctl', 'enable', '--now', f'workstation-kasm@{name}.service'])
+        run(['systemctl', 'restart', f'workstation-kasm@{name}.service'])
+        sessions.append({'user': name, 'port': port, 'display': display})
+    keep = {u['name'] for u in browser_users}
+    for env in sorted(p('/etc/workstation/kasm').glob('*.env')) if p('/etc/workstation/kasm').exists() else []:
+        if env.stem not in keep:
+            run(['systemctl', 'disable', '--now', f'workstation-kasm@{env.stem}.service'], check=False)
+            if not DRYRUN:
+                env.unlink()
+    return sessions
+
+
+def rule(nets: list[str], proto: str, ports: str) -> list[str]:
+    out = []
+    for net in nets:
+        family = 'ip6' if ipaddress.ip_network(net).version == 6 else 'ip'
+        out.append(f'        {family} saddr {net} {proto} dport {ports} accept')
+    return out
+
+
+def setup_firewall(doc: dict, sessions: list[dict], sunshine: bool) -> None:
+    lines = rule([doc['source_network']], 'tcp', '22')
+    if sessions:
+        ports = '{ ' + ', '.join(str(s['port']) for s in sessions) + ' }'
+        lines += rule(doc['browser']['allowed_networks'], 'tcp', ports)
+    if sunshine:
+        lines += rule(doc['stream']['allowed_networks'], 'tcp', '{ ' + ', '.join(map(str, SUNSHINE_TCP)) + ' }')
+        lines += rule(doc['stream']['allowed_networks'], 'udp', '{ ' + ', '.join(SUNSHINE_UDP) + ' }')
+    write('/etc/nftables.conf', NFT.format(rules='\n'.join(lines)), 0o755)
+    run(['systemctl', 'enable', 'nftables.service'])
+    run(['nft', '-f', '/etc/nftables.conf'])
+
+
+def gpu_report() -> dict:
+    if DRYRUN:
+        return {'renderer': None, 'vulkan': None}
+    egl = run(['eglinfo', '-B', '-p', 'surfaceless'], check=False)
+    m = re.search(r'OpenGL core profile renderer: (.+)', egl)
+    vk = run(['vulkaninfo', '--summary'], check=False)
+    names = re.findall(r'deviceName\s*=\s*(.+)', vk)
+    return {'renderer': m.group(1).strip() if m else None,
+            'vulkan': next((n.strip() for n in names if 'llvmpipe' not in n or 'Venus' in n), names[0].strip() if names else None)}
+
+
+def apply(doc: dict) -> dict:
+    users = doc['users']
+    console = next((u for u in users if u.get('console')), None)
+    install_packages()
+    create_users(users)
+    sunshine_credentials(console, doc)
+    set_passwords(users)
+    cert = setup_tls(doc)
+    sunshine = setup_console(console, doc)
+    sessions = setup_browser(users, doc, cert)
+    setup_firewall(doc, sessions, sunshine)
+    fp = fingerprint(cert)
+    return {'kasm': [{'user': s['user'], 'port': s['port'], 'fingerprint': fp} for s in sessions],
+            'sunshine': sunshine, **gpu_report()}
+
+
+def tls_answers(port: int) -> bool:
+    ctx = ssl.create_default_context(cafile=str(p(f'{TLS_DIR}/cert.pem')))
+    ctx.check_hostname = False
+    try:
+        with socket.create_connection(('127.0.0.1', port), timeout=5) as sock:
+            with ctx.wrap_socket(sock):
+                return True
+    except (OSError, ssl.SSLError):
+        return False
+
+
+def health() -> dict:
+    out = {**gpu_report(), 'kasm': {}, 'sunshine': None, 'console': None}
+    kasm_dir = p('/etc/workstation/kasm')
+    names = sorted(e.stem for e in kasm_dir.glob('*.env')) if kasm_dir.exists() else []
+    for i, name in enumerate(names):
+        active = run(['systemctl', 'is-active', f'workstation-kasm@{name}.service'], check=False).strip() == 'active'
+        out['kasm'][name] = active and tls_answers(KASM_BASE_PORT + i)
+    out['console'] = run(['systemctl', 'is-active', 'lightdm.service'], check=False).strip() == 'active'
+    conf = p('/etc/lightdm/lightdm.conf.d/50-workstation.conf')
+    m = re.search(r'autologin-user=(\S+)', conf.read_text()) if conf.exists() else None
+    if m and p(f'{home(m.group(1))}/.config/autostart/workstation-sunshine.desktop').exists():
+        state = run(['systemctl', f'--machine={m.group(1)}@', '--user', 'is-active', 'sunshine.service'], check=False)
+        out['sunshine'] = state.strip() == 'active'
+    return out
+
+
+def sunshine_accept(pin: str, name: str) -> dict:
+    if not re.fullmatch(r'[0-9]{4}', pin) or not re.fullmatch(r'[A-Za-z0-9 ._-]{1,40}', name):
+        raise Invalid('bad PIN or name')
+    user, password = p('/etc/workstation/sunshine-admin').read_text().splitlines()[:2]
+    conf = p('/etc/lightdm/lightdm.conf.d/50-workstation.conf').read_text()
+    console = re.search(r'autologin-user=(\S+)', conf).group(1)
+    ctx = ssl.create_default_context(cafile=str(p(f'{home(console)}/.config/sunshine/credentials/cacert.pem')))
+    ctx.check_hostname = False
+    import base64
+    auth = 'Basic ' + base64.b64encode(f'{user}:{password}'.encode()).decode()
+
+    def call(method: str, body: dict | None = None) -> dict:
+        req = urllib.request.Request('https://127.0.0.1:47990/api/pin', method=method,
+                                     data=json.dumps(body).encode() if body is not None else None,
+                                     headers={'Authorization': auth, 'Content-Type': 'application/json'})
+        with urllib.request.urlopen(req, context=ctx, timeout=10) as resp:  # noqa: S310 (local API)
+            return json.loads(resp.read() or b'{}')
+
+    deadline = time.monotonic() + 90
+    while True:
+        pending = call('GET').get('pairings', [])
+        if pending:
+            break
+        if time.monotonic() > deadline:
+            raise RuntimeError('no pending Moonlight pairing within 90 s')
+        time.sleep(2)
+    result = call('POST', {'pairing_id': pending[-1]['id'], 'pin': pin, 'name': name})
+    if result.get('status') is not True:
+        raise RuntimeError(f'Sunshine refused the PIN: {result}')
+    return {'paired': name}
+
+
+KASM_UNIT = """[Unit]
+Description=KasmVNC browser session of %i (workstation)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=forking
+User=%i
+EnvironmentFile=/etc/workstation/kasm/%i.env
+ExecStartPre=-/usr/bin/vncserver -kill :${WS_DISPLAY}
+ExecStart=/usr/bin/vncserver :${WS_DISPLAY} -hw3d -drinode /dev/dri/renderD128
+ExecStop=/usr/bin/vncserver -kill :${WS_DISPLAY}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+KASM_YAML = """network:
+  protocol: http
+  websocket_port: {port}
+  ssl:
+    pem_certificate: {cert}
+    pem_key: {key}
+    require_ssl: true
+desktop:
+  allow_resize: true
+"""
+
+XSTARTUP = """#!/bin/sh
+# Browser session (KasmVNC). Vulkan programs render on the GPU; the finished frame is
+# copied, because KasmVNC's X server cannot take GPU buffers directly.
+export MESA_VK_WSI_DEBUG=sw
+unset SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS
+exec dbus-launch --exit-with-session startxfce4
+"""
+
+NFT = """#!/usr/sbin/nft -f
+# Written by the workstation service; changes are overwritten.
+flush ruleset
+table inet workstation {{
+    chain input {{
+        type filter hook input priority 0; policy drop;
+        ct state established,related accept
+        ct state invalid drop
+        iif lo accept
+        meta l4proto {{ icmp, ipv6-icmp }} accept
+        udp sport 67 udp dport 68 accept
+        udp sport 547 udp dport 546 accept
+{rules}
+    }}
+    chain forward {{
+        type filter hook forward priority 0; policy drop;
+    }}
+}}
+"""
+
+
+def main(argv: list[str]) -> int:
+    cmd = argv[1] if len(argv) > 1 else 'apply'
+    try:
+        if cmd == 'apply':
+            doc = validate(json.loads(sys.stdin.read()))
+            result = apply(doc)
+        elif cmd == 'health':
+            result = health()
+        elif cmd == 'sunshine-accept' and len(argv) == 4:
+            result = sunshine_accept(argv[2], argv[3])
+        else:
+            raise Invalid('usage: provision.py apply|health|sunshine-accept PIN NAME')
+    except (Invalid, KeyError, ValueError, TypeError) as exc:
+        print(json.dumps({'error': f'invalid input: {exc}'}))
+        return 2
+    except (RuntimeError, OSError) as exc:
+        print(json.dumps({'error': str(exc)}))
+        return 1
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))
