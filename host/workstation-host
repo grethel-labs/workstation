@@ -27,7 +27,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-VERSION = '0.1.0'
+VERSION = '0.2.0'
 ROOT = os.environ.get('WS_HOST_ROOT', '')
 HERE = Path(__file__).resolve().parent
 
@@ -261,7 +261,9 @@ def do_prepare() -> dict:
     copy(HERE / 'workstation-gpu-guard', f'{snippets_dir}/workstation-gpu-guard', 0o755)
     copy(HERE / 'kiosk/workstation-kiosk.service', f'/etc/systemd/system/{KIOSK_UNIT}', 0o644)
     copy(HERE / 'kiosk/kiosk-launch', '/opt/workstation/kiosk-launch', 0o755)
+    copy(HERE / 'kiosk/kiosk-session', '/opt/workstation/kiosk-session', 0o755)
     run(['systemctl', 'daemon-reload'])
+    run(['systemctl', 'try-restart', KIOSK_UNIT])  # a running kiosk picks up the new files
     stamp = path(STAMP)
     stamp.parent.mkdir(parents=True, exist_ok=True)
     stamp.write_text(json.dumps({'helper': VERSION, 'moonlight': pins['moonlight']['version']}) + '\n')

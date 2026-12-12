@@ -243,6 +243,8 @@ class HelperTest(unittest.TestCase):
         self.assertTrue(os.access(guard, os.X_OK))
         self.assertTrue((self.h.root / 'etc/systemd/system/workstation-kiosk.service').exists())
         self.assertTrue(os.access(self.h.root / 'opt/workstation/kiosk-launch', os.X_OK))
+        self.assertTrue(os.access(self.h.root / 'opt/workstation/kiosk-session', os.X_OK))
+        self.assertIn('systemctl try-restart workstation-kiosk.service', self.h.calls())
         self.assertEqual(json.loads(p.stdout)['moonlight'], '6.2.0')
 
     def test_prepare_keeps_existing_kiosk_user(self):
@@ -312,3 +314,25 @@ class GuardTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class KioskSessionTest(unittest.TestCase):
+    """kiosk-session ends when Moonlight reports the end of the stream, so systemd starts a new session."""
+
+    def test_ends_when_the_stream_ends(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / 'moonlight'
+            args = Path(tmp) / 'args'
+            fake.write_text('#!/bin/sh\nprintf "%s\\n" "$*" > "$ARGS_FILE"\n'
+                            'echo "00:00:04 - SDL Info (0): Starting video stream..."\n'
+                            'echo "00:02:49 - Qt Critical: Connection terminated"\n'
+                            'exec sleep 60\n')
+            fake.chmod(0o755)
+            env = dict(os.environ, WS_MOONLIGHT=str(fake), ARGS_FILE=str(args), WS_ADDRESS='10.0.0.80',
+                       WS_RESOLUTION='1920x1080', WS_FPS='60')
+            p = subprocess.run(['bash', str(ROOT / 'host/kiosk/kiosk-session')], env=env, capture_output=True,
+                               text=True, timeout=10)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn('Connection terminated', p.stdout)
+            self.assertEqual(args.read_text().split(), ['stream', '10.0.0.80', 'Desktop', '--resolution', '1920x1080',
+                                                        '--fps', '60', '--display-mode', 'fullscreen'])
