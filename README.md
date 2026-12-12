@@ -14,8 +14,8 @@ streamed with Sunshine and can be shown full screen on the host's HDMI/DP port b
 Moonlight kiosk. `bin/service` plans and applies all of it from one JSON configuration.
 
 **Status: preview.** Tested on one Proxmox VE 9.2 host with an AMD Radeon 8060S; see the
-[acceptance run](docs/operations/acceptance.md), including what was not tested. The
-Proxmox API path was only tested against a local fake. No release yet.
+[acceptance run](docs/operations/acceptance.md), including what was not tested. No
+release yet.
 
 [Service contract](docs/contract.md) · [Host setup](docs/operations/host-setup.md) · [Acceptance run](docs/operations/acceptance.md) · [Design](docs/superpowers/specs/2026-12-12-gpu-workstation-design.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 

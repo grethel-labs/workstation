@@ -19,10 +19,16 @@ for itself: no passthrough, the host console and other GPU users kept running.
 real one: SSH with a key limited to `workstation-host` by a forced command. The guests were
 reached over SSH as `wsadmin`, as in production.
 
-**Not covered: the Proxmox API path.** Creating the API user and token was not done in
-this run. VM creation, start, stop and destroy went through a lab-only stand-in that makes
-the same changes with `qm` as root (kept outside the repository). The API client
-(`workstation/proxmox.py`) is covered by its tests against a local HTTPS fake only.
+**The Proxmox API path came last.** Most of the run drove VM creation, start, stop and
+destroy through a lab-only stand-in that makes the same changes with `qm` as root (kept
+outside the repository). After the fixes, the API user, role and token from
+[host setup](host-setup.md) were created and `bin/service` was run unchanged against the
+API: `plan` and `status` read the VMs; `destroy --only ws-office` deleted the VM, and
+`apply --only ws-office` built it again from the cloud image in 185 s (Proxmox lists the
+token `workstation@pve!service` as the creator; the host helper set the guard
+hookscript); `health` was healthy and a second `apply` changed only the idempotent guest
+provisioning. The first attempt failed because the cloud image was not in the `import`
+storage, as host setup requires.
 
 ## Results
 
@@ -98,7 +104,6 @@ the same changes with `qm` as root (kept outside the repository). The API client
 
 ## Not tested
 
-- The Proxmox API token path (see above).
 - A second Moonlight client watching the same console as the kiosk (Sunshine
   `channels = 2` is configured).
 - Windows games through Wine/DXVK.

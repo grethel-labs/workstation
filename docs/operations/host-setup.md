@@ -82,15 +82,26 @@ pveum role add WorkstationService --privs "VM.Allocate VM.Config.CDROM VM.Config
   Datastore.Audit SDN.Use Sys.Audit"
 pveum user add workstation@pve --comment "workstation service"
 pveum acl modify / --users workstation@pve --roles WorkstationService
-pveum user token add workstation@pve service --privsep 0
+umask 077
+pveum user token add workstation@pve service --privsep 0 --output-format json \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])' > /root/workstation-pve-token
 ```
+
+The last command writes the token secret to a file instead of the screen (Proxmox shows it
+only once).
 
 Keep the token secret in a secret store and reference it as `proxmox.token_secret`.
 Give the certificate's SHA-256 fingerprint (`proxmox.tls_fingerprint`) or the CA file
 (`proxmox.tls_ca`); certificate verification cannot be switched off.
 
 The VM's disk is imported from a cloud image in an `import` content storage, for example
-`local:import/resolute-server-cloudimg-amd64.qcow2` (Ubuntu 26.04).
+`local:import/resolute-server-cloudimg-amd64.qcow2` (Ubuntu 26.04). Ubuntu's `.img` cloud
+image is qcow2; place it under that name:
 
-**Not yet verified in the lab:** the API path with this token. The lab run in
-[acceptance.md](acceptance.md) drove the same steps with `qm` as root.
+```sh
+install -m 644 resolute-server-cloudimg-amd64.img /var/lib/vz/import/resolute-server-cloudimg-amd64.qcow2
+pvesm list local --content import
+```
+
+This token and these privileges were used in the lab to create, start and destroy a
+workstation ([acceptance run](acceptance.md)).
