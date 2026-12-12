@@ -307,10 +307,10 @@ def install_packages(doc: dict | None = None) -> None:
     if flatpaks:
         extra = extra + ['flatpak']
     if doc.get('ambilight') is not None:
-        fetch_checked(HYPERHDR['key_url'], HYPERHDR['key_sha256'], '/usr/share/keyrings/hyperhdr.gpg')
+        fetch_checked(HYPERHDR['key_url'], HYPERHDR['key_sha256'], '/usr/share/keyrings/hyperhdr.asc')
         codename = 'resolute' if DRYRUN else run(['lsb_release', '-cs']).strip()
         write('/etc/apt/sources.list.d/hyperhdr.list',
-              f'deb [signed-by=/usr/share/keyrings/hyperhdr.gpg] {HYPERHDR["repo"]} {codename} main\n')
+              f'deb [signed-by=/usr/share/keyrings/hyperhdr.asc] {HYPERHDR["repo"]} {codename} main\n')
         extra = extra + ['hyperhdr']
     run(['apt-get', 'update', '-q'])
     run(['apt-get', 'install', '-y', '-q', *PACKAGES, *extra])
@@ -633,13 +633,43 @@ ALL ALL=(root) NOPASSWD: /usr/local/sbin/ws-usb-root
 """
 
 
+SSHD_USB = '/etc/ssh/sshd_config.d/50-workstation-usb.conf'
+
+
+def usb_port(name: str, index: int) -> int:
+    """The tunnel port of a user, as ws-usb computes it (32000 + uid % 1000)."""
+    uid = 1000 + index if DRYRUN else pwd.getpwnam(name).pw_uid
+    return 32000 + uid % 1000
+
+
+def sshd_usb(users: list[dict]) -> str:
+    out = ['# written by the workstation service: each user may log in with their password and open',
+           '# only their own USB/IP tunnel port (ws-usb); nothing else is forwarded']
+    for i, u in enumerate(users):
+        port = usb_port(u['name'], i)
+        out += [f'Match User {u["name"]}', '    PasswordAuthentication yes', '    AllowTcpForwarding remote',
+                f'    PermitListen localhost:{port} 127.0.0.1:{port}', '    X11Forwarding no', '    AllowAgentForwarding no']
+    return '\n'.join(out) + '\nMatch all\n'
+
+
 def setup_usbip(doc: dict) -> None:
     here = Path(__file__).resolve().parent
     if doc.get('usb_remote') != 'usbip':
-        for path in ('/etc/sudoers.d/workstation-usb', '/usr/local/sbin/ws-usb-root', '/usr/local/bin/ws-usb'):
-            if p(path).exists() and not DRYRUN:
+        removed = False
+        for path in ('/etc/sudoers.d/workstation-usb', '/usr/local/sbin/ws-usb-root', '/usr/local/bin/ws-usb', SSHD_USB):
+            if p(path).exists():
                 p(path).unlink()
+                removed |= path == SSHD_USB
+        if removed:
+            run(['systemctl', 'reload', 'ssh'], check=False)
         return
+    if write(SSHD_USB, sshd_usb(doc['users']), 0o644):
+        try:
+            run(['sshd', '-t'])
+        except Exception:
+            p(SSHD_USB).unlink()
+            raise
+        run(['systemctl', 'reload', 'ssh'], check=False)
     write('/usr/local/bin/ws-usb', (here / 'ws-usb').read_text(), 0o755)
     write('/usr/local/sbin/ws-usb-root', (here / 'ws-usb-root').read_text(), 0o755)
     write('/etc/modules-load.d/workstation-usbip.conf', 'vhci-hcd\n')
@@ -694,7 +724,11 @@ def rule(nets: list[str], proto: str, ports: str) -> list[str]:
 
 
 def setup_firewall(doc: dict, sessions: list[dict], sunshine: bool) -> None:
-    lines = rule([doc['source_network']], 'tcp', '22')
+    ssh = [doc['source_network']]
+    if doc.get('usb_remote') == 'usbip':  # users open their USB/IP tunnel from where they work
+        nets = doc['browser']['allowed_networks'] + (doc['stream']['allowed_networks'] if sunshine else [])
+        ssh += [n for n in dict.fromkeys(nets) if n not in ssh]
+    lines = rule(ssh, 'tcp', '22')
     if sessions:
         ports = '{ ' + ', '.join(str(s['port']) for s in sessions) + ' }'
         lines += rule(doc['browser']['allowed_networks'], 'tcp', ports)

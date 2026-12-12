@@ -109,7 +109,7 @@ class ProvisionDryRun(unittest.TestCase):
         flat = next(a for a in argv if a[:2] == ['flatpak', 'install'])
         self.assertIn('org.mozilla.firefox', flat)
         self.assertIn('com.github.iwalton3.jellyfin-media-player', flat)
-        self.assertIn('signed-by=/usr/share/keyrings/hyperhdr.gpg', self.read('/etc/apt/sources.list.d/hyperhdr.list'))
+        self.assertIn('signed-by=/usr/share/keyrings/hyperhdr.asc', self.read('/etc/apt/sources.list.d/hyperhdr.list'))
         # the TV has no Xfce rice: the launcher follows the mood itself
         self.assertEqual(json.loads(self.read('/etc/workstation/mood.json'))['id'], 'ocean')
         self.assertFalse(self.exists('/home/tv/.config/gtk-3.0/gtk.css'))
@@ -134,6 +134,18 @@ class ProvisionDryRun(unittest.TestCase):
         self.assertIn('NOPASSWD: /usr/local/sbin/ws-usb-root', self.read('/etc/sudoers.d/workstation-usb'))
         self.assertIn(['visudo', '-cf', '/etc/sudoers.d/workstation-usb.new'], argv)
         self.assertIn('vhci-hcd', self.read('/etc/modules-load.d/workstation-usbip.conf'))
+        # users reach the workstation over SSH from their own networks, each may open only their tunnel port
+        sshd = self.read('/etc/ssh/sshd_config.d/50-workstation-usb.conf')
+        self.assertIn('Match User ben\n    PasswordAuthentication yes\n    AllowTcpForwarding remote\n'
+                      '    PermitListen localhost:32001 127.0.0.1:32001', sshd)
+        self.assertIn('Match User anna\n', sshd)  # the console user streams with Moonlight and may bring USB too
+        self.assertIn(['sshd', '-t'], argv)
+        nft = self.read('/etc/nftables.conf')
+        self.assertIn('ip saddr 10.0.0.0/24 tcp dport 22 accept', nft)
+        self.assertIn('ip6 saddr fd00::/64 tcp dport 22 accept', nft)
+        # off again: the drop-in goes
+        self.run_provision(document())
+        self.assertFalse(self.exists('/etc/ssh/sshd_config.d/50-workstation-usb.conf'))
 
     def test_mood_command_rewrites_the_rice(self):
         sys.path.insert(0, str(ROOT / 'guest'))

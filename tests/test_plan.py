@@ -196,6 +196,7 @@ class ProfilePlanTest(unittest.TestCase):
         self.assertEqual((gpu['display'], gpu['resolution']), ('spice', '3840x2160'))
         create = plan.steps[[s.target for s in plan.steps].index('ws-office')].detail
         self.assertEqual((create['reserved_cores'], create['memory_min_mib']), (2, 4096))
+        self.assertIn('create VM 9481 (4 cores, 2 of them reserved, 6144 MiB, at least 4096 MiB', render(plan, 'human'))
         self.assertEqual(self.kinds(plan, 'host'), ['kiosk_set'])  # no Moonlight pairing in direct mode
 
     def test_in_place(self):

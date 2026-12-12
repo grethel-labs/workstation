@@ -192,8 +192,11 @@ def describe(step: Step) -> str:
     d = step.detail
     return {
         'prepare_host': lambda: 'prepare the host: GPU packages, Moonlight, kiosk user, GPU guard',
-        'create_vm': lambda: f'create VM {d.get("vmid")} ({d.get("cores")} cores, {d.get("memory_mib")} MiB, '
-                             f'{d.get("disk_gib")} GiB disk)',
+        'create_vm': lambda: f'create VM {d.get("vmid")} ({d.get("cores")} cores'
+                             + (f', {d["reserved_cores"]} of them reserved' if d.get('reserved_cores') else '')
+                             + f', {d.get("memory_mib")} MiB'
+                             + (f', at least {d["memory_min_mib"]} MiB' if d.get('memory_min_mib') else '')
+                             + f', {d.get("disk_gib")} GiB disk)',
         'set_resources': lambda: 'set ' + ', '.join(f'{k} {v}' for k, v in d.get('options', {}).items())
                                  + (' (memory takes effect at the next start)' if d.get('running') else ''),
         'set_usb': lambda: ('pass host USB devices ' + ', '.join(d['devices'])) if d.get('devices')

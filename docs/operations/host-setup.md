@@ -61,7 +61,8 @@ It prints JSON with the render node, GTT memory, connectors and installed packag
 `apply` runs `prepare` when `facts` reports `"prepared": false`. It:
 
 - installs `virgl-server`, `mesa-vulkan-drivers`, `cage`, `seatd`, `libopengl0`,
-  `libva-drm2`, `libva-x11-2`, `libva-wayland2`, `mesa-va-drivers` and `squashfs-tools`;
+  `libva-drm2`, `libva-x11-2`, `libva-wayland2`, `mesa-va-drivers`, `squashfs-tools`,
+  `virt-viewer` and `gstreamer1.0-alsa` (the last two show a VM directly on the host display);
 - downloads Moonlight 6.2.0 (AppImage, SHA-256 checked before use) and unpacks it to
   `/opt/workstation/moonlight-6.2.0` without running it;
 - creates the system user `ws-kiosk` (groups `video`, `render`, `input`, `audio`) and
