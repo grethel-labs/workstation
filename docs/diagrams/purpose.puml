@@ -1,16 +1,21 @@
 @startuml
-title Purpose – none of this is implemented in this repository
-actor "Person" as person
-node "Moonlight client" as client
-cloud "VPN\n(gateway)" as vpn
-node "Proxmox VE or libvirt host" as host {
+title What a workstation is
+actor "Person at a browser" as web
+actor "Person at the host's monitor" as local
+node "Proxmox VE host (keeps its GPU)" as host {
+  component "GPU (AMD, Mesa)" as gpu
+  component "virglrenderer\nOpenGL (virgl), Vulkan (Venus)" as virgl
+  component "kiosk: cage + Moonlight\non HDMI/DP" as kiosk
   node "Linux workstation VM" as vm {
-    component "Sunshine\nstreams the desktop" as sunshine
+    component "GPU console (Xfce)\nSunshine streams it" as console
+    component "browser sessions\nKasmVNC, one per user" as kasm
   }
 }
-node "FreeIPA\n(directory)" as ipa
-person --> client
-client --> vpn
-vpn --> sunshine : desktop stream
-vm ..> ipa : Linux identities
+web --> kasm : HTTPS
+console --> kiosk : Moonlight stream
+kiosk --> local : HDMI/DP
+console ..> virgl : 3D
+kasm ..> virgl : 3D
+virgl --> gpu
+kiosk ..> gpu : video decode
 @enduml

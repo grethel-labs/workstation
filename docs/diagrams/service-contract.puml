@@ -1,20 +1,26 @@
 @startuml
 start
 :bin/service OPERATION\n--config PATH;
-if (the example configuration?) then (no)
+if (configuration valid?) then (no)
   :invalid_config\nexit 2;
   stop
 else (yes)
 endif
 switch (OPERATION)
 case (validate)
-  :valid\nthe example configuration only;
-case (status)
-  :scaffold\nobserves nothing;
-case (plan · apply · health · backup\nrestore · upgrade · destroy)
+  :valid\nno connection;
+case (plan)
+  :steps and problems\nchanges nothing;
+case (apply)
+  :runs the plan\nsafe to repeat;
+case (status · health)
+  :VMs, GPU, sessions, kiosk\nhealth: exit 1 when unhealthy;
+case (destroy --yes)
+  :kiosk off, VM and disks removed;
+case (backup · restore · upgrade)
   :not_implemented\nexit 3;
   stop
 endswitch
-:exit 0;
+:exit 0, or 1 on failure;
 stop
 @enduml

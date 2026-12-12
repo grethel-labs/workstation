@@ -1,14 +1,21 @@
 @startuml
 title What this repository contains
 folder "workstation" {
-  file "bin/service\nservice contract (Python)" as svc
-  file "examples/config.json\nthe only accepted configuration" as cfg
-  file "config/schema.json\nJSON Schema of that shape" as schema
-  file "service.yaml\nimplemented: validate, status" as meta
-  file "tests/\ncontract and diagram checks" as tests
-  file "integration/opstend/\nno adapter" as integ
+  file "bin/service\nvalidate, plan, apply,\nstatus, health, destroy" as svc
+  file "workstation/\nconfig, planner, Proxmox API,\nSSH, apply" as pkg
+  file "host/\nworkstation-host helper,\nGPU guard, kiosk" as hostdir
+  file "guest/provision.py\nusers, GPU console, Sunshine,\nKasmVNC, firewall" as guest
+  file "config/schema.json\nexamples/config.json" as cfg
+  file "tests/" as tests
 }
+node "Proxmox VE host" as pve
+node "workstation VM" as vm
 cfg --> svc : --config
-schema ..> cfg : describes
-tests --> svc : runs every operation
+svc --> pkg
+pkg --> pve : API token
+pkg --> hostdir : SSH, forced command
+hostdir ..> pve : installed once by root
+pkg --> guest : SSH as wsadmin
+guest ..> vm : runs in
+tests --> pkg
 @enduml

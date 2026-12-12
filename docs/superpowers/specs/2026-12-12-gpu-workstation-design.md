@@ -57,6 +57,22 @@ AMD Radeon 8060S (gfx1151, shared memory: 4 GiB VRAM, ~61 GiB GTT). Guest: Ubunt
 - AMD native context (`drm_native_context=on`) exists in QEMU 11 but Debian's
   virglrenderer is built without it and Ubuntu's Mesa without amdgpu-virtio.
 
+## Transports compared (2026-12-12)
+
+Requirements: a desktop in the browser (must), several windows and screens (must), the
+host's HDMI/DP port selectable (must), several users (must; at the same time optional),
+several screens in the browser (optional).
+
+| Transport | Browser | GPU in the session | Host port | Several users at once | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| noVNC + a VNC server | yes | depends on the server; plain Xvnc draws on the CPU | no | one server per user | KasmVNC is the better VNC server for it |
+| KasmVNC | yes, built in | yes: `-hw3d` renders on the render node (measured: virgl OpenGL, Venus Vulkan with software WSI) | no | one session per user | **chosen for the browser** |
+| Guacamole | yes, through a gateway (Tomcat + guacd) | whatever the RDP/VNC backend gives | no | yes | adds a gateway without adding GPU; not needed |
+| NoMachine | client; browser only in paid editions | yes | no | paid editions | proprietary licence; not chosen |
+| xrdp | through Guacamole only | no (measured: xorgxrdp 0.10.1 without glamor, llvmpipe) | no | yes | dropped |
+| IronRDP / RustDesk | RDP library / remote-support tool | not for this setup | no | – | IronRDP has no ready Linux desktop server; RustDesk is remote support, not a session host |
+| Sunshine + Moonlight | no official browser client | yes, low-latency game streaming (measured 1080p60, 0 % drops) | **yes**: Moonlight in `cage` on a connector | one console per VM, several viewers | **chosen for games, 3D and the host port** |
+
 ## Approaches
 
 - **A: one GPU desktop per VM, everything mirrors it.** Moonlight, the host port and a

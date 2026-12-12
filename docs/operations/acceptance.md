@@ -1,0 +1,75 @@
+# Lab acceptance run, 2026-12-12
+
+**Host:** one Proxmox VE 9.2.2 node (QEMU 11.0, Debian 13) with an AMD Radeon 8060S
+(gfx1151, 4 GiB VRAM, about 61 GiB GTT), a monitor on HDMI-A-1. The host keeps the GPU
+for itself: no passthrough, the host console and other GPU users kept running.
+
+**Guests:** Ubuntu 26.04 cloud image, two workstations from one configuration:
+
+| Workstation | GPU profile | Users |
+| --- | --- | --- |
+| `ws-games` (8 cores, 8 GiB) | `venus`, 4096 MiB GPU memory | `anna` (GPU console), `ben` (browser) |
+| `ws-office` (4 cores, 6 GiB) | `virgl` | `carla` (browser) |
+
+`host_display` showed `ws-games` on HDMI-A-1 at 1920x1080@60.
+
+## How it was driven
+
+`bin/service`'s code (`workstation.cli.main`) ran on the host. The host channel was the
+real one: SSH with a key limited to `workstation-host` by a forced command. The guests were
+reached over SSH as `wsadmin`, as in production.
+
+**Not covered: the Proxmox API path.** Creating the API user and token was not done in
+this run. VM creation, start, stop and destroy went through a lab-only stand-in that makes
+the same changes with `qm` as root (kept outside the repository). The API client
+(`workstation/proxmox.py`) is covered by its tests against a local HTTPS fake only.
+
+## Results
+
+| Check | Result |
+| --- | --- |
+| `validate`, `plan` on an empty host | the plan listed host preparation, two VMs, provisioning and the kiosk |
+| `apply` from nothing | passed after the fixes below; a fresh run of `ws-office` after `destroy` passed in one go |
+| `apply` again | only the idempotent guest provisioning ran; no VM or kiosk change |
+| `status`, `health` | healthy; renderer, Vulkan device, browser URLs and certificate fingerprints shown |
+| OpenGL in the guests | `virgl (AMD Radeon Graphics (radeonsi, gfx1151 ...))`, OpenGL 4.6 core, in the GPU console and in browser sessions |
+| Vulkan, profile `venus` | `Virtio-GPU Venus (AMD Radeon Graphics (RADV GFX1151))` in the GPU console and in a browser session; `vkcube` rendered |
+| Vulkan, profile `virgl` | llvmpipe (CPU), as designed |
+| Browser session | `https://10.94.0.85:8443/`: certificate fingerprint equal to the one `status` printed; right password 200, wrong password 401, plain HTTP no answer; desktop resized to the browser window |
+| Host HDMI kiosk | the GPU console of `ws-games` on HDMI-A-1, 1920x1080@60, H.264 decoded with VAAPI on the host GPU |
+| 3D on the kiosk | `vkcube` (Venus) and `glxgears` (virgl, 60 FPS vsync) side by side; SuperTuxKart 1.4 at 1920x1080 full screen with 6 karts: **117.6 FPS** average over 61 s (OpenGL 4.6, virgl) |
+| Kiosk recovery | after a console restart and after a VM reboot the kiosk reconnected by itself within about 11 s |
+| Kiosk off and on | without `host_display`, `apply` stopped the kiosk and the host console returned on tty1; with it again, `apply` paired again and Sunshine held exactly one kiosk client |
+| GPU guard | with a GTT margin larger than the free GTT, Proxmox refused to start the `venus` VM with the guard's message; with the normal margin it started |
+| Guest firewall | from the allowed network SSH, 8443 and Sunshine's stream ports answered; Sunshine's admin port 47990 did not |
+| `destroy` | without `--yes` refused (exit 2); with `--yes` the VM and its disks were removed, the kiosk of the other workstation kept running |
+
+## Found in this run and fixed (each with a test)
+
+1. Nothing called the helper's `prepare`; `facts` now reports `prepared` and the plan
+   starts with it.
+2. Proxmox's cloud-init data uses a deprecated key, so `cloud-init status --wait` exits 2;
+   that now counts as ready.
+3. `~/.vnc` was created by root, so KasmVNC could not start.
+4. Browser sessions were started twice in a row.
+5. lightdm was only enabled, so the GPU console came up at the next boot only.
+6. Sunshine's user unit is `app-dev.lizardbyte.app.Sunshine.service`;
+   `sunshine.service` exists only as an alias of an enabled unit.
+7. `moonlight pair` stays open after pairing; pairing is now read from Moonlight's
+   stored server certificate.
+8. Sunshine refuses a client certificate it holds twice; the kiosk's earlier Sunshine
+   clients are now removed before it pairs again.
+9. After ten idle minutes light-locker locked the console and lightdm moved to another VT:
+   the stream turned black. The console no longer locks or blanks and uses the kiosk's
+   resolution.
+10. Moonlight waited for a click after a dropped connection; the kiosk session now ends
+    and systemd starts a new one.
+
+## Not tested
+
+- The Proxmox API token path (see above).
+- A second Moonlight client watching the same console as the kiosk (Sunshine
+  `channels = 2` is configured).
+- Windows games through Wine/DXVK.
+- More than one screen (`screens` > 1) and a second browser screen in KasmVNC.
+- The `virgl` profile without a host channel.

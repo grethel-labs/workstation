@@ -5,90 +5,94 @@
   </picture>
 </p>
 
-<p align="center"><b>Linux workstation VMs with a streamed desktop, for a fleet run by OpsTend.</b></p>
+<p align="center"><b>Linux workstation VMs on Proxmox VE with GPU-accelerated desktops, in the browser and on the host's monitor.</b></p>
 
-A workstation is a Linux VM on Proxmox VE or libvirt with FreeIPA identities, whose
-desktop is streamed with Sunshine to a Moonlight client over a VPN. This repository is the
-place for the configuration, the [OpsTend](https://github.com/grethel-labs/opstend) adapter
-and the tests of that service. Today it holds a scaffold of the service contract.
+A workstation is an Ubuntu VM whose desktop is drawn by the host's GPU while the host keeps
+that GPU for itself (no passthrough): OpenGL through virgl, Vulkan through Venus. Users
+open their own desktop in a browser (KasmVNC over HTTPS); one user's GPU console is
+streamed with Sunshine and can be shown full screen on the host's HDMI/DP port by a
+Moonlight kiosk. `bin/service` plans and applies all of it from one JSON configuration.
 
-**Status: scaffold.** Nothing is deployed by this repository. No service and no OpsTend
-adapter exist; no upstream software is bundled or pinned.
+**Status: preview.** Tested on one Proxmox VE 9.2 host with an AMD Radeon 8060S; see the
+[acceptance run](docs/operations/acceptance.md), including what was not tested. The
+Proxmox API path was only tested against a local fake. No release yet.
 
-[Service contract](docs/contract.md) · [OpsTend integration](integration/opstend/README.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+[Service contract](docs/contract.md) · [Host setup](docs/operations/host-setup.md) · [Acceptance run](docs/operations/acceptance.md) · [Design](docs/superpowers/specs/2026-12-12-gpu-workstation-design.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
 ## What it is for
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/purpose-dark.svg">
-  <img src="docs/diagrams/purpose-light.svg" alt="A person uses a Moonlight client, which reaches Sunshine in a Linux VM through the VPN; the VM gets Linux identities from FreeIPA. None of it is implemented here.">
+  <img src="docs/diagrams/purpose-light.svg" alt="On a Proxmox VE host that keeps its GPU, a Linux workstation VM has browser sessions (KasmVNC, reached over HTTPS) and a GPU console that Sunshine streams to a Moonlight kiosk on the host's HDMI/DP port; both render 3D through virglrenderer on the host GPU.">
 </picture>
 
-This repository contains no VM definition, no enrollment and no streaming configuration.
+| Need | How |
+| --- | --- |
+| A desktop in the browser, one per user, several users at once | KasmVNC per user, HTTPS on its own port, GPU OpenGL; Vulkan on `venus` |
+| Games and 3D | the GPU console: Xorg on the virtio GPU, Vulkan (Venus) and OpenGL (virgl); measured: SuperTuxKart 1080p at about 118 FPS |
+| The host's HDMI/DP port, selectable | `host_display`: connectors, resolution and frame rate; the kiosk reconnects by itself |
+| The host keeps its GPU | virglrenderer on the host; a guard refuses VM starts that would exhaust GPU memory (GTT) |
+
+GPU profiles: `virgl` (OpenGL; Vulkan falls back to the CPU) and `venus` (adds Vulkan; needs
+the host channel and reserves GPU memory). Why these transports and not RDP, Guacamole or
+NoMachine: see [Transports compared](docs/superpowers/specs/2026-12-12-gpu-workstation-design.md#transports-compared-2026-12-12).
 
 ## What exists
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/repository-dark.svg">
-  <img src="docs/diagrams/repository-light.svg" alt="bin/service reads examples/config.json, which config/schema.json describes; the tests run every operation; integration/opstend has no adapter">
+  <img src="docs/diagrams/repository-light.svg" alt="bin/service reads the configuration and uses the workstation package, which talks to Proxmox with an API token, to the host helper over SSH with a forced command, and to the guest provisioner over SSH as wsadmin; tests cover the package.">
 </picture>
 
 ## In an OpsTend fleet
 
-OpsTend runs applications on its hosts through adapters. This repository has no
-adapter, so OpsTend cannot install a workstation from it. None of OpsTend's slots is about
-workstations.
+There is no OpsTend adapter. Run `bin/service` yourself.
 
 ## Run it
 
-**With OpsTend:** not possible; there is no adapter.
-
-**By hand** (Python 3.10+, no dependencies, no network access):
+Python 3.10+, no dependencies. Prepare the host once ([host setup](docs/operations/host-setup.md)),
+write a configuration like [examples/config.json](examples/config.json) (secrets only as
+`env:` or `file:` references), then:
 
 ```sh
-./bin/service validate --config examples/config.json --format json
-./bin/service status --config examples/config.json --format json
+./bin/service validate --config my.json
+./bin/service plan     --config my.json
+./bin/service apply    --config my.json
+./bin/service status   --config my.json      # browser URLs and certificate fingerprints
+./bin/service health   --config my.json
+./bin/service destroy  --config my.json --only ws-office --yes
 ```
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/service-contract-dark.svg">
-  <img src="docs/diagrams/service-contract-light.svg" alt="validate and status answer with exit code 0, every other operation with not_implemented and exit code 3, an invalid configuration with exit code 2">
+  <img src="docs/diagrams/service-contract-light.svg" alt="validate checks without a connection; plan changes nothing; apply runs the plan and is safe to repeat; status and health report VMs, GPU, sessions and kiosk; destroy needs --yes; backup, restore and upgrade answer not_implemented with exit code 3; an invalid configuration gives exit code 2.">
 </picture>
 
-| Operation | Result | Exit code |
-| --- | --- | --- |
-| `validate` | `valid` – the example configuration only | 0 |
-| `status` | `scaffold` – observes no deployment | 0 |
-| `plan`, `apply`, `health`, `backup`, `restore`, `upgrade`, `destroy` | `not_implemented` | 3 |
-| any, with a missing or different configuration | `invalid_config` | 2 |
-
-The only accepted configuration is the [example](examples/config.json)
-(`{"service": "workstation", "environment": "example"}`, described by
-[config/schema.json](config/schema.json)); it holds no secrets.
+Every operation and exit code: [service contract](docs/contract.md).
 
 ## Security
 
-- `bin/service` reads one local file, opens no connection and prints no configuration
-  content.
-- Rules for this repository ([AGENTS.md](AGENTS.md)): secrets only from protected
-  references at runtime, never in Git, logs, cloud-init, images or IaC state; no service
-  published without explicit approval; certificate verification is never switched off as
-  a normal setting.
-- No firewall or network policy is configured by this scaffold. Report vulnerabilities as
-  described in [SECURITY.md](SECURITY.md).
+- Secrets come from `env:`/`file:` references at run time; they reach the guest on stdin,
+  never as arguments, in cloud-init or in logs, and no output prints them.
+- Proxmox: an API token, TLS verified against a pinned fingerprint or CA. Root work on the
+  host goes through one key that may run only `workstation-host`, which accepts a fixed set
+  of checked verbs and logs every call.
+- Guest firewall (nftables, default drop): SSH from the provisioning network, each browser
+  port and Sunshine's stream ports only from the networks you list; Sunshine's admin UI is
+  never opened. Browser sessions require TLS and the user's password.
+- The GPU console logs in automatically and never locks, because it is streamed: whoever
+  sees the host's monitor or holds a paired Moonlight client uses that desktop. Put it on a
+  display you control. Details and reporting: [SECURITY.md](SECURITY.md).
 
 ## Tests
-
-| Check | What it proves |
-| --- | --- |
-| `tests/test_scaffold.py` | the service contract and its exit codes |
-| `tests/test_diagrams.py` | the diagrams match their sources |
 
 ```sh
 python3 -m unittest discover -s tests
 ```
 
-CI runs it on every push and pull request.
+Configuration, planner, apply and CLI against in-memory fakes; the Proxmox client against a
+local HTTPS server; the host helper, the GPU guard and the guest provisioner in dry-run
+roots; the diagrams against their sources. CI runs them on every push and pull request.
 
 ## Diagrams
 
@@ -100,6 +104,10 @@ commit the result.
 ## Related
 
 [directory](https://github.com/grethel-labs/directory) · [gateway](https://github.com/grethel-labs/gateway) · [OpsTend](https://github.com/grethel-labs/opstend). No integration with them is implemented here.
+
+Upstream software installed by this service keeps its own licence: KasmVNC (GPL-2.0),
+Sunshine (GPL-3.0), Moonlight (GPL-3.0), cage (MIT), virglrenderer (MIT). Pinned
+downloads are checked by SHA-256 before use.
 
 ## License
 
