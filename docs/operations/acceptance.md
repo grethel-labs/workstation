@@ -29,7 +29,7 @@ the same changes with `qm` as root (kept outside the repository). The API client
 | Check | Result |
 | --- | --- |
 | `validate`, `plan` on an empty host | the plan listed host preparation, two VMs, provisioning and the kiosk |
-| `apply` from nothing | passed after the fixes below; a fresh run of `ws-office` after `destroy` passed in one go |
+| `apply` from nothing | passed after the fixes below; after `destroy`, a fresh run of `ws-office` passed in one go (233 s) once fix 11 was in |
 | `apply` again | only the idempotent guest provisioning ran; no VM or kiosk change |
 | `status`, `health` | healthy; renderer, Vulkan device, browser URLs and certificate fingerprints shown |
 | OpenGL in the guests | `virgl (AMD Radeon Graphics (radeonsi, gfx1151 ...))`, OpenGL 4.6 core, in the GPU console and in browser sessions |
