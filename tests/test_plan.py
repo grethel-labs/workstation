@@ -122,6 +122,13 @@ class PlanTest(unittest.TestCase):
         plan = make_plan(cfg, FakePve(ready_vms()), FakeHost())
         self.assertEqual(self.kinds(plan, 'host'), [])
 
+    def test_kiosk_of_another_configuration_is_left_alone(self):
+        """A configuration without host_display (the workstation) does not take the display from another (the TV)."""
+        cfg = replace(self.cfg, host_display=None)
+        tv = dict(KIOSK_OK, address='10.0.0.99', mode='direct', vmid=9499)
+        plan = make_plan(cfg, FakePve(ready_vms()), FakeHost(kiosk=tv))
+        self.assertEqual(self.kinds(plan, 'host'), [])
+
     def test_budget_problem(self):
         plan = make_plan(self.cfg, FakePve(), FakeHost(gtt_free=5000))
         self.assertEqual(len(plan.problems), 1)

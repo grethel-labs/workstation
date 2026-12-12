@@ -181,7 +181,9 @@ def make_plan(cfg: Config, pve, host) -> Plan:
                                            or kiosk.get('mode', 'stream') != 'stream'):
                     steps.append(Step('kiosk_pair', 'host', {'address': address, 'workstation': d.workstation}))
                 steps.append(Step('kiosk_set', 'host', wanted))
-        elif kiosk.get('active'):
+        elif kiosk.get('active') and (kiosk.get('address') in {ws.address for ws in cfg.workstations}
+                                      or kiosk.get('vmid') in {ws.vmid for ws in cfg.workstations}):
+            # Only a kiosk showing one of these workstations: another configuration may own the display.
             steps.append(Step('kiosk_off', 'host', {}))
     return Plan(steps, problems, observed)
 
