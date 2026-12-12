@@ -1,0 +1,247 @@
+import io
+import json
+import os
+import sys
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from workstation import cli  # noqa: E402
+from workstation.proxmox import PveError  # noqa: E402
+
+VENUS_ARGS = ('-display egl-headless,gl=core -device virtio-vga-gl,id=vga,bus=pcie.0,addr=0x1,'
+              'blob=on,hostmem=4096M,venus=on')
+GUARD = 'local:snippets/workstation-gpu-guard'
+
+
+class World:
+    """In-memory Proxmox, host helper and guests that record what was done."""
+
+    def __init__(self, gtt_free=30000, fail_tls=False):
+        self.vms = {}
+        self.calls = []
+        self.kiosk = {'active': False, 'address': None, 'connectors': [], 'resolution': None, 'fps': None}
+        self.gtt_free = gtt_free
+        self.fail_tls = fail_tls
+        self.guest_health = {}
+        self.pair_state = 'paired'
+        world = self
+
+        class Pve:
+            def _check(self):
+                if world.fail_tls:
+                    raise PveError('certificate of https://pve has fingerprint AA, expected BB; nothing was sent')
+
+            def vm(self, vmid):
+                self._check()
+                v = world.vms.get(vmid)
+                return None if v is None else {'status': v['status']}
+
+            def vm_config(self, vmid):
+                return dict(world.vms[vmid]['config'])
+
+            def get(self, path, **kw):
+                return {'memory': {'available': 60000 * 1048576}}
+
+            def create_vm(self, ws, defaults, prov):
+                world.calls.append(('create_vm', ws.vmid))
+                world.vms[ws.vmid] = {'status': 'stopped', 'config': {'tags': 'workstation', 'vga': 'virtio-gl,memory=256'}}
+
+            def start(self, vmid):
+                world.calls.append(('start', vmid))
+                world.vms[vmid]['status'] = 'running'
+
+            def shutdown(self, vmid, timeout=120):
+                world.calls.append(('shutdown', vmid))
+                world.vms[vmid]['status'] = 'stopped'
+
+            def destroy(self, vmid):
+                world.calls.append(('destroy', vmid))
+                del world.vms[vmid]
+
+        class Host:
+            def facts(self):
+                return {'gtt_total_mib': 61440, 'gtt_used_mib': 61440 - world.gtt_free, 'mem_available_mib': 60000}
+
+            def gpu(self, vmid, profile, hostmem, screens):
+                world.calls.append(('gpu', vmid, profile))
+                conf = world.vms[vmid]['config']
+                conf['hookscript'] = GUARD
+                if profile == 'venus':
+                    conf.update(vga='none', args=VENUS_ARGS)
+                else:
+                    conf.update(vga='virtio-gl,memory=256')
+                    conf.pop('args', None)
+
+            def kiosk_status(self):
+                return dict(world.kiosk)
+
+            def kiosk_set(self, address, connectors, resolution, fps):
+                world.calls.append(('kiosk_set', address))
+                world.kiosk = {'active': True, 'address': address, 'connectors': connectors, 'resolution': resolution,
+                               'fps': fps}
+
+            def kiosk_off(self):
+                world.calls.append(('kiosk_off',))
+                world.kiosk = dict(world.kiosk, active=False)
+
+            def kiosk_pair(self, address, pin):
+                world.calls.append(('kiosk_pair', address, len(pin)))
+
+            def kiosk_pair_status(self):
+                return world.pair_state
+
+        class GuestFake:
+            def __init__(self, ws):
+                self.ws = ws
+
+            def wait_ready(self, timeout=900):
+                pass
+
+            def provision(self, ws, prov):
+                world.calls.append(('provision', ws.name))
+                return {'kasm': [{'user': u.name, 'port': 8443 + i, 'fingerprint': 'AB:CD'}
+                                 for i, u in enumerate(x for x in ws.users if x.browser)],
+                        'sunshine': True, 'renderer': 'virgl (AMD Radeon)', 'vulkan': 'Virtio-GPU Venus (RADV)'}
+
+            def health(self):
+                h = {'renderer': 'virgl (AMD Radeon)',
+                     'vulkan': 'Virtio-GPU Venus (RADV)' if self.ws.gpu.profile == 'venus' else 'llvmpipe',
+                     'kasm': {u.name: {'ok': True, 'port': 8443 + i}
+                              for i, u in enumerate(x for x in self.ws.users if x.browser)},
+                     'sunshine': True if self.ws.stream.enabled else None, 'console': True, 'fingerprint': 'AB:CD'}
+                h.update(world.guest_health.get(self.ws.name, {}))
+                return h
+
+            def sunshine_accept(self, pin, name):
+                world.calls.append(('sunshine_accept', self.ws.name, len(pin)))
+                return {'paired': name}
+
+        self.pve, self.host, self.guest = Pve(), Host(), GuestFake
+
+    def factories(self, cfg):
+        return self.pve, self.host, self.guest
+
+
+def run_cli(world, *args):
+    out = io.StringIO()
+    with redirect_stdout(out):
+        code = cli.main([*args, '--config', str(ROOT / 'examples/config.json'), '--format', 'json'],
+                        factories=world.factories)
+    return code, json.loads(out.getvalue().strip().splitlines()[-1])
+
+
+class CliTest(unittest.TestCase):
+    def setUp(self):
+        for name in ('WS_PW_ANNA', 'WS_PW_BEN', 'WS_PW_CARLA', 'WS_PVE_TOKEN'):
+            os.environ[name] = 'x-' + name
+
+    def test_plan_changes_nothing(self):
+        w = World()
+        code, out = run_cli(w, 'plan')
+        self.assertEqual(code, 0)
+        self.assertEqual(w.calls, [])
+        self.assertEqual(out['result'], 'planned')
+        self.assertIn('create_vm', [s['kind'] for s in out['steps']])
+
+    def test_apply_then_idempotent(self):
+        w = World()
+        code, out = run_cli(w, 'apply')
+        self.assertEqual(code, 0, out)
+        kinds = [c[0] for c in w.calls]
+        self.assertEqual(kinds.count('create_vm'), 2)
+        self.assertEqual([c for c in w.calls if c[0] == 'gpu'], [('gpu', 9480, 'venus'), ('gpu', 9481, 'virgl')])
+        self.assertIn(('kiosk_pair', '10.0.0.80', 4), w.calls)
+        self.assertIn(('sunshine_accept', 'ws-games', 4), w.calls)
+        self.assertIn(('kiosk_set', '10.0.0.80'), w.calls)
+        self.assertLess(kinds.index('provision'), kinds.index('kiosk_pair'))
+        self.assertEqual(out['workstations']['ws-games']['browser'][0]['url'], 'https://10.0.0.80:8443/')
+        w.calls.clear()
+        code, out = run_cli(w, 'apply')
+        self.assertEqual(code, 0, out)
+        self.assertEqual([c[0] for c in w.calls], ['provision', 'provision'])
+
+    def test_budget_refuses_everything(self):
+        w = World(gtt_free=5000)
+        code, out = run_cli(w, 'apply')
+        self.assertEqual(code, 1)
+        self.assertEqual(w.calls, [])
+        self.assertIn('GPU memory', out['error'])
+
+    def test_failed_pairing(self):
+        w = World()
+        w.pair_state = 'failed'
+        code, out = run_cli(w, 'apply')
+        self.assertEqual(code, 1)
+        self.assertIn('pairing', out['error'])
+        self.assertNotIn(('kiosk_set', '10.0.0.80'), w.calls)
+
+    def test_only(self):
+        w = World()
+        code, _ = run_cli(w, 'apply', '--only', 'ws-office')
+        self.assertEqual(code, 0)
+        self.assertEqual([c for c in w.calls if c[0] == 'create_vm'], [('create_vm', 9481)])
+        self.assertFalse(any(c[0].startswith('kiosk') for c in w.calls))
+
+    def test_destroy_needs_yes(self):
+        w = World()
+        run_cli(w, 'apply')
+        w.calls.clear()
+        code, _ = run_cli(w, 'destroy')
+        self.assertEqual(code, 2)
+        self.assertEqual(w.calls, [])
+        code, out = run_cli(w, 'destroy', '--yes', '--only', 'ws-games')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(w.calls, [('kiosk_off',), ('shutdown', 9480), ('destroy', 9480)])
+        self.assertIn(9481, w.vms)
+
+    def test_destroy_leaves_foreign_vm(self):
+        w = World()
+        w.vms[9480] = {'status': 'running', 'config': {'tags': 'database'}}
+        code, out = run_cli(w, 'destroy', '--yes', '--only', 'ws-games')
+        self.assertEqual(code, 1)
+        self.assertIn(9480, w.vms)
+
+    def test_status_and_health(self):
+        w = World()
+        run_cli(w, 'apply')
+        code, out = run_cli(w, 'status')
+        self.assertEqual(code, 0)
+        games = out['workstations']['ws-games']
+        self.assertEqual(games['vm'], 'running')
+        self.assertEqual(games['profile'], 'venus')
+        self.assertEqual(games['browser'], [{'user': 'ben', 'url': 'https://10.0.0.80:8443/', 'fingerprint': 'AB:CD',
+                                             'ok': True}])
+        self.assertTrue(out['kiosk']['active'])
+        code, out = run_cli(w, 'health')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out['result'], 'healthy')
+        w.guest_health['ws-games'] = {'vulkan': 'llvmpipe (LLVM)'}
+        code, out = run_cli(w, 'health')
+        self.assertEqual(code, 1)
+        self.assertIn('Venus', ' '.join(out['problems']))
+
+    def test_health_stopped_vm(self):
+        w = World()
+        run_cli(w, 'apply')
+        w.vms[9481]['status'] = 'stopped'
+        code, out = run_cli(w, 'health')
+        self.assertEqual(code, 1)
+
+    def test_tls_failure(self):
+        w = World(fail_tls=True)
+        code, out = run_cli(w, 'apply')
+        self.assertEqual(code, 1)
+        self.assertIn('fingerprint', out['error'])
+        self.assertEqual(w.calls, [])
+
+    def test_unknown_only(self):
+        code, out = run_cli(World(), 'status', '--only', 'nope')
+        self.assertEqual(code, 2)
+
+
+if __name__ == '__main__':
+    unittest.main()

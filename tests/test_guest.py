@@ -176,6 +176,14 @@ class ProvisionDryRun(unittest.TestCase):
         self.run_provision(document())
         self.assertEqual(first, self.snapshot())
 
+    def test_health_ports_follow_display(self):
+        kasm = self.root / 'etc/workstation/kasm'
+        kasm.mkdir(parents=True)
+        (kasm / 'ben.env').write_text('WS_DISPLAY=10\n')
+        (kasm / 'adam.env').write_text('WS_DISPLAY=11\n')
+        result = self.run_provision({}, 'health')
+        self.assertEqual(result['kasm'], {'ben': {'ok': False, 'port': 8443}, 'adam': {'ok': False, 'port': 8444}})
+
     def test_bad_document(self):
         env = dict(os.environ, WS_GUEST_ROOT=str(self.root), WS_GUEST_DRYRUN='1', WS_GUEST_CMDLOG=str(self.log))
         bad = document()

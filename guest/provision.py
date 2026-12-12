@@ -333,12 +333,17 @@ def tls_answers(port: int) -> bool:
 
 
 def health() -> dict:
-    out = {**gpu_report(), 'kasm': {}, 'sunshine': None, 'console': None}
+    out = {**gpu_report(), 'kasm': {}, 'sunshine': None, 'console': None, 'fingerprint': fingerprint(f'{TLS_DIR}/cert.pem')}
     kasm_dir = p('/etc/workstation/kasm')
-    names = sorted(e.stem for e in kasm_dir.glob('*.env')) if kasm_dir.exists() else []
-    for i, name in enumerate(names):
+    sessions = []
+    for env in kasm_dir.glob('*.env') if kasm_dir.exists() else []:
+        m = re.search(r'WS_DISPLAY=([0-9]+)', env.read_text())
+        if m:
+            sessions.append((int(m.group(1)), env.stem))
+    for display, name in sorted(sessions):
+        port = KASM_BASE_PORT + display - KASM_BASE_DISPLAY
         active = run(['systemctl', 'is-active', f'workstation-kasm@{name}.service'], check=False).strip() == 'active'
-        out['kasm'][name] = active and tls_answers(KASM_BASE_PORT + i)
+        out['kasm'][name] = {'ok': active and tls_answers(port), 'port': port}
     out['console'] = run(['systemctl', 'is-active', 'lightdm.service'], check=False).strip() == 'active'
     conf = p('/etc/lightdm/lightdm.conf.d/50-workstation.conf')
     m = re.search(r'autologin-user=(\S+)', conf.read_text()) if conf.exists() else None

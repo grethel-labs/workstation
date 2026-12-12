@@ -1,0 +1,157 @@
+"""Carry out a plan, and report status and health."""
+from __future__ import annotations
+
+import secrets
+import time
+from dataclasses import replace
+
+from .config import Config, Workstation
+from .plan import Plan, Step, make_plan
+
+
+class ApplyError(RuntimeError):
+    pass
+
+
+def scoped(cfg: Config, only: str | None) -> tuple[Config, bool]:
+    """Limit the configuration to one workstation; return it and whether the kiosk is in scope."""
+    if only is None:
+        return cfg, True
+    ws = cfg.workstation(only)  # KeyError for an unknown name
+    display = cfg.host_display if cfg.host_display and cfg.host_display.workstation == only else None
+    return replace(cfg, workstations=[ws], host_display=display), display is not None
+
+
+def plan_for(cfg: Config, pve, host, kiosk_in_scope: bool) -> Plan:
+    plan = make_plan(cfg, pve, host)
+    if not kiosk_in_scope:
+        plan.steps = [s for s in plan.steps if s.target != 'host']
+    return plan
+
+
+def browser_entries(ws: Workstation, sessions) -> list[dict]:
+    out = []
+    for s in sessions:
+        out.append({'user': s['user'], 'url': f'https://{ws.address}:{s["port"]}/', 'fingerprint': s.get('fingerprint'),
+                    **({'ok': s['ok']} if 'ok' in s else {})})
+    return out
+
+
+def apply(cfg: Config, plan: Plan, pve, host, guest_factory, pair_timeout: float = 180) -> dict:
+    if plan.problems:
+        raise ApplyError('; '.join(plan.problems))
+    done, results = [], {}
+    for step in plan.steps:
+        _run_step(cfg, step, pve, host, guest_factory, results, pair_timeout)
+        done.append(step.kind + ':' + step.target)
+    return {'steps': done, 'workstations': results}
+
+
+def _run_step(cfg: Config, step: Step, pve, host, guest_factory, results: dict, pair_timeout: float) -> None:
+    d = step.detail
+    if step.kind == 'create_vm':
+        pve.create_vm(cfg.workstation(step.target), cfg.defaults, cfg.provisioning)
+    elif step.kind == 'set_gpu':
+        if d.get('restart'):
+            pve.shutdown(d['vmid'])
+        host.gpu(d['vmid'], d['profile'], d['hostmem_mib'], d['screens'])
+        if d.get('restart'):
+            pve.start(d['vmid'])
+    elif step.kind == 'start_vm':
+        pve.start(d['vmid'])
+    elif step.kind == 'provision':
+        ws = cfg.workstation(step.target)
+        guest = guest_factory(ws)
+        guest.wait_ready()
+        r = guest.provision(ws, cfg.provisioning)
+        results[ws.name] = {'browser': browser_entries(ws, r.get('kasm', [])), 'sunshine': r.get('sunshine'),
+                            'renderer': r.get('renderer'), 'vulkan': r.get('vulkan')}
+    elif step.kind == 'kiosk_pair':
+        ws = cfg.workstation(d['workstation'])
+        pin = f'{secrets.randbelow(10000):04d}'
+        host.kiosk_pair(ws.address, pin)
+        guest_factory(ws).sunshine_accept(pin, f'kiosk-{cfg.proxmox.node}')
+        deadline = time.monotonic() + pair_timeout
+        while True:
+            state = host.kiosk_pair_status()
+            if state == 'paired':
+                break
+            if state == 'failed' or time.monotonic() > deadline:
+                raise ApplyError(f'kiosk pairing with {ws.name} did not finish ({state})')
+            time.sleep(2)
+    elif step.kind == 'kiosk_set':
+        host.kiosk_set(d['address'], d['connectors'], d['resolution'], d['fps'])
+    elif step.kind == 'kiosk_off':
+        host.kiosk_off()
+    else:
+        raise ApplyError(f'unknown step {step.kind}')
+
+
+def status(cfg: Config, pve, host, guest_factory, kiosk_in_scope: bool) -> dict:
+    out = {'workstations': {}, 'kiosk': None}
+    for ws in cfg.workstations:
+        st = pve.vm(ws.vmid)
+        entry = {'vm': st.get('status') if st else 'missing', 'profile': ws.gpu.profile, 'address': ws.address}
+        if st and st.get('status') == 'running':
+            try:
+                h = guest_factory(ws).health()
+            except Exception as exc:  # report, do not abort the overview
+                entry['guest_error'] = str(exc)
+            else:
+                sessions = [{'user': u, 'port': v['port'], 'ok': v['ok'], 'fingerprint': h.get('fingerprint')}
+                            for u, v in h.get('kasm', {}).items()]
+                entry.update(renderer=h.get('renderer'), vulkan=h.get('vulkan'), sunshine=h.get('sunshine'),
+                             console=h.get('console'), browser=browser_entries(ws, sessions))
+        out['workstations'][ws.name] = entry
+    if host is not None and kiosk_in_scope:
+        out['kiosk'] = host.kiosk_status()
+    return out
+
+
+def health_problems(cfg: Config, st: dict) -> list[str]:
+    problems = []
+    for ws in cfg.workstations:
+        e = st['workstations'][ws.name]
+        if e['vm'] != 'running':
+            problems.append(f'{ws.name}: VM is {e["vm"]}')
+            continue
+        if 'guest_error' in e:
+            problems.append(f'{ws.name}: guest not reachable: {e["guest_error"]}')
+            continue
+        if 'virgl' not in (e.get('renderer') or ''):
+            problems.append(f'{ws.name}: OpenGL does not run on the virtual GPU ({e.get("renderer")})')
+        if ws.gpu.profile == 'venus' and 'Venus' not in (e.get('vulkan') or ''):
+            problems.append(f'{ws.name}: Vulkan does not run on Venus ({e.get("vulkan")})')
+        for b in e.get('browser', []):
+            if not b.get('ok'):
+                problems.append(f'{ws.name}: browser session of {b["user"]} does not answer')
+        if ws.stream.enabled and any(u.console for u in ws.users) and e.get('sunshine') is not True:
+            problems.append(f'{ws.name}: Sunshine is not running')
+        if e.get('console') is False:
+            problems.append(f'{ws.name}: the GPU console (LightDM) is not running')
+    d = cfg.host_display
+    k = st.get('kiosk')
+    if d is not None and k is not None:
+        if not k.get('active') or k.get('address') != cfg.workstation(d.workstation).address:
+            problems.append(f'host kiosk does not show {d.workstation}')
+    return problems
+
+
+def destroy(cfg: Config, pve, host, kiosk_in_scope: bool) -> list[str]:
+    destroyed = []
+    for ws in cfg.workstations:
+        st = pve.vm(ws.vmid)
+        if st is None:
+            continue
+        tags = pve.vm_config(ws.vmid).get('tags', '')
+        if 'workstation' not in tags.replace(';', ',').split(','):
+            raise ApplyError(f'{ws.name}: VM {ws.vmid} is not tagged workstation; not destroyed')
+        if host is not None:
+            k = host.kiosk_status()
+            if k.get('active') and k.get('address') == ws.address:
+                host.kiosk_off()
+        if st.get('status') == 'running':
+            pve.shutdown(ws.vmid)
+        pve.destroy(ws.vmid)
+        destroyed.append(ws.name)
+    return destroyed
