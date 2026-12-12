@@ -204,6 +204,33 @@ class ProvisionDryRun(unittest.TestCase):
         self.assertIn('<property name="Notify" type="int" value="0"/>', xml)
         self.assertIn('<property name="AutoEnableProfiles" type="bool" value="false"/>', xml)
 
+    def test_console_locks_as_usual_when_not_streamed(self):
+        # The lock is only given up for streaming; without a stream the console keeps Xfce's defaults.
+        self.run_provision(document())
+        self.run_provision(document(stream={'enabled': False, 'allowed_networks': []}))
+        for f in ('/home/anna/.config/autostart/light-locker.desktop',
+                  '/home/anna/.config/autostart/workstation-console.desktop',
+                  '/home/anna/.config/autostart/workstation-sunshine.desktop',
+                  '/home/anna/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml'):
+            self.assertFalse(self.exists(f), f)
+
+    def test_own_power_settings_kept_when_not_streamed(self):
+        own = self.root / 'home/anna/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml'
+        own.parent.mkdir(parents=True)
+        own.write_text('<channel name="xfce4-power-manager"/>\n')
+        self.run_provision(document(stream={'enabled': False, 'allowed_networks': []}))
+        self.assertEqual(own.read_text(), '<channel name="xfce4-power-manager"/>\n')
+
+    def test_removal_follows_no_link(self):
+        elsewhere = self.root / 'etc/xdg/autostart'
+        elsewhere.mkdir(parents=True)
+        (elsewhere / 'workstation-sunshine.desktop').write_text('system file')
+        (self.root / 'home/anna/.config').mkdir(parents=True)
+        (self.root / 'home/anna/.config/autostart').symlink_to(elsewhere)
+        p = self.provision_failing(document(stream={'enabled': False, 'allowed_networks': []}))
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual((elsewhere / 'workstation-sunshine.desktop').read_text(), 'system file')
+
     def test_bad_console_resolution(self):
         env = dict(os.environ, WS_GUEST_ROOT=str(self.root), WS_GUEST_DRYRUN='1', WS_GUEST_CMDLOG=str(self.log))
         p = subprocess.run([sys.executable, str(PROVISION)], input=json.dumps(document(console_resolution='1x1; rm')),

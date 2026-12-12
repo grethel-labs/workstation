@@ -83,9 +83,10 @@ Every operation and exit code: [service contract](docs/contract.md).
 - Guest firewall (nftables, default drop): SSH from the provisioning network, each browser
   port and Sunshine's stream ports only from the networks you list; Sunshine's admin UI is
   never opened. Browser sessions require TLS and the user's password.
-- The GPU console logs in automatically and never locks, because it is streamed: whoever
-  sees the host's monitor or holds a paired Moonlight client uses that desktop. Put it on a
-  display you control. Details and reporting: [SECURITY.md](SECURITY.md).
+- The GPU console logs in automatically. While it is streamed (`stream.enabled`) it never
+  locks, because a lock turns the stream black: whoever sees the host's monitor or holds a
+  paired Moonlight client uses that desktop. Put it on a display you control, or turn the
+  stream off and the console locks as usual. Details and reporting: [SECURITY.md](SECURITY.md).
 
 ## Tests
 

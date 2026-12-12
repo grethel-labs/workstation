@@ -109,12 +109,13 @@ def _chown(fd: int, owner: str, shown: str) -> None:
     os.fchown(fd, pw.pw_uid, pw.pw_gid)
 
 
-def _write_owned(path: str, content: str, mode: int, owner: str) -> bool:
-    """Write a file in a user's home as root without following anything the user may have linked.
+def _open_parent(path: str, owner: str, create: bool) -> tuple[int | None, str]:
+    """Open the directory holding path, walking down from the owner's home without following links.
 
     Every directory below the home is opened with O_NOFOLLOW relative to its parent, so a
     symbolic link (e.g. ~/.vnc -> /etc) is refused rather than followed, and cannot be swapped
-    in between a check and the write. Directories created here belong to the user.
+    in between a check and the use. Directories created here belong to the user. Returns
+    (None, name) when create is False and a directory is missing.
     """
     base = home(owner)
     rel = Path(path).relative_to(base)
@@ -122,22 +123,38 @@ def _write_owned(path: str, content: str, mode: int, owner: str) -> bool:
         p(base).mkdir(parents=True, exist_ok=True)
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     fd = os.open(p(base), flags)
+    shown = base
     try:
-        shown = base
         for part in rel.parts[:-1]:
             shown = f'{shown}/{part}'
-            try:
-                os.mkdir(part, 0o755, dir_fd=fd)
-            except FileExistsError:
-                pass
+            if create:
+                try:
+                    os.mkdir(part, 0o755, dir_fd=fd)
+                except FileExistsError:
+                    pass
             try:
                 nfd = os.open(part, flags, dir_fd=fd)
+            except FileNotFoundError:
+                if create:
+                    raise
+                os.close(fd)
+                return None, rel.parts[-1]
             except OSError as exc:
-                raise RuntimeError(f'refusing to write through {shown}: it is a symbolic link or not a directory') from exc
+                raise RuntimeError(f'refusing to use {shown}: it is a symbolic link or not a directory') from exc
             os.close(fd)
             fd = nfd
-            _chown(fd, owner, shown)  # repairs directories an earlier run created as root
-        name = rel.parts[-1]
+            if create:
+                _chown(fd, owner, shown)  # repairs directories an earlier run created as root
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, rel.parts[-1]
+
+
+def _write_owned(path: str, content: str, mode: int, owner: str) -> bool:
+    """Write a file in a user's home as root without following anything the user may have linked."""
+    fd, name = _open_parent(path, owner, create=True)
+    try:
         try:
             old = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
             with os.fdopen(old) as f:
@@ -165,6 +182,31 @@ def _write_owned(path: str, content: str, mode: int, owner: str) -> bool:
             finally:
                 os.close(ofd)
         return changed
+    finally:
+        os.close(fd)
+
+
+def remove_owned(path: str, owner: str, only_if: str | None = None) -> bool:
+    """Remove a file this service wrote in a user's home (only when it still reads only_if, if given)."""
+    fd, name = _open_parent(path, owner, create=False)
+    if fd is None:
+        return False
+    try:
+        if only_if is not None:
+            try:
+                ofd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+            except FileNotFoundError:
+                return False
+            except OSError:
+                return False  # a link or unreadable: not ours, leave it
+            with os.fdopen(ofd) as f:
+                if f.read() != only_if:
+                    return False
+        try:
+            os.unlink(name, dir_fd=fd)  # unlink never follows a link
+        except FileNotFoundError:
+            return False
+        return True
     finally:
         os.close(fd)
 
@@ -309,9 +351,7 @@ def setup_console(console: dict | None, doc: dict) -> bool:
         name = console['name']
         autostart = f'{home(name)}/.config/autostart/workstation-sunshine.desktop'
         if not stream:
-            if p(autostart).exists() and not DRYRUN:
-                p(autostart).unlink()
-                changed = True
+            changed |= remove_owned(autostart, name)
         else:
             changed |= write(f'{home(name)}/.config/sunshine/sunshine.conf',
                              'capture = x11\nencoder = software\nchannels = 2\norigin_web_ui_allowed = pc\n'
@@ -323,7 +363,7 @@ def setup_console(console: dict | None, doc: dict) -> bool:
                              f'systemctl --user restart {SUNSHINE_UNIT}"\n'
                              'X-GNOME-Autostart-enabled=true\nNoDisplay=true\n', 0o644, owner=name)
     if console is not None:
-        changed |= setup_console_session(console['name'], doc.get('console_resolution', '1920x1080'))
+        changed |= setup_console_session(console['name'], doc.get('console_resolution', '1920x1080'), stream)
     # Bring the console up now instead of at the next boot; restart it only when its settings changed.
     run(['systemctl', 'restart' if changed else 'start', 'lightdm.service'])
     return stream
@@ -348,21 +388,30 @@ POWER_XML = '''<?xml version="1.0" encoding="UTF-8"?>
 '''
 
 
-def setup_console_session(name: str, resolution: str) -> bool:
-    """The GPU console is streamed: it must never lock or blank, and it uses the kiosk's resolution.
+def setup_console_session(name: str, resolution: str, streamed: bool) -> bool:
+    """A streamed console must never lock or blank, and it uses the kiosk's resolution.
 
     A locked console switches lightdm to a greeter on another VT; the session's X server then
-    stops drawing and Sunshine streams black.
+    stops drawing and Sunshine streams black. So the lock is given up only while the console
+    is streamed; without a stream the files are removed and Xfce locks as usual.
     """
     autostart = f'{home(name)}/.config/autostart'
-    changed = write(f'{autostart}/light-locker.desktop',
-                    '[Desktop Entry]\nType=Application\nName=Light Locker\nHidden=true\n', 0o644, owner=name)
-    changed |= write(f'{autostart}/workstation-console.desktop',
-                     '[Desktop Entry]\nType=Application\nName=Workstation console\n'
-                     f'Exec=sh -c "xset s off -dpms; xrandr -s {resolution}"\n'
-                     'X-GNOME-Autostart-enabled=true\nNoDisplay=true\n', 0o644, owner=name)
-    changed |= write(f'{home(name)}/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml', POWER_XML,
-                     0o644, owner=name)
+    files = {
+        f'{autostart}/light-locker.desktop': '[Desktop Entry]\nType=Application\nName=Light Locker\nHidden=true\n',
+        f'{autostart}/workstation-console.desktop':
+            '[Desktop Entry]\nType=Application\nName=Workstation console\n'
+            f'Exec=sh -c "xset s off -dpms; xrandr -s {resolution}"\n'
+            'X-GNOME-Autostart-enabled=true\nNoDisplay=true\n',
+        f'{home(name)}/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml': POWER_XML,
+    }
+    changed = False
+    for path, content in files.items():
+        if streamed:
+            changed |= write(path, content, 0o644, owner=name)
+        elif path.endswith('workstation-console.desktop'):
+            changed |= remove_owned(path, name)  # ours alone; its resolution may differ
+        else:
+            changed |= remove_owned(path, name, only_if=content)  # keep what the user made their own
     return changed
 
 

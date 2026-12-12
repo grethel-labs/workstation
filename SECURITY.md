@@ -26,8 +26,10 @@ credentials in an issue.
 
 ## Trade-offs you should know
 
-- The GPU console logs one user in automatically and never locks or blanks, so the stream
-  to the host's monitor keeps running. Anyone at that monitor, or anyone who can reach the
-  host's Moonlight pairing, uses that session. Do not put a user with sensitive data on the
-  console of a host that others can walk up to; leave `host_display` off instead.
+- The GPU console logs one user in automatically. While it is streamed it never locks or
+  blanks: a lock switches the console to a greeter on another VT and the stream turns black,
+  so the two cannot be combined. Anyone at the host's monitor, or holding a paired Moonlight
+  client, uses that session. Do not put a user with sensitive data on the console of a host
+  that others can walk up to. With `stream.enabled: false` the console locks as usual
+  (Xfce's defaults; settings the user changed are kept).
 - Moonlight pairing on the host trusts the workstation it pairs with on first use.
