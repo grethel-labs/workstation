@@ -31,6 +31,7 @@ ROOT = os.environ.get('WS_GUEST_ROOT', '')
 DRYRUN = os.environ.get('WS_GUEST_DRYRUN') == '1'
 CMDLOG = os.environ.get('WS_GUEST_CMDLOG')
 SUNSHINE_WAIT = 120.0  # seconds for Sunshine to start and for Moonlight to ask for pairing
+SUNSHINE_UNIT = 'app-dev.lizardbyte.app.Sunshine.service'  # the package's user unit; 'sunshine.service' is only an alias once enabled
 
 PACKAGES = ('xfce4', 'xfce4-terminal', 'xfce4-goodies', 'dbus-x11', 'lightdm', 'lightdm-gtk-greeter', 'xserver-xorg-core',
             'xserver-xorg-input-libinput', 'mesa-utils', 'mesa-utils-bin', 'vulkan-tools', 'mesa-vulkan-drivers',
@@ -225,6 +226,7 @@ def fingerprint(cert_path: str) -> str | None:
 
 
 def setup_console(console: dict | None, doc: dict) -> bool:
+    """Configure lightdm (and Sunshine for the console user); bring the console up, restarting it on changes."""
     lightdm = '/etc/lightdm/lightdm.conf.d/50-workstation.conf'
     if console is None:
         changed = write(lightdm, '[Seat:*]\nuser-session=xfce\n')
@@ -234,26 +236,27 @@ def setup_console(console: dict | None, doc: dict) -> bool:
     changed |= write('/etc/X11/default-display-manager', '/usr/sbin/lightdm\n')
     run(['systemctl', 'set-default', 'graphical.target'])
     run(['systemctl', 'enable', 'lightdm.service'])
-    # Bring the console up now instead of at the next boot; restart only when its settings changed.
-    run(['systemctl', 'restart' if changed else 'start', 'lightdm.service'])
     stream = doc['stream']['enabled'] and console is not None
-    if console is None:
-        return False
-    name = console['name']
-    autostart = f'{home(name)}/.config/autostart/workstation-sunshine.desktop'
-    if not stream:
-        if p(autostart).exists() and not DRYRUN:
-            p(autostart).unlink()
-        return False
-    p(f'{home(name)}/.config/autostart').mkdir(parents=True, exist_ok=True)
-    write(f'{home(name)}/.config/sunshine/sunshine.conf',
-          'capture = x11\nencoder = software\nchannels = 2\norigin_web_ui_allowed = pc\n'
-          f'sunshine_name = {socket.gethostname() if not DRYRUN else "workstation"}\n', 0o600, owner=name)
-    write(autostart,
-          '[Desktop Entry]\nType=Application\nName=Sunshine (workstation)\n'
-          'Exec=sh -c "systemctl --user import-environment DISPLAY XAUTHORITY && systemctl --user restart sunshine.service"\n'
-          'X-GNOME-Autostart-enabled=true\nNoDisplay=true\n', 0o644, owner=name)
-    return True
+    if console is not None:
+        name = console['name']
+        autostart = f'{home(name)}/.config/autostart/workstation-sunshine.desktop'
+        if not stream:
+            if p(autostart).exists() and not DRYRUN:
+                p(autostart).unlink()
+                changed = True
+        else:
+            changed |= write(f'{home(name)}/.config/sunshine/sunshine.conf',
+                             'capture = x11\nencoder = software\nchannels = 2\norigin_web_ui_allowed = pc\n'
+                             f'sunshine_name = {socket.gethostname() if not DRYRUN else "workstation"}\n',
+                             0o600, owner=name)
+            changed |= write(autostart,
+                             '[Desktop Entry]\nType=Application\nName=Sunshine (workstation)\n'
+                             'Exec=sh -c "systemctl --user import-environment DISPLAY XAUTHORITY && '
+                             f'systemctl --user restart {SUNSHINE_UNIT}"\n'
+                             'X-GNOME-Autostart-enabled=true\nNoDisplay=true\n', 0o644, owner=name)
+    # Bring the console up now instead of at the next boot; restart it only when its settings changed.
+    run(['systemctl', 'restart' if changed else 'start', 'lightdm.service'])
+    return stream
 
 
 def setup_browser(users: list[dict], doc: dict, cert: str) -> list[dict]:
@@ -357,7 +360,7 @@ def health() -> dict:
     conf = p('/etc/lightdm/lightdm.conf.d/50-workstation.conf')
     m = re.search(r'autologin-user=(\S+)', conf.read_text()) if conf.exists() else None
     if m and p(f'{home(m.group(1))}/.config/autostart/workstation-sunshine.desktop').exists():
-        state = run(['systemctl', f'--machine={m.group(1)}@', '--user', 'is-active', 'sunshine.service'], check=False)
+        state = run(['systemctl', f'--machine={m.group(1)}@', '--user', 'is-active', SUNSHINE_UNIT], check=False)
         out['sunshine'] = state.strip() == 'active'
     return out
 

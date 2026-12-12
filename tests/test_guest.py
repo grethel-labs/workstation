@@ -84,7 +84,7 @@ class ProvisionDryRun(unittest.TestCase):
         sun = self.read('/home/anna/.config/sunshine/sunshine.conf')
         for line in ('capture = x11', 'encoder = software', 'channels = 2', 'origin_web_ui_allowed = pc'):
             self.assertIn(line, sun)
-        self.assertIn('sunshine.service', self.read('/home/anna/.config/autostart/workstation-sunshine.desktop'))
+        self.assertIn('app-dev.lizardbyte.app.Sunshine.service', self.read('/home/anna/.config/autostart/workstation-sunshine.desktop'))
         self.assertFalse(self.exists('/etc/workstation/kasm/anna.env'))
 
     def test_user_directories_belong_to_the_user(self):
@@ -109,6 +109,14 @@ class ProvisionDryRun(unittest.TestCase):
         self.run_provision(document())
         lightdm = [c['argv'] for c in self.commands() if c['argv'][-1:] == ['lightdm.service']]
         self.assertEqual(lightdm[-1], ['systemctl', 'start', 'lightdm.service'])
+
+    def test_console_restarted_when_sunshine_autostart_changes(self):
+        self.run_provision(document())
+        (self.root / 'home/anna/.config/autostart/workstation-sunshine.desktop').write_text('old\n')
+        self.log.unlink()
+        self.run_provision(document())
+        lightdm = [c['argv'] for c in self.commands() if c['argv'][-1:] == ['lightdm.service']]
+        self.assertEqual(lightdm[-1], ['systemctl', 'restart', 'lightdm.service'])
 
     def test_browser_sessions(self):
         result = self.run_provision(document())
