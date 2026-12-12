@@ -266,7 +266,7 @@ def setup_browser(users: list[dict], doc: dict, cert: str) -> list[dict]:
         write(f'{vnc}/.de-was-selected', '', 0o644, owner=name)
         run(['kasmvncpasswd', '-u', name, '-w', f'{home(name)}/.kasmpasswd'], stdin=f'{u["password"]}\n{u["password"]}\n',
             user=name)
-        run(['systemctl', 'enable', '--now', f'workstation-kasm@{name}.service'])
+        run(['systemctl', 'enable', f'workstation-kasm@{name}.service'])
         run(['systemctl', 'restart', f'workstation-kasm@{name}.service'])
         sessions.append({'user': name, 'port': port, 'display': display})
     keep = {u['name'] for u in browser_users}

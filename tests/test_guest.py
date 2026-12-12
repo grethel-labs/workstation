@@ -95,6 +95,12 @@ class ProvisionDryRun(unittest.TestCase):
             self.assertIn([f'{owner}:{owner}', d], chowns)
         self.assertFalse([c for c in chowns if c[-1] in ('/home', '/home/anna', '/home/ben', '/home/carl')], chowns)
 
+    def test_browser_session_started_once(self):
+        self.run_provision(document())
+        units = [c['argv'] for c in self.commands() if c['argv'][:1] == ['systemctl'] and 'workstation-kasm@ben.service' in c['argv']]
+        self.assertEqual(units, [['systemctl', 'enable', 'workstation-kasm@ben.service'],
+                                 ['systemctl', 'restart', 'workstation-kasm@ben.service']])
+
     def test_browser_sessions(self):
         result = self.run_provision(document())
         self.assertEqual(self.read('/etc/workstation/kasm/ben.env'), 'WS_DISPLAY=10\n')
@@ -112,7 +118,7 @@ class ProvisionDryRun(unittest.TestCase):
         self.assertEqual([c['stdin'] for c in kasmpw], ['pw-ben-456\npw-ben-456\n', 'pw-carl-789\npw-carl-789\n'])
         self.assertEqual([(k['user'], k['port']) for k in result['kasm']], [('ben', 8443), ('carl', 8444)])
         enabled = [c['argv'] for c in self.commands() if c['argv'][:2] == ['systemctl', 'enable']]
-        self.assertIn(['systemctl', 'enable', '--now', 'workstation-kasm@ben.service'], enabled)
+        self.assertIn(['systemctl', 'enable', 'workstation-kasm@ben.service'], enabled)
 
     def test_console_user_with_browser(self):
         doc = document()
