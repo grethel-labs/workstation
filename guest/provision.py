@@ -23,12 +23,14 @@ import ssl
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 ROOT = os.environ.get('WS_GUEST_ROOT', '')
 DRYRUN = os.environ.get('WS_GUEST_DRYRUN') == '1'
 CMDLOG = os.environ.get('WS_GUEST_CMDLOG')
+SUNSHINE_WAIT = 120.0  # seconds for Sunshine to start and for Moonlight to ask for pairing
 
 PACKAGES = ('xfce4', 'xfce4-terminal', 'xfce4-goodies', 'dbus-x11', 'lightdm', 'lightdm-gtk-greeter', 'xserver-xorg-core',
             'xserver-xorg-input-libinput', 'mesa-utils', 'mesa-utils-bin', 'vulkan-tools', 'mesa-vulkan-drivers',
@@ -225,13 +227,15 @@ def fingerprint(cert_path: str) -> str | None:
 def setup_console(console: dict | None, doc: dict) -> bool:
     lightdm = '/etc/lightdm/lightdm.conf.d/50-workstation.conf'
     if console is None:
-        write(lightdm, '[Seat:*]\nuser-session=xfce\n')
+        changed = write(lightdm, '[Seat:*]\nuser-session=xfce\n')
     else:
-        write(lightdm, f'[Seat:*]\nuser-session=xfce\nautologin-user={console["name"]}\nautologin-session=xfce\n'
-                       'autologin-user-timeout=0\n')
-    write('/etc/X11/default-display-manager', '/usr/sbin/lightdm\n')
+        changed = write(lightdm, f'[Seat:*]\nuser-session=xfce\nautologin-user={console["name"]}\n'
+                                 'autologin-session=xfce\nautologin-user-timeout=0\n')
+    changed |= write('/etc/X11/default-display-manager', '/usr/sbin/lightdm\n')
     run(['systemctl', 'set-default', 'graphical.target'])
     run(['systemctl', 'enable', 'lightdm.service'])
+    # Bring the console up now instead of at the next boot; restart only when its settings changed.
+    run(['systemctl', 'restart' if changed else 'start', 'lightdm.service'])
     stream = doc['stream']['enabled'] and console is not None
     if console is None:
         return False
@@ -364,7 +368,18 @@ def sunshine_accept(pin: str, name: str) -> dict:
     user, password = p('/etc/workstation/sunshine-admin').read_text().splitlines()[:2]
     conf = p('/etc/lightdm/lightdm.conf.d/50-workstation.conf').read_text()
     console = re.search(r'autologin-user=(\S+)', conf).group(1)
-    ctx = ssl.create_default_context(cafile=str(p(f'{home(console)}/.config/sunshine/credentials/cacert.pem')))
+    cacert = p(f'{home(console)}/.config/sunshine/credentials/cacert.pem')
+    # Sunshine starts with the console session and creates its certificate on first start.
+    deadline = time.monotonic() + SUNSHINE_WAIT
+    while True:
+        try:
+            ctx = ssl.create_default_context(cafile=str(cacert))
+            break
+        except (FileNotFoundError, ssl.SSLError):
+            if time.monotonic() > deadline:
+                raise RuntimeError(f'Sunshine did not answer within {SUNSHINE_WAIT:g} s: no certificate in '
+                                   f'{home(console)}/.config/sunshine/credentials (is the console session up?)') from None
+            time.sleep(2)
     ctx.check_hostname = False
     import base64
     auth = 'Basic ' + base64.b64encode(f'{user}:{password}'.encode()).decode()
@@ -376,13 +391,18 @@ def sunshine_accept(pin: str, name: str) -> dict:
         with urllib.request.urlopen(req, context=ctx, timeout=10) as resp:  # noqa: S310 (local API)
             return json.loads(resp.read() or b'{}')
 
-    deadline = time.monotonic() + 90
     while True:
-        pending = call('GET').get('pairings', [])
+        try:
+            pending = call('GET').get('pairings', [])
+        except (urllib.error.URLError, ConnectionError) as exc:
+            if time.monotonic() > deadline:
+                raise RuntimeError(f'Sunshine did not answer within {SUNSHINE_WAIT:g} s: {exc}') from None
+            time.sleep(2)
+            continue
         if pending:
             break
         if time.monotonic() > deadline:
-            raise RuntimeError('no pending Moonlight pairing within 90 s')
+            raise RuntimeError(f'no pending Moonlight pairing within {SUNSHINE_WAIT:g} s')
         time.sleep(2)
     result = call('POST', {'pairing_id': pending[-1]['id'], 'pin': pin, 'name': name})
     if result.get('status') is not True:

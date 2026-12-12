@@ -101,6 +101,15 @@ class ProvisionDryRun(unittest.TestCase):
         self.assertEqual(units, [['systemctl', 'enable', 'workstation-kasm@ben.service'],
                                  ['systemctl', 'restart', 'workstation-kasm@ben.service']])
 
+    def test_console_display_manager_started(self):
+        self.run_provision(document())
+        lightdm = [c['argv'] for c in self.commands() if c['argv'][-1:] == ['lightdm.service']]
+        self.assertEqual(lightdm[-1], ['systemctl', 'restart', 'lightdm.service'])
+        self.log.unlink()
+        self.run_provision(document())
+        lightdm = [c['argv'] for c in self.commands() if c['argv'][-1:] == ['lightdm.service']]
+        self.assertEqual(lightdm[-1], ['systemctl', 'start', 'lightdm.service'])
+
     def test_browser_sessions(self):
         result = self.run_provision(document())
         self.assertEqual(self.read('/etc/workstation/kasm/ben.env'), 'WS_DISPLAY=10\n')
@@ -265,3 +274,28 @@ class WaitReadyTest(unittest.TestCase):
             with self.assertRaises(Exception) as ctx:
                 Guest(runner).wait_ready(timeout=60)
         self.assertIn('not ready', str(ctx.exception))
+
+
+class SunshineAcceptTest(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('ws_provision', PROVISION)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        (root / 'etc/workstation').mkdir(parents=True)
+        (root / 'etc/workstation/sunshine-admin').write_text('admin\nsecret\n')
+        (root / 'etc/lightdm/lightdm.conf.d').mkdir(parents=True)
+        (root / 'etc/lightdm/lightdm.conf.d/50-workstation.conf').write_text('[Seat:*]\nautologin-user=anna\n')
+        self.mod.ROOT = str(root)
+        self.mod.SUNSHINE_WAIT = 0.2
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_waits_for_sunshine_then_reports(self):
+        with mock.patch('time.sleep'):
+            with self.assertRaises(RuntimeError) as ctx:
+                self.mod.sunshine_accept('1234', 'kiosk')
+        self.assertIn('Sunshine did not answer', str(ctx.exception))
