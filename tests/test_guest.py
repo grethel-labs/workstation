@@ -96,6 +96,39 @@ class ProvisionDryRun(unittest.TestCase):
             self.assertIn([f'{owner}:{owner}', d], chowns)
         self.assertFalse([c for c in chowns if c[-1] in ('/home', '/home/anna', '/home/ben', '/home/carl')], chowns)
 
+    def provision_failing(self, doc):
+        env = dict(os.environ, WS_GUEST_ROOT=str(self.root), WS_GUEST_DRYRUN='1', WS_GUEST_CMDLOG=str(self.log))
+        return subprocess.run([sys.executable, str(PROVISION)], input=json.dumps(doc), capture_output=True,
+                              text=True, env=env)
+
+    def test_symlinked_user_directory_is_refused(self):
+        # A user who replaces ~/.vnc with a link to /etc must not get files written or chowned there.
+        (self.root / 'etc').mkdir(parents=True)
+        (self.root / 'home/ben').mkdir(parents=True)
+        (self.root / 'home/ben/.vnc').symlink_to(self.root / 'etc')
+        p = self.provision_failing(document())
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn('symbolic link', p.stdout + p.stderr)
+        self.assertFalse((self.root / 'etc/kasmvnc.yaml').exists())
+        chowns = [c['argv'] for c in self.commands() if c['argv'][:1] == ['chown']]
+        self.assertFalse([c for c in chowns if c[-1] == '/home/ben/.vnc'], chowns)
+
+    def test_no_recursive_chown_in_a_home(self):
+        self.run_provision(document())
+        cmds = [c['argv'] for c in self.commands()]
+        self.assertFalse([c for c in cmds if c[:2] == ['chown', '-R']], cmds)
+        self.assertIn(['runuser', '-u', 'anna', '--', 'install', '-d', '-m', '0700', '/home/anna/.config/sunshine'], cmds)
+
+    def test_planted_temporary_link_is_not_followed(self):
+        victim = self.root / 'etc/shadow'
+        victim.parent.mkdir(parents=True)
+        victim.write_text('root:secret\n')
+        (self.root / 'home/ben/.vnc').mkdir(parents=True)
+        (self.root / 'home/ben/.vnc/xstartup.tmp').symlink_to(victim)
+        self.run_provision(document())
+        self.assertEqual(victim.read_text(), 'root:secret\n')
+        self.assertIn('startxfce4', self.read('/home/ben/.vnc/xstartup'))
+
     def test_browser_session_started_once(self):
         self.run_provision(document())
         units = [c['argv'] for c in self.commands() if c['argv'][:1] == ['systemctl'] and 'workstation-kasm@ben.service' in c['argv']]

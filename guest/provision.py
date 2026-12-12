@@ -86,6 +86,8 @@ def run(argv: list[str], stdin: str | None = None, check: bool = True, user: str
 
 def write(path: str, content: str, mode: int = 0o644, owner: str | None = None) -> bool:
     """Write when the content differs; return True when something changed."""
+    if owner is not None:
+        return _write_owned(path, content, mode, owner)
     target = p(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     changed = not target.exists() or target.read_text() != content
@@ -96,14 +98,75 @@ def write(path: str, content: str, mode: int = 0o644, owner: str | None = None) 
             f.write(content)
         os.chmod(tmp, mode)
         os.replace(tmp, target)
-    if owner is not None:
-        # Directories below the owner's home belong to the owner too (repairs earlier root-owned ones).
-        base = Path(home(owner))
-        parents = [d for d in Path(path).parents if base in d.parents]
-        for d in reversed(parents):
-            run(['chown', f'{owner}:{owner}', str(d)])
-        run(['chown', f'{owner}:{owner}', path])
     return changed
+
+
+def _chown(fd: int, owner: str, shown: str) -> None:
+    if DRYRUN:
+        run(['chown', f'{owner}:{owner}', shown])  # logged only
+        return
+    pw = pwd.getpwnam(owner)
+    os.fchown(fd, pw.pw_uid, pw.pw_gid)
+
+
+def _write_owned(path: str, content: str, mode: int, owner: str) -> bool:
+    """Write a file in a user's home as root without following anything the user may have linked.
+
+    Every directory below the home is opened with O_NOFOLLOW relative to its parent, so a
+    symbolic link (e.g. ~/.vnc -> /etc) is refused rather than followed, and cannot be swapped
+    in between a check and the write. Directories created here belong to the user.
+    """
+    base = home(owner)
+    rel = Path(path).relative_to(base)
+    if DRYRUN:
+        p(base).mkdir(parents=True, exist_ok=True)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(p(base), flags)
+    try:
+        shown = base
+        for part in rel.parts[:-1]:
+            shown = f'{shown}/{part}'
+            try:
+                os.mkdir(part, 0o755, dir_fd=fd)
+            except FileExistsError:
+                pass
+            try:
+                nfd = os.open(part, flags, dir_fd=fd)
+            except OSError as exc:
+                raise RuntimeError(f'refusing to write through {shown}: it is a symbolic link or not a directory') from exc
+            os.close(fd)
+            fd = nfd
+            _chown(fd, owner, shown)  # repairs directories an earlier run created as root
+        name = rel.parts[-1]
+        try:
+            old = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+            with os.fdopen(old) as f:
+                changed = f.read() != content
+        except FileNotFoundError:
+            changed = True
+        except OSError as exc:
+            raise RuntimeError(f'refusing to write {path}: it is a symbolic link or unreadable') from exc
+        if changed:
+            tmp = name + '.tmp'
+            try:
+                os.unlink(tmp, dir_fd=fd)  # removes a planted link itself, never its target
+            except FileNotFoundError:
+                pass
+            tfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=fd)
+            with os.fdopen(tfd, 'w') as f:
+                f.write(content)
+                os.fchmod(tfd, mode)
+                _chown(tfd, owner, path)
+            os.replace(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+        else:
+            ofd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+            try:
+                _chown(ofd, owner, path)
+            finally:
+                os.close(ofd)
+        return changed
+    finally:
+        os.close(fd)
 
 
 def user_exists(name: str) -> bool:
@@ -193,8 +256,7 @@ def sunshine_credentials(console: dict | None, doc: dict) -> None:
     if console is None or not doc['stream']['enabled'] or p(creds).exists():
         return
     name = console['name']
-    p(f'{home(name)}/.config/sunshine').mkdir(parents=True, exist_ok=True)
-    run(['chown', '-R', f'{name}:{name}', f'{home(name)}/.config'])
+    run(['install', '-d', '-m', '0700', f'{home(name)}/.config/sunshine'], user=name)  # as the user: follows nothing as root
     password = secrets.token_urlsafe(24)
     run(['sunshine', f'{home(name)}/.config/sunshine/sunshine.conf', '--creds', 'admin', password], user=name)
     write(creds, f'admin\n{password}\n', 0o600)
