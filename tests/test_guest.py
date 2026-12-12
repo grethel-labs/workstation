@@ -129,6 +129,14 @@ class ProvisionDryRun(unittest.TestCase):
         self.assertIn('name="dpms-enabled" type="bool" value="false"', power)
         self.assertIn('name="blank-on-ac" type="int" value="0"', power)
 
+    def test_xfce_leaves_screen_layout_to_the_session(self):
+        # KasmVNC adds a screen per browser window; Xfce's display daemon must not
+        # ask about it or save a profile that switches a screen off later.
+        self.run_provision(document())
+        xml = self.read('/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/displays.xml')
+        self.assertIn('<property name="Notify" type="int" value="0"/>', xml)
+        self.assertIn('<property name="AutoEnableProfiles" type="bool" value="false"/>', xml)
+
     def test_bad_console_resolution(self):
         env = dict(os.environ, WS_GUEST_ROOT=str(self.root), WS_GUEST_DRYRUN='1', WS_GUEST_CMDLOG=str(self.log))
         p = subprocess.run([sys.executable, str(PROVISION)], input=json.dumps(document(console_resolution='1x1; rm')),

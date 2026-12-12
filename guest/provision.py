@@ -264,6 +264,14 @@ def setup_console(console: dict | None, doc: dict) -> bool:
     return stream
 
 
+DISPLAYS_XML = '''<?xml version="1.0" encoding="UTF-8"?>
+
+<channel name="displays" version="1.0">
+  <property name="Notify" type="int" value="0"/>
+  <property name="AutoEnableProfiles" type="bool" value="false"/>
+</channel>
+'''
+
 POWER_XML = '''<?xml version="1.0" encoding="UTF-8"?>
 <channel name="xfce4-power-manager" version="1.0">
   <property name="xfce4-power-manager" type="empty">
@@ -295,6 +303,9 @@ def setup_console_session(name: str, resolution: str) -> bool:
 
 def setup_browser(users: list[dict], doc: dict, cert: str) -> list[dict]:
     write('/etc/systemd/system/workstation-kasm@.service', KASM_UNIT)
+    # KasmVNC adds a screen for each extra browser window. Left alone, Xfce's display daemon
+    # asks about each one and may save a profile that later switches the first screen off.
+    write('/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/displays.xml', DISPLAYS_XML)
     run(['systemctl', 'daemon-reload'])
     sessions = []
     browser_users = [u for u in users if u['browser']] if doc['browser']['enabled'] else []

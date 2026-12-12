@@ -288,6 +288,9 @@ refuse with the numbers. The margin is a setting.
    connectors and streamed to Moonlight with one Sunshine instance per head (one Moonlight
    window per monitor). (b) is phase 2 of this project and starts with a lab spike; if a
    part of it does not work, the README says so and (a) remains the multi-screen path.
+   *Result 2026-12-12:* (a) works and was tested live. (b) did not: the second head stays
+   disconnected under `egl-headless`, Sunshine streams one head, and the lab host has one
+   monitor, so the host side cannot be tested. `screens` > 1 is refused until that changes.
 2. **Host displays.** One kiosk compositor per host (seat0) drives all selected
    connectors; all input devices of the host go to it. One workstation is shown at a time
    (`host_display: {workstation, connectors: [...]}`); with several heads, head *n* goes

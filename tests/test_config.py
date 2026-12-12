@@ -97,6 +97,13 @@ class ConfigTest(unittest.TestCase):
                 with self.assertRaises(ConfigError):
                     load_dict(data)
 
+    def test_several_console_screens_not_supported_yet(self):
+        d = copy.deepcopy(EXAMPLE)
+        d['workstations'][0]['screens'] = 2
+        with self.assertRaises(ConfigError) as ctx:
+            load_dict(d)
+        self.assertIn('browser windows', str(ctx.exception))
+
     def test_console_user_browser_default_false(self):
         cfg = load_config(ROOT / 'examples/config.json')
         anna, ben = cfg.workstations[0].users

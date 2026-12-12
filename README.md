@@ -29,6 +29,7 @@ Proxmox API path was only tested against a local fake. No release yet.
 | Need | How |
 | --- | --- |
 | A desktop in the browser, one per user, several users at once | KasmVNC per user, HTTPS on its own port, GPU OpenGL; Vulkan on `venus` |
+| Several screens with many windows | in a browser session, each extra browser window adds a screen to the desktop (one per monitor, each can be full screen); the GPU console has one screen |
 | Games and 3D | the GPU console: Xorg on the virtio GPU, Vulkan (Venus) and OpenGL (virgl); measured: SuperTuxKart 1080p at about 118 FPS |
 | The host's HDMI/DP port, selectable | `host_display`: connectors, resolution and frame rate; the kiosk reconnects by itself |
 | The host keeps its GPU | virglrenderer on the host; a guard refuses VM starts that would exhaust GPU memory (GTT) |

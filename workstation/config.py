@@ -322,6 +322,11 @@ def _workstation(value: Any, i: int) -> Workstation:
     screens = _int(d.get('screens', 1), f'{w}.screens', 1, 4)
     if screens > 1 and not stream.enabled:
         raise ConfigError(f'{w}.screens: several screens need stream enabled')
+    if screens > 1:
+        # Lab spike 2026-12-12: the extra virtio head comes up disconnected and Sunshine
+        # streams one head, so a second console screen would show nothing anywhere.
+        raise ConfigError(f'{w}.screens: several GPU console screens are not supported yet; '
+                          f'for several screens open more browser windows in a KasmVNC session')
     return Workstation(
         name=_str(d['name'], f'{w}.name', NAME_RE),
         vmid=_int(d['vmid'], f'{w}.vmid', 100, 999999999),

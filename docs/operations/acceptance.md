@@ -36,6 +36,7 @@ the same changes with `qm` as root (kept outside the repository). The API client
 | Vulkan, profile `venus` | `Virtio-GPU Venus (AMD Radeon Graphics (RADV GFX1151))` in the GPU console and in a browser session; `vkcube` rendered |
 | Vulkan, profile `virgl` | llvmpipe (CPU), as designed |
 | Browser session | `https://10.94.0.85:8443/`: certificate fingerprint equal to the one `status` printed; right password 200, wrong password 401, plain HTTP no answer; desktop resized to the browser window |
+| Two screens in the browser | a second browser window opened from KasmVNC's display menu extended `ben`'s desktop to 1600x900 + 1280x800; `glxgears` (GPU OpenGL) placed on the second screen showed there, the panel stayed on the first; the same after closing and reopening both windows |
 | Host HDMI kiosk | the GPU console of `ws-games` on HDMI-A-1, 1920x1080@60, H.264 decoded with VAAPI on the host GPU |
 | 3D on the kiosk | `vkcube` (Venus) and `glxgears` (virgl, 60 FPS vsync) side by side; SuperTuxKart 1.4 at 1920x1080 full screen with 6 karts: **117.6 FPS** average over 61 s (OpenGL 4.6, virgl) |
 | Kiosk recovery | after a console restart and after a VM reboot the kiosk reconnected by itself within about 11 s |
@@ -64,6 +65,13 @@ the same changes with `qm` as root (kept outside the repository). The API client
    resolution.
 10. Moonlight waited for a click after a dropped connection; the kiosk session now ends
     and systemd starts a new one.
+11. After `destroy` and a new `apply` at the same address, SSH refused the new VM's host
+    key and `apply` waited without saying why. Creating a VM now forgets the old key; a
+    changed key found otherwise stops at once with a message.
+12. The guest's firewall file flushed every nftables table; it now replaces only its own.
+13. With a second browser screen, Xfce's display daemon asked how to arrange it and saved
+    a profile that switched the first screen off at the next connect. Xfce now leaves the
+    screen layout to the session.
 
 ## Not tested
 
@@ -71,5 +79,8 @@ the same changes with `qm` as root (kept outside the repository). The API client
 - A second Moonlight client watching the same console as the kiosk (Sunshine
   `channels = 2` is configured).
 - Windows games through Wine/DXVK.
-- More than one screen (`screens` > 1) and a second browser screen in KasmVNC.
+- Several GPU console screens. A lab spike with `screens: 2` (`max_outputs=2`) showed the
+  second virtio head as disconnected; X could be forced to span both heads, but Sunshine
+  streamed only the first, and the lab host has one monitor. `validate` now refuses
+  `screens` > 1.
 - The `virgl` profile without a host channel.
