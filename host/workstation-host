@@ -19,7 +19,6 @@ import hashlib
 import ipaddress
 import json
 import os
-import pwd
 import re
 import shlex
 import shutil
@@ -233,6 +232,11 @@ def install_moonlight(pin: dict) -> None:
     link.symlink_to(target.name)
 
 
+def user_exists(name: str) -> bool:
+    passwd = path('/etc/passwd')
+    return passwd.exists() and any(line.split(':', 1)[0] == name for line in passwd.read_text().splitlines())
+
+
 def copy(src: Path, dst: str, mode: int) -> None:
     target = path(dst)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -245,9 +249,7 @@ def do_prepare() -> dict:
     run(['apt-get', 'update', '-q'])
     run(['apt-get', 'install', '-y', '-q', '--no-install-recommends', *PACKAGES])
     install_moonlight(pins['moonlight'])
-    try:
-        pwd.getpwnam(KIOSK_USER)
-    except KeyError:
+    if not user_exists(KIOSK_USER):
         run(['useradd', '--system', '--home-dir', KIOSK_HOME, '--create-home', '--shell', '/usr/sbin/nologin',
              '--groups', 'video,render,input,audio', KIOSK_USER])
     run(['systemctl', 'enable', '--now', 'seatd.service'])

@@ -222,6 +222,17 @@ class HelperTest(unittest.TestCase):
         self.assertTrue(os.access(self.h.root / 'opt/workstation/kiosk-launch', os.X_OK))
         self.assertEqual(json.loads(p.stdout)['moonlight'], '6.2.0')
 
+    def test_prepare_keeps_existing_kiosk_user(self):
+        (self.h.root / 'etc').mkdir(parents=True, exist_ok=True)
+        (self.h.root / 'etc/passwd').write_text('root:x:0:0::/root:/bin/sh\nws-kiosk:x:990:990::/var/lib/workstation/kiosk:/usr/sbin/nologin\n')
+        pins = self.h.root / 'etc/workstation/pins.json'
+        pins.parent.mkdir(parents=True)
+        pins.write_text(json.dumps({'moonlight': {'version': '6.2.0', 'sha256': hashlib.sha256(b'fake-appimage').hexdigest(),
+                                                  'url': 'https://example.invalid/Moonlight.AppImage', 'offset': 4}}))
+        p = self.h.helper('prepare')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertFalse(any(c.startswith('useradd') for c in self.h.calls()))
+
     def test_facts_prepared_after_prepare(self):
         self.test_prepare()
         dpkg = Path(self.h.tmp.name) / 'dpkg.txt'

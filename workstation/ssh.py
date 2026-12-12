@@ -14,9 +14,10 @@ from .config import SecretRef
 class RemoteError(RuntimeError):
     """A remote command failed; ``stdout`` keeps what it printed."""
 
-    def __init__(self, message: str, stdout: str = '') -> None:
+    def __init__(self, message: str, stdout: str = '', returncode: int | None = None) -> None:
         super().__init__(message)
         self.stdout = stdout
+        self.returncode = returncode
 
 
 class SshRunner:
@@ -60,7 +61,7 @@ class SshRunner:
                 raise RemoteError(f'{self.address}: {command[0]} did not finish within {int(timeout)} s') from None
             if p.returncode != 0:
                 tail = (p.stderr.strip() or p.stdout.strip())[-500:]
-                raise RemoteError(f'{self.address}: {command[0]} failed ({p.returncode}): {tail}', p.stdout)
+                raise RemoteError(f'{self.address}: {command[0]} failed ({p.returncode}): {tail}', p.stdout, p.returncode)
             return p.stdout
         return self._with_files(go)
 

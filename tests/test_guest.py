@@ -220,3 +220,34 @@ class GuestClientTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class WaitReadyTest(unittest.TestCase):
+    """cloud-init exits 2 when it finished with recoverable errors (deprecated keys in Proxmox's data)."""
+
+    def runner(self, codes):
+        from workstation.ssh import RemoteError
+        calls = []
+
+        class Runner:
+            def run(self, command, stdin=None, timeout=600):
+                calls.append(command)
+                code = codes[min(len(calls), len(codes)) - 1]
+                if code:
+                    raise RemoteError(f'cloud-init failed ({code})', 'status: done', returncode=code)
+                return 'status: done'
+        return Runner(), calls
+
+    def test_degraded_cloud_init_is_ready(self):
+        runner, calls = self.runner([2])
+        with mock.patch('time.sleep') as sleep:
+            Guest(runner).wait_ready(timeout=60)
+        self.assertEqual(len(calls), 1)
+        sleep.assert_not_called()
+
+    def test_failed_cloud_init_is_not_ready(self):
+        runner, calls = self.runner([1])
+        with mock.patch('time.sleep'), mock.patch('time.monotonic', side_effect=[0, 0, 100, 100]):
+            with self.assertRaises(Exception) as ctx:
+                Guest(runner).wait_ready(timeout=60)
+        self.assertIn('not ready', str(ctx.exception))

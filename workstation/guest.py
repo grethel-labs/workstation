@@ -46,6 +46,8 @@ class Guest:
                 self.runner.run(['cloud-init', 'status', '--wait'], timeout=max(30.0, deadline - time.monotonic()))
                 return
             except RemoteError as exc:
+                if exc.returncode == 2:
+                    return  # finished with recoverable errors only, e.g. deprecated keys in Proxmox's user data
                 if time.monotonic() > deadline:
                     raise RemoteError(f'guest not ready within {int(timeout)} s: {exc}') from None
                 time.sleep(10)
