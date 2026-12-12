@@ -17,7 +17,7 @@ Without a host channel only the `virgl` profile works and there is no kiosk.
 install -d /usr/local/lib/workstation-host/kiosk
 install -m 755 host/workstation-host host/workstation-gpu-guard /usr/local/lib/workstation-host/
 install -m 644 host/kiosk/workstation-kiosk.service /usr/local/lib/workstation-host/kiosk/
-install -m 755 host/kiosk/kiosk-launch /usr/local/lib/workstation-host/kiosk/
+install -m 755 host/kiosk/kiosk-launch host/kiosk/kiosk-session /usr/local/lib/workstation-host/kiosk/
 ln -sf /usr/local/lib/workstation-host/workstation-host /usr/local/sbin/workstation-host
 ```
 

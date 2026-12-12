@@ -79,6 +79,7 @@ the same changes with `qm` as root (kept outside the repository). The API client
 - A second Moonlight client watching the same console as the kiosk (Sunshine
   `channels = 2` is configured).
 - Windows games through Wine/DXVK.
+- Sound and gamepads through the kiosk (Sunshine streams audio; nothing was listened to or plugged in).
 - Several GPU console screens. A lab spike with `screens: 2` (`max_outputs=2`) showed the
   second virtio head as disconnected; X could be forced to span both heads, but Sunshine
   streamed only the first, and the lab host has one monitor. `validate` now refuses

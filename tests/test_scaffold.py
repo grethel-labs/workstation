@@ -27,5 +27,17 @@ class ContractTest(unittest.TestCase):
         self.assertEqual(set(schema['required']), {'service', 'environment', 'proxmox', 'provisioning', 'defaults', 'workstations'})
 
 
+class HostSetupDocTest(unittest.TestCase):
+    def test_install_commands_cover_every_file_the_helper_reads(self):
+        import re
+        helper = (ROOT / 'host/workstation-host').read_text()
+        needed = {'host/' + f for f in re.findall(r"HERE / '([^']+)'", helper)}
+        doc = (ROOT / 'docs/operations/host-setup.md').read_text()
+        block = doc.split('## 1.', 1)[1].split('```sh', 1)[1].split('```', 1)[0]
+        installed = set(re.findall(r'host/[\w./-]+', block))
+        self.assertTrue(needed)
+        self.assertEqual(needed - installed, set())
+
+
 if __name__ == '__main__':
     unittest.main()
