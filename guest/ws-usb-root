@@ -1,0 +1,17 @@
+#!/bin/sh
+# Root part of ws-usb (allowed by sudoers for every user): attach only from the caller's
+# own tunnel port on 127.0.0.1; arguments are checked before anything runs.
+set -eu
+uid=${SUDO_UID:?run through sudo}
+port=$((32000 + uid % 1000))
+case "${1:-}" in
+    attach)
+        echo "${2:-}" | grep -Eq '^[0-9]{1,3}-[0-9]{1,3}(\.[0-9]{1,3}){0,5}$' || { echo "bad BUSID" >&2; exit 2; }
+        modprobe vhci-hcd
+        exec usbip --tcp-port "$port" attach -r 127.0.0.1 -b "$2" ;;
+    detach)
+        echo "${2:-}" | grep -Eq '^[0-9]{1,2}$' || { echo "bad PORT" >&2; exit 2; }
+        exec usbip detach -p "$2" ;;
+    port) exec usbip port ;;
+    *) echo "usage: ws-usb-root attach BUSID|detach PORT|port" >&2; exit 2 ;;
+esac

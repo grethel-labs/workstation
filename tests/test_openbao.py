@@ -68,6 +68,7 @@ class FakeBao:
 
     def close(self):
         self.server.shutdown()
+        self.server.server_close()
         self.tmp.cleanup()
 
 

@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>tv-home</title>
+<style>
+:root { --bg: #0C151B; --primary: #59B4CB; --accent: #88D1E0; --highlight: #D6F3F7; --fg: #EFFBFC; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--fg);
+  font-family: Inter, "Noto Sans", sans-serif; cursor: none; }
+#wall { position: fixed; inset: 0; background: center / cover no-repeat; transition: opacity 1.2s ease; }
+#shade { position: fixed; inset: 0; background: linear-gradient(180deg, transparent 30%, color-mix(in srgb, var(--bg) 85%, transparent) 78%); }
+main { position: relative; height: 100%; display: flex; flex-direction: column; padding: 5.5vh 5vw; }
+header { display: flex; justify-content: space-between; align-items: flex-start; }
+#clock { font-size: 9vh; font-weight: 300; letter-spacing: -0.02em; line-height: 1; }
+#date { font-size: 2.6vh; opacity: .75; margin-top: 1vh; }
+#mood { font-size: 2.2vh; padding: .9vh 1.8vh; border-radius: 99px; background: color-mix(in srgb, var(--primary) 22%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); }
+#mood::before { content: ""; display: inline-block; width: 1.2vh; height: 1.2vh; border-radius: 50%; background: var(--accent);
+  margin-right: 1vh; box-shadow: 0 0 1.4vh var(--accent); }
+.spacer { flex: 1; }
+h2 { font-size: 2.4vh; font-weight: 500; opacity: .7; margin: 0 0 2vh 0.4vw; letter-spacing: .08em; text-transform: uppercase; }
+#apps { display: flex; gap: 2.2vw; padding: 2vh 0.4vw 3vh; }
+.tile { width: 15vw; height: 18vh; border-radius: 2.4vh; padding: 2.2vh 1.6vw; display: flex; flex-direction: column;
+  justify-content: flex-end; position: relative; overflow: hidden; outline: none;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--primary) 30%, #ffffff08), color-mix(in srgb, var(--bg) 70%, transparent));
+  border: 1px solid #ffffff1c; backdrop-filter: blur(18px); transition: transform .18s ease, box-shadow .18s ease, border-color .18s; }
+.tile .glyph { position: absolute; top: 2vh; left: 1.6vw; width: 6.5vh; height: 6.5vh; border-radius: 1.6vh; display: grid;
+  place-items: center; font-size: 3.4vh; font-weight: 700; color: var(--bg); background: var(--accent); }
+.tile .name { font-size: 3vh; font-weight: 600; }
+.tile .note { font-size: 1.9vh; opacity: .7; margin-top: .4vh; }
+.tile.focus { transform: scale(1.08); border-color: var(--highlight);
+  box-shadow: 0 0 0 .35vh var(--highlight), 0 2.5vh 6vh color-mix(in srgb, var(--primary) 45%, transparent); }
+footer { font-size: 1.9vh; opacity: .55; }
+</style>
+</head>
+<body>
+<div id="wall"></div><div id="shade"></div>
+<main>
+  <header>
+    <div><div id="clock">--:--</div><div id="date"></div></div>
+    <div id="mood">Mood</div>
+  </header>
+  <div class="spacer"></div>
+  <h2>Apps</h2>
+  <div id="apps"></div>
+  <footer>← → wählen · OK starten · Home-Taste: zurück hierher</footer>
+</main>
+<script>
+const GLYPH = {jellyfin: '▶', youtube: '▷', netflix: 'N', 'prime-video': 'P', crunchyroll: 'C', spotify: '♪', dolphin: '◎'};
+let apps = [], focus = 0, revision = null, moodId = null;
+
+function render() {
+  const box = document.getElementById('apps');
+  box.innerHTML = '';
+  apps.forEach((a, i) => {
+    const t = document.createElement('div');
+    t.className = 'tile' + (i === focus ? ' focus' : '');
+    t.innerHTML = '<div class="glyph"></div><div class="name"></div><div class="note"></div>';
+    t.querySelector('.glyph').textContent = GLYPH[a.id] || a.label[0];
+    t.querySelector('.name').textContent = a.label;
+    t.querySelector('.note').textContent = a.note;
+    t.onclick = () => { focus = i; render(); launch(); };
+    box.appendChild(t);
+  });
+}
+
+function applyMood(m) {
+  if (!m || !m.colors) return;
+  const r = document.documentElement.style, c = m.colors;
+  r.setProperty('--bg', c.background); r.setProperty('--primary', c.primary); r.setProperty('--accent', c.accent);
+  r.setProperty('--highlight', c.highlight); r.setProperty('--fg', c.foreground);
+  document.getElementById('mood').textContent = (m.labels && (m.labels.de || m.labels.en)) || m.id;
+  if (m.id !== moodId || m.revision !== revision) {
+    document.getElementById('wall').style.backgroundImage = `url("/wallpaper.svg?r=${encodeURIComponent(m.id + '-' + m.revision)}")`;
+    moodId = m.id; revision = m.revision;
+  }
+}
+
+async function refresh() {
+  try {
+    const s = await (await fetch('/state.json', {cache: 'no-store'})).json();
+    const ids = s.apps.map(a => a.id).join(',');
+    if (ids !== apps.map(a => a.id).join(',')) { apps = s.apps; focus = Math.min(focus, apps.length - 1); render(); }
+    applyMood(s.mood);
+  } catch (e) { /* server restarting */ }
+}
+
+function launch() {
+  if (!apps[focus]) return;
+  fetch('/launch/' + apps[focus].id, {method: 'POST', headers: {'X-TV-Home': '1'}});
+}
+
+function tick() {
+  const d = new Date();
+  document.getElementById('clock').textContent = d.toLocaleTimeString('de-DE', {hour: '2-digit', minute: '2-digit'});
+  document.getElementById('date').textContent = d.toLocaleDateString('de-DE', {weekday: 'long', day: 'numeric', month: 'long'});
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'ArrowRight') { focus = Math.min(apps.length - 1, focus + 1); render(); }
+  else if (e.key === 'ArrowLeft') { focus = Math.max(0, focus - 1); render(); }
+  else if (e.key === 'Enter' || e.key === ' ') { launch(); }
+  else return;
+  e.preventDefault();
+});
+
+tick(); setInterval(tick, 1000);
+refresh(); setInterval(refresh, 3000);
+</script>
+</body>
+</html>

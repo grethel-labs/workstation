@@ -65,6 +65,98 @@ class ProvisionDryRun(unittest.TestCase):
     def snapshot(self):
         return {str(p.relative_to(self.root)): p.read_bytes() for p in sorted(self.root.rglob('*')) if p.is_file()}
 
+    def tv_document(self):
+        sys.path.insert(0, str(ROOT / 'guest'))
+        import mood as moodlib
+        users = [{'name': 'tv', 'password': 'pw-tv-123', 'console': True, 'browser': False}]
+        return document(users=users, session='tv', bundles=[], mood=moodlib.from_palette('ocean', 3),
+                        tv={'apps': ['jellyfin', 'youtube', 'netflix'], 'jellyfin_url': 'https://jf.example.internal'},
+                        ambilight={'wled': '10.60.0.10', 'port': 4048, 'bottom_gap': 0.07,
+                                   'edges': [{'side': 'bottom', 'count': 36, 'direction': 'right_to_left'},
+                                             {'side': 'left', 'count': 43, 'direction': 'bottom_to_top'},
+                                             {'side': 'top', 'count': 79, 'direction': 'left_to_right'},
+                                             {'side': 'right', 'count': 43, 'direction': 'top_to_bottom'},
+                                             {'side': 'bottom', 'count': 39, 'direction': 'right_to_left'}]},
+                        cec=True, stream={'enabled': False, 'allowed_networks': []},
+                        browser={'enabled': True, 'allowed_networks': ['10.0.0.0/24'], 'tls_cert': None, 'tls_key': None,
+                                 'mirror_console': True},
+                        console_resolution='3840x2160')
+
+    def test_tv_session(self):
+        result = self.run_provision(self.tv_document())
+        conf = self.read('/etc/lightdm/lightdm.conf.d/50-workstation.conf')
+        self.assertIn('autologin-user=tv', conf)
+        self.assertIn('autologin-session=workstation-tv', conf)
+        script = self.read('/usr/local/bin/workstation-tv-session')
+        self.assertIn('xset s off -dpms', script)
+        self.assertIn('xrandr -s 3840x2160', script)
+        self.assertIn('tvhome.py browser', script)
+        self.assertIn('ambilight.py configure', script)
+        self.assertIn('tvcec.py', script)
+        self.assertEqual(json.loads(self.read('/etc/workstation/tv.json'))['apps'], ['jellyfin', 'youtube', 'netflix'])
+        self.assertIn('XF86HomePage', self.read('/home/tv/.config/openbox/tv-rc.xml'))
+        self.assertTrue(self.exists('/usr/local/lib/workstation/tvhome/index.html'))
+        amb = json.loads(self.read('/etc/workstation/ambilight.json'))
+        self.assertEqual(sum(e['count'] for e in amb['edges']), 240)
+        # the TV screen in the browser: a KasmVNC session of the console user that mirrors display :0
+        self.assertEqual(result['kasm'][0]['user'], 'tv')
+        self.assertTrue(result['kasm'][0]['mirror'])
+        self.assertIn('kasmxproxy -a :0', self.read('/home/tv/.vnc/xstartup'))
+        argv = [c['argv'] for c in self.commands()]
+        install = next(a for a in argv if a[:2] == ['apt-get', 'install'] and 'openbox' in a)
+        for pkg in ('openbox', 'flatpak', 'hyperhdr', 'cec-utils'):
+            self.assertIn(pkg, install)
+        flat = next(a for a in argv if a[:2] == ['flatpak', 'install'])
+        self.assertIn('org.mozilla.firefox', flat)
+        self.assertIn('com.github.iwalton3.jellyfin-media-player', flat)
+        self.assertIn('signed-by=/usr/share/keyrings/hyperhdr.gpg', self.read('/etc/apt/sources.list.d/hyperhdr.list'))
+        # the TV has no Xfce rice: the launcher follows the mood itself
+        self.assertEqual(json.loads(self.read('/etc/workstation/mood.json'))['id'], 'ocean')
+        self.assertFalse(self.exists('/home/tv/.config/gtk-3.0/gtk.css'))
+
+    def test_desktop_rice_and_bundles(self):
+        sys.path.insert(0, str(ROOT / 'guest'))
+        import mood as moodlib
+        doc = document(bundles=['dev', 'creative'], mood=moodlib.from_palette('cyber'), usb_remote='usbip')
+        self.run_provision(doc)
+        for user in ('anna', 'ben', 'carl'):
+            svg = self.read(f'/home/{user}/.local/share/workstation/wallpaper.svg')
+            self.assertIn('#070F19', svg)
+            self.assertIn('#32DBE8', svg)
+            self.assertIn('accent_bg_color #32DBE8', self.read(f'/home/{user}/.config/gtk-3.0/gtk.css'))
+            self.assertIn('ws-rice-session', self.read(f'/home/{user}/.config/autostart/workstation-rice.desktop'))
+        self.assertEqual(self.read('/etc/workstation/mood-users').split(), ['anna', 'ben', 'carl'])
+        argv = [c['argv'] for c in self.commands()]
+        install = next(a for a in argv if a[:2] == ['apt-get', 'install'] and 'xfce4' in a)
+        for pkg in ('blender', 'kdenlive', 'git', 'papirus-icon-theme', 'linux-tools-common'):
+            self.assertIn(pkg, install)
+        self.assertIn('com.visualstudio.code', next(a for a in argv if a[:2] == ['flatpak', 'install']))
+        self.assertIn('NOPASSWD: /usr/local/sbin/ws-usb-root', self.read('/etc/sudoers.d/workstation-usb'))
+        self.assertIn(['visudo', '-cf', '/etc/sudoers.d/workstation-usb.new'], argv)
+        self.assertIn('vhci-hcd', self.read('/etc/modules-load.d/workstation-usbip.conf'))
+
+    def test_mood_command_rewrites_the_rice(self):
+        sys.path.insert(0, str(ROOT / 'guest'))
+        import mood as moodlib
+        self.run_provision(document(mood=moodlib.from_palette('cyber')))
+        out = self.run_provision(moodlib.from_palette('forest', 7), 'mood')
+        self.assertEqual((out['mood'], out['revision']), ('forest', 7))
+        self.assertIn('#78AC68', self.read('/home/ben/.local/share/workstation/wallpaper.svg'))
+        self.assertEqual(json.loads(self.read('/etc/workstation/mood.json'))['id'], 'forest')
+        # apply again with the same configured mood keeps the mood set live ...
+        self.run_provision(document(mood=moodlib.from_palette('cyber')))
+        self.assertEqual(json.loads(self.read('/etc/workstation/mood.json'))['id'], 'forest')
+        # ... a new mood in the configuration wins
+        self.run_provision(document(mood=moodlib.from_palette('ocean')))
+        self.assertEqual(json.loads(self.read('/etc/workstation/mood.json'))['id'], 'ocean')
+
+    def test_bad_mood_refused(self):
+        env = dict(os.environ, WS_GUEST_ROOT=str(self.root), WS_GUEST_DRYRUN='1', WS_GUEST_CMDLOG=str(self.log))
+        bad = {'version': 1, 'id': 'x', 'colors': {'background': 'red'}, 'motion': {'intensity': 5}}
+        p = subprocess.run([sys.executable, str(PROVISION), 'mood'], input=json.dumps(bad), capture_output=True,
+                           text=True, env=env)
+        self.assertEqual(p.returncode, 2)
+
     def test_users_and_passwords(self):
         self.run_provision(document())
         cmds = self.commands()
