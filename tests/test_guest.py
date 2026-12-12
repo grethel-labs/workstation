@@ -1,9 +1,11 @@
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -418,6 +420,63 @@ class SunshineAcceptTest(unittest.TestCase):
             with self.assertRaises(RuntimeError) as ctx:
                 self.mod.sunshine_accept('1234', 'kiosk')
         self.assertIn('Sunshine did not answer', str(ctx.exception))
+
+
+    def api(self, pending):
+        posts = []
+
+        class Resp:
+            def __init__(self, body):
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return json.dumps(self.body).encode()
+
+        def urlopen(req, context=None, timeout=None):
+            if req.get_method() == 'GET':
+                return Resp({'pairings': pending})
+            posts.append(json.loads(req.data))
+            return Resp({'status': True})
+        return urlopen, posts
+
+    def test_accepts_the_only_pending_pairing(self):
+        urlopen, posts = self.api([{'id': 'P1'}])
+        with mock.patch.object(self.mod.ssl, 'create_default_context'), \
+                mock.patch.object(self.mod.urllib.request, 'urlopen', urlopen):
+            self.assertEqual(self.mod.sunshine_accept('1234', 'kiosk-pve1'), {'paired': 'kiosk-pve1'})
+        self.assertEqual(posts, [{'pairing_id': 'P1', 'pin': '1234', 'name': 'kiosk-pve1'}])
+
+    def test_refuses_to_guess_between_pending_pairings(self):
+        # Someone else in the guest may have started a pairing too; never hand them the console.
+        urlopen, posts = self.api([{'id': 'P1'}, {'id': 'P2'}])
+        with mock.patch.object(self.mod.ssl, 'create_default_context'), \
+                mock.patch.object(self.mod.urllib.request, 'urlopen', urlopen):
+            with self.assertRaises(RuntimeError) as ctx:
+                self.mod.sunshine_accept('1234', 'kiosk-pve1')
+        self.assertIn('more than one', str(ctx.exception))
+        self.assertEqual(posts, [])
+
+    def test_pin_read_from_stdin(self):
+        seen = {}
+        with mock.patch.object(self.mod, 'sunshine_accept', lambda pin, name: seen.update(pin=pin, name=name) or {}), \
+                mock.patch.object(self.mod.sys, 'stdin', io.StringIO('4321\n')), redirect_stdout(io.StringIO()):
+            self.assertEqual(self.mod.main(['provision.py', 'sunshine-accept', 'kiosk-pve1']), 0)
+        self.assertEqual(seen, {'pin': '4321', 'name': 'kiosk-pve1'})
+
+    def test_client_passes_pin_on_stdin(self):
+        runner = mock.Mock()
+        runner.run.return_value = '{"paired": "kiosk-pve1"}'
+        Guest(runner).sunshine_accept('4321', 'kiosk-pve1')
+        argv, kwargs = runner.run.call_args[0][0], runner.run.call_args[1]
+        self.assertNotIn('4321', ' '.join(argv))
+        self.assertEqual(argv[-2:], ['sunshine-accept', 'kiosk-pve1'])
+        self.assertEqual(kwargs.get('stdin'), '4321\n')
 
 
 class SunshineForgetTest(SunshineAcceptTest):

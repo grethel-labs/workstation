@@ -74,7 +74,9 @@ Every operation and exit code: [service contract](docs/contract.md).
 ## Security
 
 - Secrets come from `env:`/`file:` references at run time; they reach the guest on stdin,
-  never as arguments, in cloud-init or in logs, and no output prints them.
+  never as arguments, in cloud-init or in logs, and no output prints them. Two short-lived
+  values are arguments: Sunshine's generated admin password, set once before any user has
+  a session, and the four-digit kiosk pairing PIN on the host (Moonlight takes it only so).
 - Proxmox: an API token, TLS verified against a pinned fingerprint or CA. Root work on the
   host goes through one key that may run only `workstation-host`, which accepts a fixed set
   of checked verbs and logs every call.

@@ -3,7 +3,7 @@
 
     provision.py apply                 set up users, GPU console, browser sessions, Sunshine, firewall
     provision.py health                report what runs (JSON)
-    provision.py sunshine-accept PIN NAME   accept a pending Moonlight pairing
+    provision.py sunshine-accept NAME       accept the pending Moonlight pairing (PIN on stdin)
     provision.py sunshine-forget NAME       unpair every Sunshine client called NAME
 
 Idempotent: files are rewritten only when their content changes. Secrets (passwords, TLS
@@ -545,7 +545,10 @@ def sunshine_accept(pin: str, name: str) -> dict:
         if time.monotonic() > deadline:
             raise RuntimeError(f'no pending Moonlight pairing within {SUNSHINE_WAIT:g} s')
         time.sleep(2)
-    result = call('POST', '/api/pin', {'pairing_id': pending[-1]['id'], 'pin': pin, 'name': name})
+    if len(pending) > 1:
+        # Another pairing (e.g. a guest user's own client) is waiting too; never guess which is the kiosk.
+        raise RuntimeError(f'more than one Moonlight pairing is waiting ({len(pending)}); none was accepted')
+    result = call('POST', '/api/pin', {'pairing_id': pending[0]['id'], 'pin': pin, 'name': name})
     if result.get('status') is not True:
         raise RuntimeError(f'Sunshine refused the PIN: {result}')
     return {'paired': name}
@@ -619,12 +622,12 @@ def main(argv: list[str]) -> int:
             result = apply(doc)
         elif cmd == 'health':
             result = health()
-        elif cmd == 'sunshine-accept' and len(argv) == 4:
-            result = sunshine_accept(argv[2], argv[3])
+        elif cmd == 'sunshine-accept' and len(argv) == 3:
+            result = sunshine_accept(sys.stdin.readline().strip(), argv[2])  # PIN on stdin: not visible in ps
         elif cmd == 'sunshine-forget' and len(argv) == 3:
             result = sunshine_forget(argv[2])
         else:
-            raise Invalid('usage: provision.py apply|health|sunshine-accept PIN NAME|sunshine-forget NAME')
+            raise Invalid('usage: provision.py apply|health|sunshine-accept NAME (PIN on stdin)|sunshine-forget NAME')
     except (Invalid, KeyError, ValueError, TypeError) as exc:
         print(json.dumps({'error': f'invalid input: {exc}'}))
         return 2

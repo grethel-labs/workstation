@@ -10,6 +10,9 @@ credentials in an issue.
 - Secrets (Proxmox API token, user passwords) are given only as `env:` or `file:`
   references and resolved at runtime. They are not written to cloud-init, the VM
   configuration, logs or output; passwords reach the guest over SSH standard input.
+- Kiosk pairing: the PIN reaches the guest on standard input; the guest accepts a pairing
+  only when exactly one is waiting, so a guest user's own pairing attempt is never taken
+  for the kiosk. On the host the PIN is an argument of `moonlight pair` (visible to root).
 - The host helper is reached with an SSH key bound to a forced command
   (`command="/usr/local/sbin/workstation-host",restrict`). It accepts a fixed set of verbs
   and refuses anything else. On a Proxmox cluster, root's `authorized_keys` is shared by

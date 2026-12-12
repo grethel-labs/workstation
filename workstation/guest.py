@@ -86,5 +86,5 @@ class Guest:
                                      timeout=150))
 
     def sunshine_accept(self, pin: str, name: str) -> dict:
-        return _json(self.runner.run(['sudo', 'python3', f'{REMOTE_DIR}/guest/provision.py', 'sunshine-accept', pin, name],
-                                     timeout=150))
+        return _json(self.runner.run(['sudo', 'python3', f'{REMOTE_DIR}/guest/provision.py', 'sunshine-accept', name],
+                                     stdin=pin + '\n', timeout=150))
