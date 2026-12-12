@@ -1,0 +1,118 @@
+"""SSH to the host helper and to guests. Secrets travel on stdin, never in argv."""
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import subprocess
+import tempfile
+from pathlib import Path
+
+from .config import SecretRef
+
+
+class RemoteError(RuntimeError):
+    """A remote command failed; ``stdout`` keeps what it printed."""
+
+    def __init__(self, message: str, stdout: str = '') -> None:
+        super().__init__(message)
+        self.stdout = stdout
+
+
+class SshRunner:
+    def __init__(self, address: str, user: str, key: SecretRef, known_hosts: str | None, state_dir: Path) -> None:
+        self.address = address
+        self.user = user
+        self.key = key
+        self.known_hosts = known_hosts
+        self.state_dir = Path(state_dir)
+
+    def _argv(self, key_file: str, known_file: str, tool: str = 'ssh') -> list[str]:
+        strict = 'yes' if self.known_hosts else 'accept-new'
+        return [tool, '-i', key_file, '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
+                '-o', f'StrictHostKeyChecking={strict}', '-o', f'UserKnownHostsFile={known_file}',
+                '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', '-o', 'LogLevel=ERROR']
+
+    def _with_files(self, fn):
+        with tempfile.TemporaryDirectory(prefix='ws-ssh-') as tmp:
+            if self.key.kind == 'file':
+                key_file = self.key.value
+            else:
+                key_file = os.path.join(tmp, 'key')
+                fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, 'w') as f:
+                    text = self.key.resolve()
+                    f.write(text if text.endswith('\n') else text + '\n')
+            if self.known_hosts:
+                known_file = os.path.join(tmp, 'known_hosts')
+                Path(known_file).write_text(self.known_hosts + '\n')
+            else:
+                self.state_dir.mkdir(parents=True, exist_ok=True)
+                known_file = str(self.state_dir / 'known_hosts')
+            return fn(key_file, known_file)
+
+    def run(self, command: list[str], stdin: str | None = None, timeout: float = 600) -> str:
+        def go(key_file, known_file):
+            argv = self._argv(key_file, known_file) + [f'{self.user}@{self.address}', shlex.join(command)]
+            try:
+                p = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                raise RemoteError(f'{self.address}: {command[0]} did not finish within {int(timeout)} s') from None
+            if p.returncode != 0:
+                tail = (p.stderr.strip() or p.stdout.strip())[-500:]
+                raise RemoteError(f'{self.address}: {command[0]} failed ({p.returncode}): {tail}', p.stdout)
+            return p.stdout
+        return self._with_files(go)
+
+    def copy(self, local: Path, remote: str, timeout: float = 300) -> None:
+        def go(key_file, known_file):
+            argv = self._argv(key_file, known_file, 'scp') + ['-r', '-q', str(local), f'{self.user}@{self.address}:{remote}']
+            p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+            if p.returncode != 0:
+                raise RemoteError(f'{self.address}: copy failed ({p.returncode}): {p.stderr.strip()[-500:]}')
+        self._with_files(go)
+
+
+class HostHelper:
+    """Client of host/workstation-host over its restricted SSH key."""
+
+    def __init__(self, runner: SshRunner) -> None:
+        self.runner = runner
+
+    def _call(self, *args: str, timeout: float = 600) -> dict:
+        try:
+            out = self.runner.run(list(args), timeout=timeout)
+        except RemoteError as exc:
+            try:
+                detail = json.loads(exc.stdout.strip().splitlines()[-1])['error']
+            except (ValueError, KeyError, IndexError, TypeError):
+                raise exc from None
+            raise RemoteError(f'host helper: {detail}', exc.stdout) from None
+        try:
+            return json.loads(out.strip().splitlines()[-1]) if out.strip() else {}
+        except ValueError:
+            raise RemoteError(f'host helper: answer is not JSON: {out[-200:]}') from None
+
+    def facts(self) -> dict:
+        return self._call('facts')
+
+    def prepare(self) -> dict:
+        return self._call('prepare', timeout=1800)
+
+    def gpu(self, vmid: int, profile: str, hostmem_mib: int, screens: int) -> dict:
+        return self._call('gpu', str(vmid), profile, str(hostmem_mib), str(screens))
+
+    def kiosk_set(self, address: str, connectors: list[str], resolution: str, fps: int) -> dict:
+        return self._call('kiosk', 'set', address, ','.join(connectors), resolution, str(fps))
+
+    def kiosk_off(self) -> dict:
+        return self._call('kiosk', 'off')
+
+    def kiosk_status(self) -> dict:
+        return self._call('kiosk', 'status')
+
+    def kiosk_pair(self, address: str, pin: str) -> dict:
+        return self._call('kiosk', 'pair', address, pin)
+
+    def kiosk_pair_status(self) -> str:
+        return self._call('kiosk', 'pair-status').get('pairing', 'none')
