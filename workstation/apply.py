@@ -25,7 +25,7 @@ def scoped(cfg: Config, only: str | None) -> tuple[Config, bool]:
 def plan_for(cfg: Config, pve, host, kiosk_in_scope: bool) -> Plan:
     plan = make_plan(cfg, pve, host)
     if not kiosk_in_scope:
-        plan.steps = [s for s in plan.steps if s.target != 'host']
+        plan.steps = [s for s in plan.steps if not s.kind.startswith('kiosk_')]  # host preparation stays
     return plan
 
 

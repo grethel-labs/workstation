@@ -213,6 +213,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual([c for c in w.calls if c[0] == 'create_vm'], [('create_vm', 9481)])
         self.assertFalse(any(c[0].startswith('kiosk') for c in w.calls))
+        self.assertEqual(w.calls[0], ('prepare',))  # the guard hookscript must exist before set_gpu
 
     def test_destroy_needs_yes(self):
         w = World()
