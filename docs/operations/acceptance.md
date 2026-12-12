@@ -73,6 +73,29 @@ the same changes with `qm` as root (kept outside the repository). The API client
     a profile that switched the first screen off at the next connect. Xfce now leaves the
     screen layout to the session.
 
+## Found by the code review and fixed (each with a test)
+
+1. A guest user could replace a directory in their home with a link (for example
+   `~/.vnc` to `/etc`); the next `apply`, running as root, wrote and changed ownership
+   through it. Files in a home are now written and removed without following links.
+   *Live:* with `carla`'s `~/.vnc` linked to a root-owned directory, `apply` stopped with
+   "refusing to use /home/carla/.vnc: it is a symbolic link", and the directory stayed
+   root-owned and empty.
+2. Every `apply` restarted every browser session, ending logged-in desktops. A session
+   restarts only when something it uses changed. *Live:* two `apply` runs in a row left
+   `ben`'s session running (same start time); a changed password worked at once without a
+   restart.
+3. The kiosk pairing PIN went to the guest as an argument (visible in `ps`) and the newest
+   waiting pairing was accepted. The PIN now goes on stdin and a pairing is accepted only
+   when exactly one is waiting. *Live:* kiosk off and on again: paired, one Sunshine client
+   `kiosk-cn-0001`, the guest's log shows the command without the PIN.
+4. Without the host channel a drifted `virgl` VM was shut down and left off; the GPU
+   setting now goes through Proxmox's `vga` option (tested against fakes only).
+5. `--only` dropped host preparation; it now drops only kiosk steps.
+6. `host-setup.md` did not install `kiosk-session`; a test now checks the install list.
+7. The console screen lock was off everywhere; it is given up only while the console is
+   streamed.
+
 ## Not tested
 
 - The Proxmox API token path (see above).
