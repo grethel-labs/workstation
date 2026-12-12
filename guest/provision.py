@@ -262,20 +262,23 @@ def sunshine_credentials(console: dict | None, doc: dict) -> None:
     write(creds, f'admin\n{password}\n', 0o600)
 
 
-def setup_tls(doc: dict) -> str:
+def setup_tls(doc: dict) -> tuple[str, bool]:
+    """Return the certificate path and whether the certificate or key changed."""
     cert, key = f'{TLS_DIR}/cert.pem', f'{TLS_DIR}/key.pem'
     b = doc['browser']
+    changed = False
     if b.get('tls_cert') and b.get('tls_key'):
-        write(cert, b['tls_cert'], 0o644)
-        write(key, b['tls_key'], 0o640)
+        changed |= write(cert, b['tls_cert'], 0o644)
+        changed |= write(key, b['tls_key'], 0o640)
     elif not p(cert).exists():
         p(TLS_DIR).mkdir(parents=True, exist_ok=True)
         run(['openssl', 'req', '-x509', '-newkey', 'rsa:3072', '-nodes', '-days', '3650', '-subj',
              f'/CN=workstation {doc["address"]}', '-addext', f'subjectAltName=IP:{doc["address"]}',
              '-keyout', key, '-out', cert])
+        changed = True
     run(['chown', 'root:ssl-cert', key])
     run(['chmod', '0640', key])
-    return cert
+    return cert, changed
 
 
 def fingerprint(cert_path: str) -> str | None:
@@ -363,25 +366,28 @@ def setup_console_session(name: str, resolution: str) -> bool:
     return changed
 
 
-def setup_browser(users: list[dict], doc: dict, cert: str) -> list[dict]:
-    write('/etc/systemd/system/workstation-kasm@.service', KASM_UNIT)
+def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = False) -> list[dict]:
+    """Set up a KasmVNC session per browser user; restart a session only when something it uses changed."""
+    shared = write('/etc/systemd/system/workstation-kasm@.service', KASM_UNIT) | tls_changed
     # KasmVNC adds a screen for each extra browser window. Left alone, Xfce's display daemon
     # asks about each one and may save a profile that later switches the first screen off.
-    write('/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/displays.xml', DISPLAYS_XML)
+    shared |= write('/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/displays.xml', DISPLAYS_XML)
     run(['systemctl', 'daemon-reload'])
     sessions = []
     browser_users = [u for u in users if u['browser']] if doc['browser']['enabled'] else []
     for i, u in enumerate(browser_users):
         name, display, port = u['name'], KASM_BASE_DISPLAY + i, KASM_BASE_PORT + i
         vnc = f'{home(name)}/.vnc'
-        write(f'/etc/workstation/kasm/{name}.env', f'WS_DISPLAY={display}\n')
-        write(f'{vnc}/kasmvnc.yaml', KASM_YAML.format(port=port, cert=cert, key=f'{TLS_DIR}/key.pem'), 0o644, owner=name)
-        write(f'{vnc}/xstartup', XSTARTUP, 0o755, owner=name)
-        write(f'{vnc}/.de-was-selected', '', 0o644, owner=name)
+        changed = write(f'/etc/workstation/kasm/{name}.env', f'WS_DISPLAY={display}\n')
+        changed |= write(f'{vnc}/kasmvnc.yaml', KASM_YAML.format(port=port, cert=cert, key=f'{TLS_DIR}/key.pem'),
+                         0o644, owner=name)
+        changed |= write(f'{vnc}/xstartup', XSTARTUP, 0o755, owner=name)
+        changed |= write(f'{vnc}/.de-was-selected', '', 0o644, owner=name)
         run(['kasmvncpasswd', '-u', name, '-w', f'{home(name)}/.kasmpasswd'], stdin=f'{u["password"]}\n{u["password"]}\n',
             user=name)
         run(['systemctl', 'enable', f'workstation-kasm@{name}.service'])
-        run(['systemctl', 'restart', f'workstation-kasm@{name}.service'])
+        # KasmVNC rereads its password file, so a new password needs no restart.
+        run(['systemctl', 'restart' if shared or changed else 'start', f'workstation-kasm@{name}.service'])
         sessions.append({'user': name, 'port': port, 'display': display})
     keep = {u['name'] for u in browser_users}
     for env in sorted(p('/etc/workstation/kasm').glob('*.env')) if p('/etc/workstation/kasm').exists() else []:
@@ -431,9 +437,9 @@ def apply(doc: dict) -> dict:
     create_users(users)
     sunshine_credentials(console, doc)
     set_passwords(users)
-    cert = setup_tls(doc)
+    cert, tls_changed = setup_tls(doc)
     sunshine = setup_console(console, doc)
-    sessions = setup_browser(users, doc, cert)
+    sessions = setup_browser(users, doc, cert, tls_changed)
     setup_firewall(doc, sessions, sunshine)
     fp = fingerprint(cert)
     return {'kasm': [{'user': s['user'], 'port': s['port'], 'fingerprint': fp} for s in sessions],

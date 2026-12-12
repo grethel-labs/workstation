@@ -129,6 +129,38 @@ class ProvisionDryRun(unittest.TestCase):
         self.assertEqual(victim.read_text(), 'root:secret\n')
         self.assertIn('startxfce4', self.read('/home/ben/.vnc/xstartup'))
 
+    def kasm_units(self, user='ben'):
+        return [c['argv'] for c in self.commands() if c['argv'][:1] == ['systemctl']
+                and f'workstation-kasm@{user}.service' in c['argv']]
+
+    def test_second_run_keeps_browser_sessions(self):
+        # A repeated apply must not end logged-in desktops; only a change restarts a session.
+        tls = self.root / 'etc/workstation/tls'
+        tls.mkdir(parents=True)
+        (tls / 'cert.pem').write_text('cert')
+        self.run_provision(document())
+        self.log.unlink()
+        self.run_provision(document())
+        self.assertEqual(self.kasm_units(), [['systemctl', 'enable', 'workstation-kasm@ben.service'],
+                                             ['systemctl', 'start', 'workstation-kasm@ben.service']])
+
+    def test_changed_session_file_restarts_only_that_session(self):
+        tls = self.root / 'etc/workstation/tls'
+        tls.mkdir(parents=True)
+        (tls / 'cert.pem').write_text('cert')
+        self.run_provision(document())
+        self.log.unlink()
+        (self.root / 'home/ben/.vnc/xstartup').write_text('edited')
+        self.run_provision(document())
+        self.assertIn(['systemctl', 'restart', 'workstation-kasm@ben.service'], self.kasm_units('ben'))
+        self.assertNotIn(['systemctl', 'restart', 'workstation-kasm@carl.service'], self.kasm_units('carl'))
+
+    def test_new_certificate_restarts_sessions(self):
+        self.run_provision(document())
+        self.log.unlink()
+        self.run_provision(document())  # dry run: no cert exists, so one is generated again
+        self.assertIn(['systemctl', 'restart', 'workstation-kasm@ben.service'], self.kasm_units())
+
     def test_browser_session_started_once(self):
         self.run_provision(document())
         units = [c['argv'] for c in self.commands() if c['argv'][:1] == ['systemctl'] and 'workstation-kasm@ben.service' in c['argv']]
