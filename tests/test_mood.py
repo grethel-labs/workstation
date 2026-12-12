@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import sys
@@ -6,6 +7,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from contextlib import redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,7 +50,69 @@ class MoodTest(unittest.TestCase):
         self.assertEqual(len(rc.split('ColorPalette=')[1].split('\n')[0].split(';')), 16)
 
 
+class FakeHyperHdr:
+    """HyperHDR's JSON server (TCP, one JSON per line): authorization holds per connection."""
+
+    def __init__(self):
+        import socketserver
+        self.password, self.config, fake = 'hyperhdr', None, self
+
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self):
+                authed = False
+                for line in self.rfile:
+                    req = json.loads(line)
+                    cmd, sub = req.get('command'), req.get('subcommand')
+                    reply = {'command': cmd, 'success': True, 'tan': req.get('tan', 0)}
+                    if cmd == 'serverinfo':
+                        reply['info'] = {}
+                    elif (cmd, sub) == ('authorize', 'login'):
+                        authed = req.get('password') == fake.password
+                        reply.update(success=authed, info={'token': 't0k'} if authed else None)
+                    elif (cmd, sub) == ('authorize', 'newPassword') and authed and req['password'] == fake.password:
+                        fake.password = req['newPassword']
+                    elif (cmd, sub) == ('config', 'setconfig') and authed:
+                        fake.config = req['config']
+                    else:
+                        reply.update(success=False, error='No Authorization')
+                    self.wfile.write((json.dumps(reply) + '\n').encode())
+
+        self.server = socketserver.ThreadingTCPServer(('127.0.0.1', 0), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.port = self.server.server_address[1]
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
 class AmbilightTest(unittest.TestCase):
+    def test_configure_over_the_json_server(self):
+        fake = FakeHyperHdr()
+        self.addCleanup(fake.close)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        settings = Path(tmp.name) / 'ambilight.json'
+        settings.write_text(json.dumps({'wled': '10.0.0.50', 'port': 4048, 'edges': OWNER_EDGES, 'bottom_gap': 0.07}))
+        old = (ambilight.SETTINGS, ambilight.PORT, os.environ.get('HOME'))
+        ambilight.SETTINGS, ambilight.PORT, os.environ['HOME'] = settings, fake.port, tmp.name
+        try:
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(ambilight.configure(), 0)
+            self.assertEqual(fake.config['device']['host'], '10.0.0.50')
+            self.assertEqual(len(fake.config['leds']), 240)
+            keep = Path(tmp.name) / '.config/workstation/hyperhdr-admin'
+            self.assertEqual(keep.read_text().strip(), fake.password)
+            self.assertNotEqual(fake.password, 'hyperhdr')
+            self.assertEqual(keep.stat().st_mode & 0o777, 0o600)
+            fake.config = None
+            self.assertEqual(ambilight.configure(), 0)  # again, with the kept password
+            self.assertIsNotNone(fake.config)
+        finally:
+            ambilight.SETTINGS, ambilight.PORT = old[0], old[1]
+            os.environ['HOME'] = old[2]
+
     def test_owners_layout(self):
         leds = ambilight.leds(OWNER_EDGES, 0.07)
         self.assertEqual(len(leds), 240)
