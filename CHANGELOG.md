@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-12-12)
 
 - `bin/service` implements `validate`, `plan`, `apply`, `status`, `health` and `destroy` for
   GPU workstation VMs on Proxmox VE 9: virgl (OpenGL) and Venus (Vulkan) GPU profiles with
