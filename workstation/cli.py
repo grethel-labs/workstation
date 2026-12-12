@@ -14,7 +14,7 @@ from .proxmox import ProxmoxClient, PveError
 from .ssh import HostHelper, RemoteError, SshRunner
 
 NAME = 'workstation'
-OPERATIONS = ('validate', 'plan', 'apply', 'status', 'health', 'backup', 'restore', 'upgrade', 'destroy')
+OPERATIONS = ('validate', 'plan', 'apply', 'status', 'health', 'mood', 'backup', 'restore', 'upgrade', 'destroy')
 OK, FAILED, INVALID, NOT_IMPLEMENTED, UNSUPPORTED = 0, 1, 2, 3, 4
 
 
@@ -60,6 +60,7 @@ def main(argv: list[str] | None = None, factories=None) -> int:
     parser.add_argument('--format', choices=('human', 'json'), default='human')
     parser.add_argument('--only', metavar='NAME', help='limit to one workstation')
     parser.add_argument('--yes', action='store_true', help='confirm destroy')
+    parser.add_argument('--set', metavar='MOOD', help='mood: the mood to show now (an id of guest/moods.json)')
     args = parser.parse_args(argv)
     base = {'operation': args.operation, 'service': NAME}
     try:
@@ -77,6 +78,11 @@ def main(argv: list[str] | None = None, factories=None) -> int:
     if args.operation in ('backup', 'restore', 'upgrade'):
         emit({**base, 'result': 'not_implemented'}, args.format)
         return NOT_IMPLEMENTED
+    if args.operation == 'mood':
+        from .config import palette
+        if args.set not in palette()['moods']:
+            emit({**base, 'result': 'invalid_config', 'error': f'--set: not a mood of the palette: {args.set}'}, args.format)
+            return INVALID
     if args.operation == 'destroy' and not args.yes:
         emit({**base, 'result': 'invalid_config', 'error': 'destroy removes VMs and their disks; add --yes'}, args.format)
         return INVALID
@@ -102,6 +108,19 @@ def main(argv: list[str] | None = None, factories=None) -> int:
             problems = ops.health_problems(cfg, st)
             emit({**base, 'result': 'healthy' if not problems else 'unhealthy', 'problems': problems, **st}, args.format)
             return OK if not problems else FAILED
+        if args.operation == 'mood':
+            import time
+            from .guest import mood_document
+            doc = mood_document(args.set, revision=int(time.time()))
+            changed = {}
+            for ws in cfg.workstations:
+                st = pve.vm(ws.vmid)
+                if st and st.get('status') == 'running':
+                    changed[ws.name] = guest(ws).set_mood(doc)
+                else:
+                    changed[ws.name] = {'skipped': 'VM is not running'}
+            emit({**base, 'result': 'applied', 'mood': args.set, 'workstations': changed}, args.format)
+            return OK
         if args.operation == 'destroy':
             gone = ops.destroy(cfg, pve, host, kiosk_in_scope)
             emit({**base, 'result': 'destroyed', 'destroyed': gone}, args.format)
