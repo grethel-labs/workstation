@@ -71,8 +71,11 @@ def _run_step(cfg: Config, step: Step, pve, host, guest_factory, results: dict, 
     elif step.kind == 'kiosk_pair':
         ws = cfg.workstation(d['workstation'])
         pin = f'{secrets.randbelow(10000):04d}'
+        guest = guest_factory(ws)
+        name = f'kiosk-{cfg.proxmox.node}'
+        guest.sunshine_forget(name)  # Sunshine refuses a client certificate it holds twice
         host.kiosk_pair(ws.address, pin)
-        guest_factory(ws).sunshine_accept(pin, f'kiosk-{cfg.proxmox.node}')
+        guest.sunshine_accept(pin, name)
         deadline = time.monotonic() + pair_timeout
         while True:
             state = host.kiosk_pair_status(ws.address)

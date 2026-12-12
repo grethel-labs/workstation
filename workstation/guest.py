@@ -73,6 +73,10 @@ class Guest:
     def health(self) -> dict:
         return _json(self.runner.run(['sudo', 'python3', f'{REMOTE_DIR}/guest/provision.py', 'health'], timeout=120))
 
+    def sunshine_forget(self, name: str) -> dict:
+        return _json(self.runner.run(['sudo', 'python3', f'{REMOTE_DIR}/guest/provision.py', 'sunshine-forget', name],
+                                     timeout=150))
+
     def sunshine_accept(self, pin: str, name: str) -> dict:
         return _json(self.runner.run(['sudo', 'python3', f'{REMOTE_DIR}/guest/provision.py', 'sunshine-accept', pin, name],
                                      timeout=150))

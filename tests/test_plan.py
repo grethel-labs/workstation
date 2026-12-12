@@ -75,6 +75,12 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(self.kinds(plan), ['prepare_host', 'provision', 'provision'])
         self.assertIn('prepare the host', render(plan, 'human'))
 
+    def test_recreated_kiosk_workstation_is_paired_again(self):
+        vms = ready_vms()
+        del vms[9480]
+        plan = make_plan(self.cfg, FakePve(vms), FakeHost(kiosk=KIOSK_OK))
+        self.assertEqual(self.kinds(plan, 'host'), ['kiosk_pair', 'kiosk_set'])
+
     def test_everything_in_place(self):
         plan = make_plan(self.cfg, FakePve(ready_vms()), FakeHost(kiosk=KIOSK_OK))
         self.assertEqual(self.kinds(plan), ['provision', 'provision'])

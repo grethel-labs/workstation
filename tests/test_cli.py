@@ -124,6 +124,10 @@ class World:
                 h.update(world.guest_health.get(self.ws.name, {}))
                 return h
 
+            def sunshine_forget(self, name):
+                world.calls.append(('sunshine_forget', self.ws.name, name))
+                return {'forgotten': 0}
+
             def sunshine_accept(self, pin, name):
                 world.calls.append(('sunshine_accept', self.ws.name, len(pin)))
                 return {'paired': name}
@@ -168,6 +172,7 @@ class CliTest(unittest.TestCase):
         self.assertIn(('kiosk_set', '10.0.0.80'), w.calls)
         self.assertIn(('kiosk_pair_status', '10.0.0.80'), w.calls)
         self.assertLess(kinds.index('provision'), kinds.index('kiosk_pair'))
+        self.assertLess(kinds.index('sunshine_forget'), kinds.index('kiosk_pair'))
         self.assertEqual(out['workstations']['ws-games']['browser'][0]['url'], 'https://10.0.0.80:8443/')
         w.calls.clear()
         code, out = run_cli(w, 'apply')

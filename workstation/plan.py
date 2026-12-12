@@ -103,8 +103,10 @@ def make_plan(cfg: Config, pve, host) -> Plan:
             address = cfg.workstation(d.workstation).address
             wanted = {'address': address, 'connectors': d.connectors, 'resolution': d.resolution, 'fps': d.fps}
             current = {k: kiosk.get(k) for k in wanted}
-            if not kiosk.get('active') or current != wanted:
-                if not kiosk.get('active') or kiosk.get('address') != address:
+            recreated = observed['workstations'].get(d.workstation) == 'missing'
+            if not kiosk.get('active') or current != wanted or recreated:
+                # A new VM has a new Sunshine certificate, so the kiosk pairs again.
+                if not kiosk.get('active') or kiosk.get('address') != address or recreated:
                     steps.append(Step('kiosk_pair', 'host', {'address': address, 'workstation': d.workstation}))
                 steps.append(Step('kiosk_set', 'host', wanted))
         elif kiosk.get('active'):

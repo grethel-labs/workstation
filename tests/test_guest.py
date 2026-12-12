@@ -307,3 +307,42 @@ class SunshineAcceptTest(unittest.TestCase):
             with self.assertRaises(RuntimeError) as ctx:
                 self.mod.sunshine_accept('1234', 'kiosk')
         self.assertIn('Sunshine did not answer', str(ctx.exception))
+
+
+class SunshineForgetTest(SunshineAcceptTest):
+    def test_forget_removes_every_entry_with_the_name(self):
+        listing = {'named_certs': [{'name': 'kiosk-pve1', 'uuid': 'A'}, {'name': 'laptop', 'uuid': 'B'},
+                                   {'name': 'kiosk-pve1', 'uuid': 'C'}], 'status': True}
+        posts = []
+
+        class Resp:
+            def __init__(self, body):
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return json.dumps(self.body).encode()
+
+        def urlopen(req, context=None, timeout=None):
+            if req.get_method() == 'GET':
+                return Resp(listing)
+            posts.append((req.full_url, json.loads(req.data)))
+            return Resp({'status': True})
+
+        with mock.patch.object(self.mod.ssl, 'create_default_context'), \
+                mock.patch.object(self.mod.urllib.request, 'urlopen', urlopen):
+            result = self.mod.sunshine_forget('kiosk-pve1')
+        self.assertEqual(posts, [('https://127.0.0.1:47990/api/clients/unpair', {'uuid': 'A'}),
+                                 ('https://127.0.0.1:47990/api/clients/unpair', {'uuid': 'C'})])
+        self.assertEqual(result, {'forgotten': 2})
+
+    def test_client_runs_forget(self):
+        runner = mock.Mock()
+        runner.run.return_value = '{"forgotten": 1}'
+        self.assertEqual(Guest(runner).sunshine_forget('kiosk-pve1'), {'forgotten': 1})
+        self.assertEqual(runner.run.call_args[0][0][-2:], ['sunshine-forget', 'kiosk-pve1'])

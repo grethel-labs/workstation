@@ -4,6 +4,7 @@
     provision.py apply                 set up users, GPU console, browser sessions, Sunshine, firewall
     provision.py health                report what runs (JSON)
     provision.py sunshine-accept PIN NAME   accept a pending Moonlight pairing
+    provision.py sunshine-forget NAME       unpair every Sunshine client called NAME
 
 Idempotent: files are rewritten only when their content changes. Secrets (passwords, TLS
 key) arrive on stdin and are handed to tools on stdin, never as arguments.
@@ -365,9 +366,8 @@ def health() -> dict:
     return out
 
 
-def sunshine_accept(pin: str, name: str) -> dict:
-    if not re.fullmatch(r'[0-9]{4}', pin) or not re.fullmatch(r'[A-Za-z0-9 ._-]{1,40}', name):
-        raise Invalid('bad PIN or name')
+def sunshine_api():
+    """Return call(method, path, body) for Sunshine's local API, once Sunshine has its certificate."""
     user, password = p('/etc/workstation/sunshine-admin').read_text().splitlines()[:2]
     conf = p('/etc/lightdm/lightdm.conf.d/50-workstation.conf').read_text()
     console = re.search(r'autologin-user=(\S+)', conf).group(1)
@@ -387,27 +387,53 @@ def sunshine_accept(pin: str, name: str) -> dict:
     import base64
     auth = 'Basic ' + base64.b64encode(f'{user}:{password}'.encode()).decode()
 
-    def call(method: str, body: dict | None = None) -> dict:
-        req = urllib.request.Request('https://127.0.0.1:47990/api/pin', method=method,
-                                     data=json.dumps(body).encode() if body is not None else None,
-                                     headers={'Authorization': auth, 'Content-Type': 'application/json'})
-        with urllib.request.urlopen(req, context=ctx, timeout=10) as resp:  # noqa: S310 (local API)
-            return json.loads(resp.read() or b'{}')
+    def call(method: str, path: str, body: dict | None = None) -> dict:
+        while True:
+            req = urllib.request.Request(f'https://127.0.0.1:47990{path}', method=method,
+                                         data=json.dumps(body).encode() if body is not None else None,
+                                         headers={'Authorization': auth, 'Content-Type': 'application/json'})
+            try:
+                with urllib.request.urlopen(req, context=ctx, timeout=10) as resp:  # noqa: S310 (local API)
+                    return json.loads(resp.read() or b'{}')
+            except urllib.error.HTTPError:
+                raise
+            except (urllib.error.URLError, ConnectionError) as exc:
+                if time.monotonic() > deadline:
+                    raise RuntimeError(f'Sunshine did not answer within {SUNSHINE_WAIT:g} s: {exc}') from None
+                time.sleep(2)
+    return call, deadline
 
+
+def check_client_name(name: str) -> None:
+    if not re.fullmatch(r'[A-Za-z0-9 ._-]{1,40}', name):
+        raise Invalid('bad client name')
+
+
+def sunshine_forget(name: str) -> dict:
+    """Unpair every client called NAME: Sunshine refuses a client certificate it holds twice."""
+    check_client_name(name)
+    call, _ = sunshine_api()
+    gone = 0
+    for client in call('GET', '/api/clients/list').get('named_certs', []):
+        if client.get('name') == name and client.get('uuid'):
+            call('POST', '/api/clients/unpair', {'uuid': client['uuid']})
+            gone += 1
+    return {'forgotten': gone}
+
+
+def sunshine_accept(pin: str, name: str) -> dict:
+    if not re.fullmatch(r'[0-9]{4}', pin):
+        raise Invalid('bad PIN')
+    check_client_name(name)
+    call, deadline = sunshine_api()
     while True:
-        try:
-            pending = call('GET').get('pairings', [])
-        except (urllib.error.URLError, ConnectionError) as exc:
-            if time.monotonic() > deadline:
-                raise RuntimeError(f'Sunshine did not answer within {SUNSHINE_WAIT:g} s: {exc}') from None
-            time.sleep(2)
-            continue
+        pending = call('GET', '/api/pin').get('pairings', [])
         if pending:
             break
         if time.monotonic() > deadline:
             raise RuntimeError(f'no pending Moonlight pairing within {SUNSHINE_WAIT:g} s')
         time.sleep(2)
-    result = call('POST', {'pairing_id': pending[-1]['id'], 'pin': pin, 'name': name})
+    result = call('POST', '/api/pin', {'pairing_id': pending[-1]['id'], 'pin': pin, 'name': name})
     if result.get('status') is not True:
         raise RuntimeError(f'Sunshine refused the PIN: {result}')
     return {'paired': name}
@@ -482,8 +508,10 @@ def main(argv: list[str]) -> int:
             result = health()
         elif cmd == 'sunshine-accept' and len(argv) == 4:
             result = sunshine_accept(argv[2], argv[3])
+        elif cmd == 'sunshine-forget' and len(argv) == 3:
+            result = sunshine_forget(argv[2])
         else:
-            raise Invalid('usage: provision.py apply|health|sunshine-accept PIN NAME')
+            raise Invalid('usage: provision.py apply|health|sunshine-accept PIN NAME|sunshine-forget NAME')
     except (Invalid, KeyError, ValueError, TypeError) as exc:
         print(json.dumps({'error': f'invalid input: {exc}'}))
         return 2
