@@ -60,10 +60,16 @@ def _run_step(cfg: Config, step: Step, pve, host, guest_factory, results: dict, 
             pve.shutdown(d['vmid'])
         if host is None:  # virgl without the host channel: Proxmox's own vga option is enough
             pve.set_config(d['vmid'], vga=virgl_vga(d['screens']))
+        elif d.get('display') == 'spice':
+            host.gpu(d['vmid'], d['profile'], d['hostmem_mib'], d['screens'], 'spice', d['resolution'])
         else:
             host.gpu(d['vmid'], d['profile'], d['hostmem_mib'], d['screens'])
         if d.get('restart'):
             pve.start(d['vmid'])
+    elif step.kind == 'set_resources':
+        pve.set_config(d['vmid'], **d['options'])
+    elif step.kind == 'set_usb':
+        host.usb(d['vmid'], d['devices'])
     elif step.kind == 'start_vm':
         pve.start(d['vmid'])
     elif step.kind == 'provision':
@@ -92,7 +98,10 @@ def _run_step(cfg: Config, step: Step, pve, host, guest_factory, results: dict, 
                 raise ApplyError(f'kiosk pairing with {ws.name} did not finish ({state})')
             time.sleep(2)
     elif step.kind == 'kiosk_set':
-        host.kiosk_set(d['address'], d['connectors'], d['resolution'], d['fps'])
+        if d.get('mode') == 'direct':
+            host.kiosk_set(d['address'], d['connectors'], d['resolution'], d['fps'], 'direct', d['vmid'])
+        else:
+            host.kiosk_set(d['address'], d['connectors'], d['resolution'], d['fps'])
     elif step.kind == 'kiosk_off':
         host.kiosk_off()
     else:

@@ -544,6 +544,8 @@ def _parse(d: dict, bao: OpenBao | None, path: str) -> Config:
         values = [getattr(w, attr) for w in workstations]
         if len(set(values)) != len(values):
             raise ConfigError(f'workstations: {attr} must be unique')
+    if proxmox.host_channel is None and any(w.usb.host_devices for w in workstations):
+        raise ConfigError('proxmox.host_channel: required for usb.host_devices (Proxmox lets only root pass host USB)')
     if proxmox.host_channel is None and any(w.gpu.profile == 'venus' for w in workstations):
         raise ConfigError('proxmox.host_channel: required for gpu profile venus (Proxmox lets only root set it)')
     display = None

@@ -127,6 +127,19 @@ class SshRunnerTest(unittest.TestCase):
                                 ['kiosk', 'off'], ['kiosk', 'pair', '10.0.0.80', '4711'],
                                 ['kiosk', 'pair-status', '10.0.0.80']])
 
+    def test_host_helper_direct_display_and_usb(self):
+        r = self.runner()
+        with mock.patch.object(SshRunner, 'run', return_value='{}') as run:
+            h = HostHelper(r)
+            h.gpu(9481, 'venus', 2048, 1, 'spice', '3840x2160')
+            h.kiosk_set('10.0.0.81', ['HDMI-A-1'], '3840x2160', 60, 'direct', 9481)
+            h.usb(9481, ['248a:8208', '4842:0001'])
+            h.usb(9481, [])
+        cmds = [c[0][0] for c in run.call_args_list]
+        self.assertEqual(cmds, [['gpu', '9481', 'venus', '2048', '1', 'spice', '3840x2160'],
+                                ['kiosk', 'set', '10.0.0.81', 'HDMI-A-1', '3840x2160', '60', 'direct', '9481'],
+                                ['usb', '9481', '248a:8208,4842:0001'], ['usb', '9481', 'none']])
+
 
 class BudgetTest(unittest.TestCase):
     def setUp(self):

@@ -154,6 +154,10 @@ class ProxmoxClient:
         }
         if net.dns:
             params['nameserver'] = ' '.join(net.dns)
+        if ws.reserved_cores is not None:
+            params['cpuunits'] = 1000 * ws.reserved_cores  # a weight; Proxmox's default is 100
+        if ws.memory_min_mib is not None:
+            params['balloon'] = ws.memory_min_mib
         self._task(self.post(f'/nodes/{self.cfg.node}/qemu', **params))
         self._task(self.put(f'{self._vm(ws.vmid)}/resize', disk='scsi0', size=f'{ws.disk_gib}G'))
 

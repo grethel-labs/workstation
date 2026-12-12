@@ -48,8 +48,10 @@ class FakeHost:
 
 def ready_vms():
     return {
-        9480: {'status': 'running', 'config': {'tags': 'workstation', 'vga': 'none', 'args': VENUS_ARGS, 'hookscript': GUARD}},
-        9481: {'status': 'running', 'config': {'tags': 'workstation', 'vga': 'virtio-gl,memory=256', 'hookscript': GUARD}},
+        9480: {'status': 'running', 'config': {'tags': 'workstation', 'vga': 'none', 'args': VENUS_ARGS, 'hookscript': GUARD,
+                                               'cores': 8, 'memory': '8192'}},
+        9481: {'status': 'running', 'config': {'tags': 'workstation', 'vga': 'virtio-gl,memory=256', 'hookscript': GUARD,
+                                               'cores': 4, 'memory': '6144'}},
     }
 
 
@@ -149,6 +151,72 @@ class PlanTest(unittest.TestCase):
             self.assertIn('create VM 9480', render(plan, 'human'))
         finally:
             del os.environ['WS_PW_ANNA']
+
+
+SPICE_ARGS = ('-device virtio-vga-gl,id=vga,bus=pcie.0,addr=0x1,blob=on,hostmem=2048M,venus=on,xres=3840,yres=2160 '
+              '-spice unix=on,addr=/run/workstation/spice-9481.sock,disable-ticketing=on,gl=on,'
+              'rendernode=/dev/dri/renderD128')
+
+
+class ProfilePlanTest(unittest.TestCase):
+    """The TV of the spec: ws-office becomes a TV shown directly on the host's HDMI."""
+
+    def setUp(self):
+        base = load_config(ROOT / 'examples/config.json')
+        office = base.workstations[1]
+        tv = replace(office, reserved_cores=2, memory_min_mib=4096, session='tv',
+                     gpu=replace(office.gpu, profile='venus', hostmem_mib=2048),
+                     usb=replace(office.usb, host_devices=['248a:8208', '4842:0001']))
+        self.cfg = replace(base, workstations=[base.workstations[0], tv],
+                           host_display=replace(base.host_display, workstation='ws-office', mode='direct',
+                                                resolution='3840x2160'))
+        self.host = FakeHost(kiosk=dict(KIOSK_OK, address='10.0.0.81', resolution='3840x2160', mode='direct', vmid=9481))
+        self.host._facts['render_node'] = '/dev/dri/renderD128'
+
+    def ready(self):
+        vms = ready_vms()
+        vms[9481]['config'].update(vga='none', args=SPICE_ARGS, audio0='device=ich9-intel-hda,driver=spice',
+                                   balloon='4096', cpuunits='2000', usb0='host=248a:8208', usb1='host=4842:0001')
+        return vms
+
+    def kinds(self, plan, target=None):
+        return [s.kind for s in plan.steps if target is None or s.target == target]
+
+    def test_create_with_direct_display_and_usb(self):
+        plan = make_plan(self.cfg, FakePve(), FakeHost())
+        self.assertEqual(self.kinds(plan, 'ws-office'), ['create_vm', 'set_gpu', 'set_usb', 'start_vm', 'provision'])
+        gpu = next(s for s in plan.steps if s.kind == 'set_gpu' and s.target == 'ws-office').detail
+        self.assertEqual((gpu['display'], gpu['resolution']), ('spice', '3840x2160'))
+        create = plan.steps[[s.target for s in plan.steps].index('ws-office')].detail
+        self.assertEqual((create['reserved_cores'], create['memory_min_mib']), (2, 4096))
+        self.assertEqual(self.kinds(plan, 'host'), ['kiosk_set'])  # no Moonlight pairing in direct mode
+
+    def test_in_place(self):
+        plan = make_plan(self.cfg, FakePve(self.ready()), self.host)
+        self.assertEqual(self.kinds(plan), ['provision', 'provision'])
+
+    def test_resource_drift(self):
+        vms = self.ready()
+        vms[9481]['config'].update(cpuunits='100', memory='4096')
+        plan = make_plan(self.cfg, FakePve(vms), self.host)
+        self.assertEqual(self.kinds(plan, 'ws-office'), ['set_resources', 'provision'])
+        step = next(s for s in plan.steps if s.kind == 'set_resources')
+        self.assertEqual(step.detail['options'], {'cores': 4, 'memory': 6144, 'balloon': 4096, 'cpuunits': 2000})
+
+    def test_usb_removed_when_list_empties(self):
+        cfg = replace(self.cfg, workstations=[self.cfg.workstations[0],
+                                              replace(self.cfg.workstations[1], usb=replace(self.cfg.workstations[1].usb, host_devices=[]))])
+        plan = make_plan(cfg, FakePve(self.ready()), self.host)
+        step = next(s for s in plan.steps if s.kind == 'set_usb')
+        self.assertEqual(step.detail['devices'], [])
+
+    def test_kiosk_mode_change_retargets_without_pairing(self):
+        host = FakeHost(kiosk=dict(KIOSK_OK, address='10.0.0.81', resolution='3840x2160', mode='stream', vmid=None))
+        host._facts['render_node'] = '/dev/dri/renderD128'
+        plan = make_plan(self.cfg, FakePve(self.ready()), host)
+        self.assertEqual(self.kinds(plan, 'host'), ['kiosk_set'])
+        self.assertEqual(plan.steps[-1].detail['mode'], 'direct')
+        self.assertEqual(plan.steps[-1].detail['vmid'], 9481)
 
 
 if __name__ == '__main__':

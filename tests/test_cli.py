@@ -51,7 +51,8 @@ class World:
 
             def create_vm(self, ws, defaults, prov):
                 world.calls.append(('create_vm', ws.vmid))
-                world.vms[ws.vmid] = {'status': 'stopped', 'config': {'tags': 'workstation', 'vga': 'virtio-gl,memory=256'}}
+                world.vms[ws.vmid] = {'status': 'stopped', 'config': {'tags': 'workstation', 'vga': 'virtio-gl,memory=256',
+                                                                     'cores': ws.cores, 'memory': ws.memory_mib}}
 
             def start(self, vmid):
                 world.calls.append(('start', vmid))
@@ -286,7 +287,7 @@ class NoHostChannelTest(unittest.TestCase):
         cfg = replace(cfg, workstations=[cfg.workstation('ws-office')], host_display=None,
                       proxmox=replace(cfg.proxmox, host_channel=None))
         w = World()
-        w.vms[9481] = {'status': 'running', 'config': {'tags': 'workstation', 'vga': 'std'}}
+        w.vms[9481] = {'status': 'running', 'config': {'tags': 'workstation', 'vga': 'std', 'cores': 4, 'memory': 6144}}
         plan = make_plan(cfg, w.pve, None)
         self.assertEqual(plan.problems, [])
         apply(cfg, plan, w.pve, None, w.guest)

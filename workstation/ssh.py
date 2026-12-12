@@ -110,11 +110,18 @@ class HostHelper:
     def prepare(self) -> dict:
         return self._call('prepare', timeout=1800)
 
-    def gpu(self, vmid: int, profile: str, hostmem_mib: int, screens: int) -> dict:
-        return self._call('gpu', str(vmid), profile, str(hostmem_mib), str(screens))
+    def gpu(self, vmid: int, profile: str, hostmem_mib: int, screens: int, display: str = 'headless',
+            resolution: str | None = None) -> dict:
+        extra = [display, resolution] if display == 'spice' else []
+        return self._call('gpu', str(vmid), profile, str(hostmem_mib), str(screens), *extra)
 
-    def kiosk_set(self, address: str, connectors: list[str], resolution: str, fps: int) -> dict:
-        return self._call('kiosk', 'set', address, ','.join(connectors), resolution, str(fps))
+    def usb(self, vmid: int, devices: list[str]) -> dict:
+        return self._call('usb', str(vmid), ','.join(devices) or 'none')
+
+    def kiosk_set(self, address: str, connectors: list[str], resolution: str, fps: int, mode: str = 'stream',
+                  vmid: int | None = None) -> dict:
+        extra = ['direct', str(vmid)] if mode == 'direct' else []
+        return self._call('kiosk', 'set', address, ','.join(connectors), resolution, str(fps), *extra)
 
     def kiosk_off(self) -> dict:
         return self._call('kiosk', 'off')
