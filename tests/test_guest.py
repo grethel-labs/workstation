@@ -186,6 +186,13 @@ class ProvisionDryRun(unittest.TestCase):
         self.assertIn('ip saddr 192.168.5.0/24 udp dport { 47998-48000, 48002, 48010 } accept', nft)
         self.assertNotIn('47990', nft)
 
+    def test_firewall_replaces_only_its_own_table(self):
+        self.run_provision(document())
+        nft = self.read('/etc/nftables.conf')
+        self.assertNotIn('flush ruleset', nft)
+        lines = [line.strip() for line in nft.splitlines()]
+        self.assertEqual(lines[2:4], ['table inet workstation', 'delete table inet workstation'])
+
     def test_stream_off_no_sunshine(self):
         doc = document(stream={'enabled': False, 'allowed_networks': []})
         result = self.run_provision(doc)

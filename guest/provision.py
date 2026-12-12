@@ -512,7 +512,8 @@ exec dbus-launch --exit-with-session startxfce4
 
 NFT = """#!/usr/sbin/nft -f
 # Written by the workstation service; changes are overwritten.
-flush ruleset
+table inet workstation
+delete table inet workstation
 table inet workstation {{
     chain input {{
         type filter hook input priority 0; policy drop;
