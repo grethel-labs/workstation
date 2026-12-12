@@ -65,7 +65,9 @@ def _run_step(cfg: Config, step: Step, pve, host, guest_factory, results: dict, 
         ws = cfg.workstation(step.target)
         guest = guest_factory(ws)
         guest.wait_ready()
-        r = guest.provision(ws, cfg.provisioning)
+        display = cfg.host_display
+        resolution = display.resolution if display is not None and display.workstation == ws.name else '1920x1080'
+        r = guest.provision(ws, cfg.provisioning, resolution)
         results[ws.name] = {'browser': browser_entries(ws, r.get('kasm', [])), 'sunshine': r.get('sunshine'),
                             'renderer': r.get('renderer'), 'vulkan': r.get('vulkan')}
     elif step.kind == 'kiosk_pair':

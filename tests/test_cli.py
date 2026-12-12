@@ -2,6 +2,7 @@ import io
 import json
 import os
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -29,6 +30,7 @@ class World:
         self.guest_health = {}
         self.pair_state = 'paired'
         self.prepared = False
+        self.console_resolution = {}
         world = self
 
         class Pve:
@@ -109,8 +111,9 @@ class World:
             def wait_ready(self, timeout=900):
                 pass
 
-            def provision(self, ws, prov):
+            def provision(self, ws, prov, console_resolution='1920x1080'):
                 world.calls.append(('provision', ws.name))
+                world.console_resolution[ws.name] = console_resolution
                 return {'kasm': [{'user': u.name, 'port': 8443 + i, 'fingerprint': 'AB:CD'}
                                  for i, u in enumerate(x for x in ws.users if x.browser)],
                         'sunshine': True, 'renderer': 'virgl (AMD Radeon)', 'vulkan': 'Virtio-GPU Venus (RADV)'}
@@ -171,6 +174,7 @@ class CliTest(unittest.TestCase):
         self.assertIn(('sunshine_accept', 'ws-games', 4), w.calls)
         self.assertIn(('kiosk_set', '10.0.0.80'), w.calls)
         self.assertIn(('kiosk_pair_status', '10.0.0.80'), w.calls)
+        self.assertEqual(w.console_resolution, {'ws-games': '1920x1080', 'ws-office': '1920x1080'})
         self.assertLess(kinds.index('provision'), kinds.index('kiosk_pair'))
         self.assertLess(kinds.index('sunshine_forget'), kinds.index('kiosk_pair'))
         self.assertEqual(out['workstations']['ws-games']['browser'][0]['url'], 'https://10.0.0.80:8443/')
@@ -260,3 +264,18 @@ class CliTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ConsoleResolutionTest(unittest.TestCase):
+    def test_kiosk_workstation_gets_the_kiosk_resolution(self):
+        data = json.loads((ROOT / 'examples/config.json').read_text())
+        data['host_display']['resolution'] = '2560x1440'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'config.json'
+            path.write_text(json.dumps(data))
+            w = World()
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = cli.main(['apply', '--config', str(path), '--format', 'json'], factories=w.factories)
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertEqual(w.console_resolution, {'ws-games': '2560x1440', 'ws-office': '1920x1080'})

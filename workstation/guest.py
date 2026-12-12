@@ -12,7 +12,7 @@ GUEST_DIR = Path(__file__).resolve().parents[1] / 'guest'
 REMOTE_DIR = '/var/lib/workstation'
 
 
-def guest_document(ws: Workstation, prov: Provisioning) -> dict:
+def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str = '1920x1080') -> dict:
     """The JSON document provision.py reads on stdin; resolves the secrets."""
     return {
         'address': ws.address,
@@ -24,6 +24,7 @@ def guest_document(ws: Workstation, prov: Provisioning) -> dict:
                     'tls_key': ws.browser.tls_key.resolve() if ws.browser.tls_key else None},
         'stream': {'enabled': ws.stream.enabled, 'allowed_networks': ws.stream.allowed_networks},
         'source_network': prov.source_network,
+        'console_resolution': console_resolution,
     }
 
 
@@ -57,9 +58,9 @@ class Guest:
         self.runner.run(['rm', '-rf', f'{REMOTE_DIR}/guest'])
         self.runner.copy(GUEST_DIR, f'{REMOTE_DIR}/guest')
 
-    def provision(self, ws: Workstation, prov: Provisioning) -> dict:
+    def provision(self, ws: Workstation, prov: Provisioning, console_resolution: str = '1920x1080') -> dict:
         self._upload()
-        doc = json.dumps(guest_document(ws, prov))
+        doc = json.dumps(guest_document(ws, prov, console_resolution))
         try:
             out = self.runner.run(['sudo', 'python3', f'{REMOTE_DIR}/guest/provision.py', 'apply'], stdin=doc, timeout=3600)
         except RemoteError as exc:

@@ -138,6 +138,8 @@ def validate(doc: dict) -> dict:
         for net in doc[part].get('allowed_networks', []):
             ipaddress.ip_network(net, strict=True)
     ipaddress.ip_network(doc['source_network'], strict=True)
+    if not re.fullmatch(r'[0-9]{3,4}x[0-9]{3,4}', str(doc.get('console_resolution', '1920x1080'))):
+        raise Invalid('bad console resolution')
     screens = int(doc.get('screens', 1))
     if not 1 <= screens <= 4:
         raise Invalid('screens out of range')
@@ -255,9 +257,40 @@ def setup_console(console: dict | None, doc: dict) -> bool:
                              'Exec=sh -c "systemctl --user import-environment DISPLAY XAUTHORITY && '
                              f'systemctl --user restart {SUNSHINE_UNIT}"\n'
                              'X-GNOME-Autostart-enabled=true\nNoDisplay=true\n', 0o644, owner=name)
+    if console is not None:
+        changed |= setup_console_session(console['name'], doc.get('console_resolution', '1920x1080'))
     # Bring the console up now instead of at the next boot; restart it only when its settings changed.
     run(['systemctl', 'restart' if changed else 'start', 'lightdm.service'])
     return stream
+
+
+POWER_XML = '''<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-power-manager" version="1.0">
+  <property name="xfce4-power-manager" type="empty">
+    <property name="dpms-enabled" type="bool" value="false"/>
+    <property name="blank-on-ac" type="int" value="0"/>
+    <property name="lock-screen-suspend-hibernate" type="bool" value="false"/>
+  </property>
+</channel>
+'''
+
+
+def setup_console_session(name: str, resolution: str) -> bool:
+    """The GPU console is streamed: it must never lock or blank, and it uses the kiosk's resolution.
+
+    A locked console switches lightdm to a greeter on another VT; the session's X server then
+    stops drawing and Sunshine streams black.
+    """
+    autostart = f'{home(name)}/.config/autostart'
+    changed = write(f'{autostart}/light-locker.desktop',
+                    '[Desktop Entry]\nType=Application\nName=Light Locker\nHidden=true\n', 0o644, owner=name)
+    changed |= write(f'{autostart}/workstation-console.desktop',
+                     '[Desktop Entry]\nType=Application\nName=Workstation console\n'
+                     f'Exec=sh -c "xset s off -dpms; xrandr -s {resolution}"\n'
+                     'X-GNOME-Autostart-enabled=true\nNoDisplay=true\n', 0o644, owner=name)
+    changed |= write(f'{home(name)}/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml', POWER_XML,
+                     0o644, owner=name)
+    return changed
 
 
 def setup_browser(users: list[dict], doc: dict, cert: str) -> list[dict]:

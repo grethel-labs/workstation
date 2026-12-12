@@ -29,6 +29,7 @@ def document(**over):
         'browser': {'enabled': True, 'allowed_networks': ['10.0.0.0/24', 'fd00::/64'], 'tls_cert': None, 'tls_key': None},
         'stream': {'enabled': True, 'allowed_networks': ['192.168.5.0/24']},
         'source_network': '10.0.9.0/24',
+        'console_resolution': '1920x1080',
     }
     doc.update(over)
     return doc
@@ -117,6 +118,22 @@ class ProvisionDryRun(unittest.TestCase):
         self.run_provision(document())
         lightdm = [c['argv'] for c in self.commands() if c['argv'][-1:] == ['lightdm.service']]
         self.assertEqual(lightdm[-1], ['systemctl', 'restart', 'lightdm.service'])
+
+    def test_console_never_locks_or_blanks(self):
+        self.run_provision(document(console_resolution='2560x1440'))
+        self.assertIn('Hidden=true', self.read('/home/anna/.config/autostart/light-locker.desktop'))
+        console = self.read('/home/anna/.config/autostart/workstation-console.desktop')
+        self.assertIn('xset s off -dpms', console)
+        self.assertIn('xrandr -s 2560x1440', console)
+        power = self.read('/home/anna/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml')
+        self.assertIn('name="dpms-enabled" type="bool" value="false"', power)
+        self.assertIn('name="blank-on-ac" type="int" value="0"', power)
+
+    def test_bad_console_resolution(self):
+        env = dict(os.environ, WS_GUEST_ROOT=str(self.root), WS_GUEST_DRYRUN='1', WS_GUEST_CMDLOG=str(self.log))
+        p = subprocess.run([sys.executable, str(PROVISION)], input=json.dumps(document(console_resolution='1x1; rm')),
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 2, p.stdout)
 
     def test_browser_sessions(self):
         result = self.run_provision(document())
@@ -236,6 +253,8 @@ class GuestClientTest(unittest.TestCase):
         self.assertEqual(doc['users'][0], {'name': 'anna', 'password': 'pw-anna-123', 'console': True, 'browser': False})
         self.assertEqual(doc['source_network'], '10.0.0.0/24')
         self.assertIsNone(doc['browser']['tls_cert'])
+        self.assertEqual(doc['console_resolution'], '1920x1080')
+        self.assertEqual(guest_document(ws, self.cfg.provisioning, '2560x1440')['console_resolution'], '2560x1440')
 
     def test_provision_passes_secrets_on_stdin(self):
         runner = mock.create_autospec(SshRunner, instance=True)
