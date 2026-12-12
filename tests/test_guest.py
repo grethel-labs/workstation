@@ -87,6 +87,14 @@ class ProvisionDryRun(unittest.TestCase):
         self.assertIn('sunshine.service', self.read('/home/anna/.config/autostart/workstation-sunshine.desktop'))
         self.assertFalse(self.exists('/etc/workstation/kasm/anna.env'))
 
+    def test_user_directories_belong_to_the_user(self):
+        self.run_provision(document())
+        chowns = [c['argv'][1:] for c in self.commands() if c['argv'][:1] == ['chown']]
+        for owner, d in (('ben', '/home/ben/.vnc'), ('carl', '/home/carl/.vnc'), ('anna', '/home/anna/.config'),
+                         ('anna', '/home/anna/.config/autostart'), ('anna', '/home/anna/.config/sunshine')):
+            self.assertIn([f'{owner}:{owner}', d], chowns)
+        self.assertFalse([c for c in chowns if c[-1] in ('/home', '/home/anna', '/home/ben', '/home/carl')], chowns)
+
     def test_browser_sessions(self):
         result = self.run_provision(document())
         self.assertEqual(self.read('/etc/workstation/kasm/ben.env'), 'WS_DISPLAY=10\n')

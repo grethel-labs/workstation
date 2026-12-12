@@ -93,6 +93,11 @@ def write(path: str, content: str, mode: int = 0o644, owner: str | None = None) 
         os.chmod(tmp, mode)
         os.replace(tmp, target)
     if owner is not None:
+        # Directories below the owner's home belong to the owner too (repairs earlier root-owned ones).
+        base = Path(home(owner))
+        parents = [d for d in Path(path).parents if base in d.parents]
+        for d in reversed(parents):
+            run(['chown', f'{owner}:{owner}', str(d)])
         run(['chown', f'{owner}:{owner}', path])
     return changed
 
