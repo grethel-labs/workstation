@@ -124,6 +124,94 @@ class ConfigTest(unittest.TestCase):
         self.assertIsNone(load_dict(d).host_display)
 
 
+def tv_config():
+    d = copy.deepcopy(EXAMPLE)
+    tv = d['workstations'][1]
+    tv.update(session='tv', reserved_cores=2, memory_min_mib=4096, mood='ocean',
+              usb={'host_devices': ['248a:8208', '4842:0001']},
+              tv={'apps': ['jellyfin', 'youtube', 'netflix'], 'jellyfin_url': 'https://jellyfin.example.internal'},
+              ambilight={'wled': '10.60.0.10'}, cec={'enabled': True})
+    tv['users'][0]['console'] = True
+    tv['browser']['mirror_console'] = True
+    d['host_display'] = {'workstation': tv['name'], 'connectors': ['HDMI-A-1'], 'mode': 'direct',
+                         'resolution': '3840x2160'}
+    return d
+
+
+class ProfilesConfigTest(unittest.TestCase):
+    def test_defaults_keep_0_1_meaning(self):
+        ws = load_config(ROOT / 'examples/config.json').workstations[0]
+        self.assertIsNone(ws.reserved_cores)
+        self.assertIsNone(ws.memory_min_mib)
+        self.assertEqual(ws.session, 'desktop')
+        self.assertEqual(ws.bundles, [])
+        self.assertIsNone(ws.mood)
+        self.assertEqual(ws.usb.host_devices, [])
+        self.assertEqual(ws.usb.remote, 'off')
+        self.assertIsNone(ws.ambilight)
+        self.assertFalse(ws.cec)
+        self.assertFalse(ws.browser.mirror_console)
+        self.assertEqual(load_config(ROOT / 'examples/config.json').host_display.mode, 'stream')
+
+    def test_tv_settings(self):
+        cfg = load_dict(tv_config())
+        tv = cfg.workstations[1]
+        self.assertEqual((tv.session, tv.reserved_cores, tv.memory_min_mib, tv.mood), ('tv', 2, 4096, 'ocean'))
+        self.assertEqual(tv.usb.host_devices, ['248a:8208', '4842:0001'])
+        self.assertEqual(tv.tv.apps, ['jellyfin', 'youtube', 'netflix'])
+        self.assertEqual(tv.ambilight.wled, '10.60.0.10')
+        self.assertEqual(len(tv.ambilight.edges), 5)  # the owner's 240-LED layout is the default
+        self.assertEqual(sum(e['count'] for e in tv.ambilight.edges), 240)
+        self.assertTrue(tv.cec)
+        self.assertTrue(tv.browser.mirror_console)
+        self.assertEqual(cfg.host_display.mode, 'direct')
+
+    def test_direct_display_needs_no_stream(self):
+        d = tv_config()
+        d['workstations'][1]['stream'] = {'enabled': False}
+        self.assertEqual(load_dict(d).host_display.mode, 'direct')
+
+    def test_rejects(self):
+        def m(fn):
+            d = tv_config()
+            fn(d)
+            return d
+        tv = lambda d: d['workstations'][1]  # noqa: E731
+        cases = {
+            'reserved over cores': m(lambda d: tv(d).update(reserved_cores=5)),
+            'balloon over memory': m(lambda d: tv(d).update(memory_min_mib=99999)),
+            'unknown bundle': m(lambda d: tv(d).update(bundles=['warez'])),
+            'unknown session': m(lambda d: tv(d).update(session='kiosk')),
+            'unknown mood': m(lambda d: tv(d).update(mood='grumpy')),
+            'tv without console user': m(lambda d: tv(d)['users'][0].update(console=False)),
+            'bad usb id': m(lambda d: tv(d)['usb'].update(host_devices=['248a:820'])),
+            'too many usb': m(lambda d: tv(d)['usb'].update(host_devices=['0001:0001', '0001:0002', '0001:0003', '0001:0004', '0001:0005'])),
+            'duplicate usb': m(lambda d: tv(d)['usb'].update(host_devices=['248a:8208', '248a:8208'])),
+            'usb remote mode': m(lambda d: tv(d)['usb'].update(remote='magic')),
+            'unknown app': m(lambda d: tv(d)['tv'].update(apps=['popcorntime'])),
+            'tv settings on desktop': m(lambda d: tv(d).update(session='desktop')),
+            'display mode': m(lambda d: d['host_display'].update(mode='hologram')),
+            'stream mode needs stream': m(lambda d: (d['host_display'].update(mode='stream'), tv(d).update(stream={'enabled': False}))),
+            'openbao ref without section': m(lambda d: tv(d)['users'][0].update(password={'ref': 'openbao:opstend/apps/workstation/tv#password'})),
+            'bad openbao ref': m(lambda d: (d.update(openbao={'url': 'https://bao.example:8200', 'tls_ca': '/etc/ca.pem', 'token': {'ref': 'file:/t'}}),
+                                            tv(d)['users'][0].update(password={'ref': 'openbao:no-field'}))),
+            'edge count': m(lambda d: tv(d)['ambilight'].update(edges=[{'side': 'top', 'count': 0, 'direction': 'left_to_right'}])),
+        }
+        for label, data in cases.items():
+            with self.subTest(label):
+                with self.assertRaises(ConfigError):
+                    load_dict(data)
+
+    def test_openbao_reference(self):
+        d = tv_config()
+        d['openbao'] = {'url': 'https://bao.example:8200', 'tls_ca': '/etc/ca.pem', 'token': {'ref': 'file:/run/bao-token'}}
+        d['workstations'][1]['users'][0]['password'] = {'ref': 'openbao:opstend/apps/workstation/tv#password'}
+        cfg = load_dict(d)
+        ref = cfg.workstations[1].users[0].password
+        self.assertEqual(str(ref), '<secret openbao:opstend/apps/workstation/tv#password>')
+        self.assertEqual(cfg.openbao.url, 'https://bao.example:8200')
+
+
 class ValidateCliTest(unittest.TestCase):
     def run_service(self, config):
         return subprocess.run([str(ROOT / 'bin/service'), 'validate', '--config', str(config), '--format', 'json'],
