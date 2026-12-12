@@ -36,8 +36,13 @@ def gpu_matches(ws: Workstation, conf: dict, guarded: bool) -> bool:
         return False
     if ws.gpu.profile == 'venus':
         return conf.get('vga') == 'none' and conf.get('args') == venus_args(ws.gpu.hostmem_mib, ws.screens)
-    vga = 'virtio-gl,memory=256' + (f',max_outputs={ws.screens}' if ws.screens > 1 else '')
-    return conf.get('vga') == vga and not conf.get('args')
+    if not guarded:
+        return conf.get('vga') == virgl_vga(ws.screens)  # 'args' is root@pam's; an API token cannot clear it
+    return conf.get('vga') == virgl_vga(ws.screens) and not conf.get('args')
+
+
+def virgl_vga(screens: int) -> str:
+    return 'virtio-gl,memory=256' + (f',max_outputs={screens}' if screens > 1 else '')
 
 
 def _tags(conf: dict) -> list[str]:

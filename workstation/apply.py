@@ -6,7 +6,7 @@ import time
 from dataclasses import replace
 
 from .config import Config, Workstation
-from .plan import Plan, Step, make_plan
+from .plan import Plan, Step, make_plan, virgl_vga
 
 
 class ApplyError(RuntimeError):
@@ -58,7 +58,10 @@ def _run_step(cfg: Config, step: Step, pve, host, guest_factory, results: dict, 
     elif step.kind == 'set_gpu':
         if d.get('restart'):
             pve.shutdown(d['vmid'])
-        host.gpu(d['vmid'], d['profile'], d['hostmem_mib'], d['screens'])
+        if host is None:  # virgl without the host channel: Proxmox's own vga option is enough
+            pve.set_config(d['vmid'], vga=virgl_vga(d['screens']))
+        else:
+            host.gpu(d['vmid'], d['profile'], d['hostmem_mib'], d['screens'])
         if d.get('restart'):
             pve.start(d['vmid'])
     elif step.kind == 'start_vm':

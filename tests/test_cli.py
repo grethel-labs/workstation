@@ -61,6 +61,10 @@ class World:
                 world.calls.append(('shutdown', vmid))
                 world.vms[vmid]['status'] = 'stopped'
 
+            def set_config(self, vmid, **options):
+                world.calls.append(('set_config', vmid, options))
+                world.vms[vmid]['config'].update(options)
+
             def destroy(self, vmid):
                 world.calls.append(('destroy', vmid))
                 del world.vms[vmid]
@@ -265,6 +269,33 @@ class CliTest(unittest.TestCase):
     def test_unknown_only(self):
         code, out = run_cli(World(), 'status', '--only', 'nope')
         self.assertEqual(code, 2)
+
+
+class NoHostChannelTest(unittest.TestCase):
+    """virgl works without the host channel; drift is then repaired through the Proxmox API."""
+
+    def test_drifted_virgl_vm_repaired_without_host_channel(self):
+        from dataclasses import replace
+        from workstation.apply import apply
+        from workstation.config import load_config
+        from workstation.plan import make_plan
+        for name in ('WS_PW_ANNA', 'WS_PW_BEN', 'WS_PW_CARLA', 'WS_PVE_TOKEN'):
+            os.environ[name] = 'x-' + name
+        cfg = load_config(ROOT / 'examples/config.json')
+        cfg = replace(cfg, workstations=[cfg.workstation('ws-office')], host_display=None,
+                      proxmox=replace(cfg.proxmox, host_channel=None))
+        w = World()
+        w.vms[9481] = {'status': 'running', 'config': {'tags': 'workstation', 'vga': 'std'}}
+        plan = make_plan(cfg, w.pve, None)
+        self.assertEqual(plan.problems, [])
+        apply(cfg, plan, w.pve, None, w.guest)
+        self.assertEqual([c[:2] for c in w.calls if c[0] in ('shutdown', 'set_config', 'start')],
+                         [('shutdown', 9481), ('set_config', 9481), ('start', 9481)])
+        self.assertEqual(w.vms[9481]['config']['vga'], 'virtio-gl,memory=256')
+        self.assertEqual(w.vms[9481]['status'], 'running')
+        w.calls.clear()
+        plan = make_plan(cfg, w.pve, None)
+        self.assertNotIn('set_gpu', [s.kind for s in plan.steps])
 
 
 if __name__ == '__main__':
