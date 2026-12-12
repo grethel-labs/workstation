@@ -1,18 +1,356 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "workstation scaffold example",
+  "title": "workstation configuration",
+  "description": "Validated by bin/service validate, which also checks the rules no schema can express (unique names, one console user, host channel needed for venus and host_display).",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "service",
-    "environment"
+    "environment",
+    "proxmox",
+    "provisioning",
+    "defaults",
+    "workstations"
   ],
+  "$defs": {
+    "secret": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ref"
+      ],
+      "properties": {
+        "ref": {
+          "type": "string",
+          "pattern": "^(env:[A-Za-z_][A-Za-z0-9_]{0,127}|file:/.+)$",
+          "description": "env:NAME or file:/absolute/path; resolved at run time"
+        }
+      }
+    }
+  },
   "properties": {
     "service": {
       "const": "workstation"
     },
     "environment": {
-      "const": "example"
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,30}$"
+    },
+    "proxmox": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "url",
+        "node",
+        "token_id",
+        "token_secret"
+      ],
+      "properties": {
+        "url": {
+          "type": "string",
+          "pattern": "^https://"
+        },
+        "node": {
+          "type": "string"
+        },
+        "token_id": {
+          "type": "string",
+          "description": "user@realm!tokenname"
+        },
+        "token_secret": {
+          "$ref": "#/$defs/secret"
+        },
+        "tls_fingerprint": {
+          "type": "string",
+          "description": "SHA-256 of the API certificate, AA:BB:..."
+        },
+        "tls_ca": {
+          "type": "string",
+          "description": "absolute path of a CA file"
+        },
+        "host_channel": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "address",
+            "key",
+            "known_host"
+          ],
+          "properties": {
+            "address": {
+              "type": "string"
+            },
+            "key": {
+              "$ref": "#/$defs/secret"
+            },
+            "known_host": {
+              "type": "string",
+              "description": "one known_hosts line of the Proxmox host"
+            }
+          }
+        }
+      }
+    },
+    "provisioning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ssh_key",
+        "ssh_public_key",
+        "source_network"
+      ],
+      "properties": {
+        "ssh_key": {
+          "$ref": "#/$defs/secret"
+        },
+        "ssh_public_key": {
+          "type": "string"
+        },
+        "source_network": {
+          "type": "string",
+          "description": "network in CIDR notation"
+        }
+      }
+    },
+    "defaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "storage",
+        "bridge",
+        "image"
+      ],
+      "properties": {
+        "storage": {
+          "type": "string"
+        },
+        "bridge": {
+          "type": "string"
+        },
+        "image": {
+          "type": "string",
+          "description": "cloud image volume, storage:import/file"
+        }
+      }
+    },
+    "workstations": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "vmid",
+          "cores",
+          "memory_mib",
+          "disk_gib",
+          "network",
+          "gpu",
+          "users",
+          "browser",
+          "stream"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{1,30}$"
+          },
+          "vmid": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 999999999
+          },
+          "cores": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 128
+          },
+          "memory_mib": {
+            "type": "integer",
+            "minimum": 2048
+          },
+          "disk_gib": {
+            "type": "integer",
+            "minimum": 16
+          },
+          "screens": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4,
+            "default": 1
+          },
+          "network": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "ip",
+              "gateway"
+            ],
+            "properties": {
+              "ip": {
+                "type": "string",
+                "description": "address/prefix"
+              },
+              "gateway": {
+                "type": "string"
+              },
+              "dns": {
+                "type": "array",
+                "maxItems": 3,
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "gpu": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "profile"
+            ],
+            "properties": {
+              "profile": {
+                "enum": [
+                  "virgl",
+                  "venus"
+                ]
+              },
+              "hostmem_mib": {
+                "type": "integer",
+                "minimum": 512,
+                "maximum": 32768,
+                "default": 4096
+              }
+            }
+          },
+          "users": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "password"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "pattern": "^[a-z_][a-z0-9_-]{0,30}$"
+                },
+                "password": {
+                  "$ref": "#/$defs/secret"
+                },
+                "console": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "browser": {
+                  "type": "boolean",
+                  "description": "default: true, false for the console user"
+                }
+              }
+            }
+          },
+          "browser": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "enabled"
+            ],
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "allowed_networks": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "description": "network in CIDR notation"
+                }
+              },
+              "tls_cert": {
+                "$ref": "#/$defs/secret"
+              },
+              "tls_key": {
+                "$ref": "#/$defs/secret"
+              }
+            }
+          },
+          "stream": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "enabled"
+            ],
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "allowed_networks": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "description": "network in CIDR notation"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "host_display": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "workstation",
+        "connectors"
+      ],
+      "properties": {
+        "workstation": {
+          "type": "string"
+        },
+        "connectors": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "string",
+            "pattern": "^(HDMI-A|DP|eDP|DVI-D)-[0-9]{1,2}$"
+          }
+        },
+        "resolution": {
+          "type": "string",
+          "pattern": "^[0-9]{3,4}x[0-9]{3,4}$",
+          "default": "1920x1080"
+        },
+        "fps": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 144,
+          "default": 60
+        }
+      }
+    },
+    "gtt_margin_mib": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 4096
+    },
+    "mem_margin_mib": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 4096
     }
   }
 }
