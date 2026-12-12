@@ -1,0 +1,5 @@
+#!/bin/sh
+# Started by workstation-kiosk.service. cage shows the kiosk session full screen on the
+# connectors named in WLR_DRM_CONNECTORS; it ends when the session ends.
+set -eu
+exec /usr/bin/cage -d -- /opt/workstation/kiosk-session

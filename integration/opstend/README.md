@@ -1,3 +1,5 @@
 # OpsTend integration
 
-No OpsTend adapter exists in this repository. `service.yaml` (v0alpha1) is a local file of this repository, not an OpsTend API.
+No OpsTend adapter exists in this repository. `service.yaml` (v0alpha1) is a local file of
+this repository, not an OpsTend API. Run `bin/service` yourself
+([service contract](../../docs/contract.md)).

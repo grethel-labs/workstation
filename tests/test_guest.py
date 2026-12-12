@@ -1,0 +1,545 @@
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from workstation.config import load_config  # noqa: E402
+from workstation.guest import Guest, guest_document  # noqa: E402
+from workstation.ssh import SshRunner  # noqa: E402
+
+PROVISION = ROOT / 'guest/provision.py'
+
+
+def document(**over):
+    doc = {
+        'address': '10.0.0.80',
+        'users': [
+            {'name': 'anna', 'password': 'pw-anna-123', 'console': True, 'browser': False},
+            {'name': 'ben', 'password': 'pw-ben-456', 'console': False, 'browser': True},
+            {'name': 'carl', 'password': 'pw-carl-789', 'console': False, 'browser': True},
+        ],
+        'screens': 1,
+        'browser': {'enabled': True, 'allowed_networks': ['10.0.0.0/24', 'fd00::/64'], 'tls_cert': None, 'tls_key': None},
+        'stream': {'enabled': True, 'allowed_networks': ['192.168.5.0/24']},
+        'source_network': '10.0.9.0/24',
+        'console_resolution': '1920x1080',
+    }
+    doc.update(over)
+    return doc
+
+
+class ProvisionDryRun(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / 'root'
+        self.log = Path(self.tmp.name) / 'commands.log'
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_provision(self, doc, *args):
+        env = dict(os.environ, WS_GUEST_ROOT=str(self.root), WS_GUEST_DRYRUN='1', WS_GUEST_CMDLOG=str(self.log))
+        p = subprocess.run([sys.executable, str(PROVISION), *args], input=json.dumps(doc), capture_output=True,
+                           text=True, env=env)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        return json.loads(p.stdout.strip().splitlines()[-1])
+
+    def commands(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def read(self, path):
+        return (self.root / path.lstrip('/')).read_text()
+
+    def exists(self, path):
+        return (self.root / path.lstrip('/')).exists()
+
+    def snapshot(self):
+        return {str(p.relative_to(self.root)): p.read_bytes() for p in sorted(self.root.rglob('*')) if p.is_file()}
+
+    def test_users_and_passwords(self):
+        self.run_provision(document())
+        cmds = self.commands()
+        for name in ('anna', 'ben', 'carl'):
+            add = [c for c in cmds if c['argv'][:1] == ['useradd'] and c['argv'][-1] == name]
+            self.assertEqual(len(add), 1, name)
+            self.assertIn('render,video,input,ssl-cert', add[0]['argv'])
+        chpasswd = [c for c in cmds if c['argv'] == ['chpasswd']]
+        self.assertEqual(len(chpasswd), 1)
+        self.assertEqual(chpasswd[0]['stdin'], 'anna:pw-anna-123\nben:pw-ben-456\ncarl:pw-carl-789\n')
+        for c in cmds:
+            for pw in ('pw-anna-123', 'pw-ben-456', 'pw-carl-789'):
+                self.assertFalse(any(pw in a for a in c['argv']), c)
+
+    def test_console_user(self):
+        self.run_provision(document())
+        conf = self.read('/etc/lightdm/lightdm.conf.d/50-workstation.conf')
+        self.assertIn('autologin-user=anna', conf)
+        self.assertIn('autologin-session=xfce', conf)
+        sun = self.read('/home/anna/.config/sunshine/sunshine.conf')
+        for line in ('capture = x11', 'encoder = software', 'channels = 2', 'origin_web_ui_allowed = pc'):
+            self.assertIn(line, sun)
+        self.assertIn('app-dev.lizardbyte.app.Sunshine.service', self.read('/home/anna/.config/autostart/workstation-sunshine.desktop'))
+        self.assertFalse(self.exists('/etc/workstation/kasm/anna.env'))
+
+    def test_user_directories_belong_to_the_user(self):
+        self.run_provision(document())
+        chowns = [c['argv'][1:] for c in self.commands() if c['argv'][:1] == ['chown']]
+        for owner, d in (('ben', '/home/ben/.vnc'), ('carl', '/home/carl/.vnc'), ('anna', '/home/anna/.config'),
+                         ('anna', '/home/anna/.config/autostart'), ('anna', '/home/anna/.config/sunshine')):
+            self.assertIn([f'{owner}:{owner}', d], chowns)
+        self.assertFalse([c for c in chowns if c[-1] in ('/home', '/home/anna', '/home/ben', '/home/carl')], chowns)
+
+    def provision_failing(self, doc):
+        env = dict(os.environ, WS_GUEST_ROOT=str(self.root), WS_GUEST_DRYRUN='1', WS_GUEST_CMDLOG=str(self.log))
+        return subprocess.run([sys.executable, str(PROVISION)], input=json.dumps(doc), capture_output=True,
+                              text=True, env=env)
+
+    def test_symlinked_user_directory_is_refused(self):
+        # A user who replaces ~/.vnc with a link to /etc must not get files written or chowned there.
+        (self.root / 'etc').mkdir(parents=True)
+        (self.root / 'home/ben').mkdir(parents=True)
+        (self.root / 'home/ben/.vnc').symlink_to(self.root / 'etc')
+        p = self.provision_failing(document())
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn('symbolic link', p.stdout + p.stderr)
+        self.assertFalse((self.root / 'etc/kasmvnc.yaml').exists())
+        chowns = [c['argv'] for c in self.commands() if c['argv'][:1] == ['chown']]
+        self.assertFalse([c for c in chowns if c[-1] == '/home/ben/.vnc'], chowns)
+
+    def test_no_recursive_chown_in_a_home(self):
+        self.run_provision(document())
+        cmds = [c['argv'] for c in self.commands()]
+        self.assertFalse([c for c in cmds if c[:2] == ['chown', '-R']], cmds)
+        self.assertIn(['runuser', '-u', 'anna', '--', 'install', '-d', '-m', '0700', '/home/anna/.config/sunshine'], cmds)
+
+    def test_planted_temporary_link_is_not_followed(self):
+        victim = self.root / 'etc/shadow'
+        victim.parent.mkdir(parents=True)
+        victim.write_text('root:secret\n')
+        (self.root / 'home/ben/.vnc').mkdir(parents=True)
+        (self.root / 'home/ben/.vnc/xstartup.tmp').symlink_to(victim)
+        self.run_provision(document())
+        self.assertEqual(victim.read_text(), 'root:secret\n')
+        self.assertIn('startxfce4', self.read('/home/ben/.vnc/xstartup'))
+
+    def kasm_units(self, user='ben'):
+        return [c['argv'] for c in self.commands() if c['argv'][:1] == ['systemctl']
+                and f'workstation-kasm@{user}.service' in c['argv']]
+
+    def test_second_run_keeps_browser_sessions(self):
+        # A repeated apply must not end logged-in desktops; only a change restarts a session.
+        tls = self.root / 'etc/workstation/tls'
+        tls.mkdir(parents=True)
+        (tls / 'cert.pem').write_text('cert')
+        self.run_provision(document())
+        self.log.unlink()
+        self.run_provision(document())
+        self.assertEqual(self.kasm_units(), [['systemctl', 'enable', 'workstation-kasm@ben.service'],
+                                             ['systemctl', 'start', 'workstation-kasm@ben.service']])
+
+    def test_changed_session_file_restarts_only_that_session(self):
+        tls = self.root / 'etc/workstation/tls'
+        tls.mkdir(parents=True)
+        (tls / 'cert.pem').write_text('cert')
+        self.run_provision(document())
+        self.log.unlink()
+        (self.root / 'home/ben/.vnc/xstartup').write_text('edited')
+        self.run_provision(document())
+        self.assertIn(['systemctl', 'restart', 'workstation-kasm@ben.service'], self.kasm_units('ben'))
+        self.assertNotIn(['systemctl', 'restart', 'workstation-kasm@carl.service'], self.kasm_units('carl'))
+
+    def test_new_certificate_restarts_sessions(self):
+        self.run_provision(document())
+        self.log.unlink()
+        self.run_provision(document())  # dry run: no cert exists, so one is generated again
+        self.assertIn(['systemctl', 'restart', 'workstation-kasm@ben.service'], self.kasm_units())
+
+    def test_browser_session_started_once(self):
+        self.run_provision(document())
+        units = [c['argv'] for c in self.commands() if c['argv'][:1] == ['systemctl'] and 'workstation-kasm@ben.service' in c['argv']]
+        self.assertEqual(units, [['systemctl', 'enable', 'workstation-kasm@ben.service'],
+                                 ['systemctl', 'restart', 'workstation-kasm@ben.service']])
+
+    def test_console_display_manager_started(self):
+        self.run_provision(document())
+        lightdm = [c['argv'] for c in self.commands() if c['argv'][-1:] == ['lightdm.service']]
+        self.assertEqual(lightdm[-1], ['systemctl', 'restart', 'lightdm.service'])
+        self.log.unlink()
+        self.run_provision(document())
+        lightdm = [c['argv'] for c in self.commands() if c['argv'][-1:] == ['lightdm.service']]
+        self.assertEqual(lightdm[-1], ['systemctl', 'start', 'lightdm.service'])
+
+    def test_console_restarted_when_sunshine_autostart_changes(self):
+        self.run_provision(document())
+        (self.root / 'home/anna/.config/autostart/workstation-sunshine.desktop').write_text('old\n')
+        self.log.unlink()
+        self.run_provision(document())
+        lightdm = [c['argv'] for c in self.commands() if c['argv'][-1:] == ['lightdm.service']]
+        self.assertEqual(lightdm[-1], ['systemctl', 'restart', 'lightdm.service'])
+
+    def test_console_never_locks_or_blanks(self):
+        self.run_provision(document(console_resolution='2560x1440'))
+        self.assertIn('Hidden=true', self.read('/home/anna/.config/autostart/light-locker.desktop'))
+        console = self.read('/home/anna/.config/autostart/workstation-console.desktop')
+        self.assertIn('xset s off -dpms', console)
+        self.assertIn('xrandr -s 2560x1440', console)
+        power = self.read('/home/anna/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml')
+        self.assertIn('name="dpms-enabled" type="bool" value="false"', power)
+        self.assertIn('name="blank-on-ac" type="int" value="0"', power)
+
+    def test_xfce_leaves_screen_layout_to_the_session(self):
+        # KasmVNC adds a screen per browser window; Xfce's display daemon must not
+        # ask about it or save a profile that switches a screen off later.
+        self.run_provision(document())
+        xml = self.read('/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/displays.xml')
+        self.assertIn('<property name="Notify" type="int" value="0"/>', xml)
+        self.assertIn('<property name="AutoEnableProfiles" type="bool" value="false"/>', xml)
+
+    def test_console_locks_as_usual_when_not_streamed(self):
+        # The lock is only given up for streaming; without a stream the console keeps Xfce's defaults.
+        self.run_provision(document())
+        self.run_provision(document(stream={'enabled': False, 'allowed_networks': []}))
+        for f in ('/home/anna/.config/autostart/light-locker.desktop',
+                  '/home/anna/.config/autostart/workstation-console.desktop',
+                  '/home/anna/.config/autostart/workstation-sunshine.desktop',
+                  '/home/anna/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml'):
+            self.assertFalse(self.exists(f), f)
+
+    def test_own_power_settings_kept_when_not_streamed(self):
+        own = self.root / 'home/anna/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml'
+        own.parent.mkdir(parents=True)
+        own.write_text('<channel name="xfce4-power-manager"/>\n')
+        self.run_provision(document(stream={'enabled': False, 'allowed_networks': []}))
+        self.assertEqual(own.read_text(), '<channel name="xfce4-power-manager"/>\n')
+
+    def test_removal_follows_no_link(self):
+        elsewhere = self.root / 'etc/xdg/autostart'
+        elsewhere.mkdir(parents=True)
+        (elsewhere / 'workstation-sunshine.desktop').write_text('system file')
+        (self.root / 'home/anna/.config').mkdir(parents=True)
+        (self.root / 'home/anna/.config/autostart').symlink_to(elsewhere)
+        p = self.provision_failing(document(stream={'enabled': False, 'allowed_networks': []}))
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual((elsewhere / 'workstation-sunshine.desktop').read_text(), 'system file')
+
+    def test_bad_console_resolution(self):
+        env = dict(os.environ, WS_GUEST_ROOT=str(self.root), WS_GUEST_DRYRUN='1', WS_GUEST_CMDLOG=str(self.log))
+        p = subprocess.run([sys.executable, str(PROVISION)], input=json.dumps(document(console_resolution='1x1; rm')),
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 2, p.stdout)
+
+    def test_browser_sessions(self):
+        result = self.run_provision(document())
+        self.assertEqual(self.read('/etc/workstation/kasm/ben.env'), 'WS_DISPLAY=10\n')
+        self.assertEqual(self.read('/etc/workstation/kasm/carl.env'), 'WS_DISPLAY=11\n')
+        ben = self.read('/home/ben/.vnc/kasmvnc.yaml')
+        self.assertIn('websocket_port: 8443', ben)
+        self.assertIn('require_ssl: true', ben)
+        self.assertIn('pem_certificate: /etc/workstation/tls/cert.pem', ben)
+        self.assertIn('websocket_port: 8444', self.read('/home/carl/.vnc/kasmvnc.yaml'))
+        self.assertIn('MESA_VK_WSI_DEBUG=sw', self.read('/home/ben/.vnc/xstartup'))
+        unit = self.read('/etc/systemd/system/workstation-kasm@.service')
+        self.assertIn('User=%i', unit)
+        self.assertIn('-hw3d -drinode /dev/dri/renderD128', unit)
+        kasmpw = [c for c in self.commands() if c['argv'][:1] == ['runuser'] and 'kasmvncpasswd' in c['argv']]
+        self.assertEqual([c['stdin'] for c in kasmpw], ['pw-ben-456\npw-ben-456\n', 'pw-carl-789\npw-carl-789\n'])
+        self.assertEqual([(k['user'], k['port']) for k in result['kasm']], [('ben', 8443), ('carl', 8444)])
+        enabled = [c['argv'] for c in self.commands() if c['argv'][:2] == ['systemctl', 'enable']]
+        self.assertIn(['systemctl', 'enable', 'workstation-kasm@ben.service'], enabled)
+
+    def test_console_user_with_browser(self):
+        doc = document()
+        doc['users'][0]['browser'] = True
+        result = self.run_provision(doc)
+        self.assertEqual([k['user'] for k in result['kasm']], ['anna', 'ben', 'carl'])
+
+    def test_sunshine_credentials_before_passwords_once(self):
+        self.run_provision(document())
+        argvs = [c['argv'] for c in self.commands()]
+        creds = [i for i, a in enumerate(argvs) if '--creds' in a]
+        passwd = argvs.index(['chpasswd'])
+        self.assertEqual(len(creds), 1)
+        self.assertLess(creds[0], passwd)
+        self.assertEqual(argvs[creds[0]][:4], ['runuser', '-u', 'anna', '--'])
+        stored = self.read('/etc/workstation/sunshine-admin').splitlines()
+        self.assertEqual(stored[0], 'admin')
+        self.assertEqual(oct((self.root / 'etc/workstation/sunshine-admin').stat().st_mode & 0o777), '0o600')
+        self.log.unlink()
+        self.run_provision(document())
+        self.assertFalse(any('--creds' in c['argv'] for c in self.commands()))
+
+    def test_firewall(self):
+        self.run_provision(document())
+        nft = self.read('/etc/nftables.conf')
+        self.assertIn('policy drop', nft)
+        self.assertIn('ip saddr 10.0.9.0/24 tcp dport 22 accept', nft)
+        self.assertIn('ip saddr 10.0.0.0/24 tcp dport { 8443, 8444 } accept', nft)
+        self.assertIn('ip6 saddr fd00::/64 tcp dport { 8443, 8444 } accept', nft)
+        self.assertIn('ip saddr 192.168.5.0/24 tcp dport { 47984, 47989, 48010 } accept', nft)
+        self.assertIn('ip saddr 192.168.5.0/24 udp dport { 47998-48000, 48002, 48010 } accept', nft)
+        self.assertNotIn('47990', nft)
+
+    def test_firewall_replaces_only_its_own_table(self):
+        self.run_provision(document())
+        nft = self.read('/etc/nftables.conf')
+        self.assertNotIn('flush ruleset', nft)
+        lines = [line.strip() for line in nft.splitlines()]
+        self.assertEqual(lines[2:4], ['table inet workstation', 'delete table inet workstation'])
+
+    def test_stream_off_no_sunshine(self):
+        doc = document(stream={'enabled': False, 'allowed_networks': []})
+        result = self.run_provision(doc)
+        self.assertFalse(self.exists('/home/anna/.config/autostart/workstation-sunshine.desktop'))
+        self.assertNotIn('47984', self.read('/etc/nftables.conf'))
+        self.assertFalse(result['sunshine'])
+
+    def test_packages(self):
+        self.run_provision(document())
+        apt = next(c['argv'] for c in self.commands() if c['argv'][:2] == ['apt-get', 'install'])
+        for pkg in ('xfce4', 'lightdm', 'qemu-guest-agent', 'pipewire-pulse', 'nftables', 'mesa-vulkan-drivers', 'openssl'):
+            self.assertIn(pkg, apt)
+        downloads = [c['argv'] for c in self.commands() if c['argv'][:1] == ['download']]
+        self.assertEqual(len(downloads), 2)
+        enabled = [c['argv'] for c in self.commands() if c['argv'][:2] == ['systemctl', 'enable']]
+        self.assertIn(['systemctl', 'enable', '--now', 'qemu-guest-agent.service'], enabled)
+
+    def test_self_signed_certificate(self):
+        self.run_provision(document())
+        gen = [c['argv'] for c in self.commands() if c['argv'][:2] == ['openssl', 'req']]
+        self.assertEqual(len(gen), 1)
+        self.assertIn('subjectAltName=IP:10.0.0.80', gen[0])
+
+    def test_given_certificate(self):
+        doc = document()
+        doc['browser']['tls_cert'] = '-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n'
+        doc['browser']['tls_key'] = '-----BEGIN PRIVATE KEY-----\nY\n-----END PRIVATE KEY-----\n'
+        self.run_provision(doc)
+        self.assertIn('BEGIN CERTIFICATE', self.read('/etc/workstation/tls/cert.pem'))
+        self.assertEqual(oct((self.root / 'etc/workstation/tls/key.pem').stat().st_mode & 0o777), '0o640')
+        self.assertFalse([c for c in self.commands() if c['argv'][:2] == ['openssl', 'req']])
+
+    def test_idempotent(self):
+        self.run_provision(document())
+        first = self.snapshot()
+        self.run_provision(document())
+        self.assertEqual(first, self.snapshot())
+
+    def test_health_ports_follow_display(self):
+        kasm = self.root / 'etc/workstation/kasm'
+        kasm.mkdir(parents=True)
+        (kasm / 'ben.env').write_text('WS_DISPLAY=10\n')
+        (kasm / 'adam.env').write_text('WS_DISPLAY=11\n')
+        result = self.run_provision({}, 'health')
+        self.assertEqual(result['kasm'], {'ben': {'ok': False, 'port': 8443}, 'adam': {'ok': False, 'port': 8444}})
+
+    def test_bad_document(self):
+        env = dict(os.environ, WS_GUEST_ROOT=str(self.root), WS_GUEST_DRYRUN='1', WS_GUEST_CMDLOG=str(self.log))
+        bad = document()
+        bad['users'][0]['name'] = 'x;rm'
+        p = subprocess.run([sys.executable, str(PROVISION)], input=json.dumps(bad), capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 2)
+
+
+class GuestClientTest(unittest.TestCase):
+    def setUp(self):
+        self.cfg = load_config(ROOT / 'examples/config.json')
+        for name, value in (('WS_PW_ANNA', 'pw-anna-123'), ('WS_PW_BEN', 'pw-ben-456'), ('WS_PW_CARLA', 'pw-carla-1')):
+            os.environ[name] = value
+
+    def test_document(self):
+        ws = self.cfg.workstations[0]
+        doc = guest_document(ws, self.cfg.provisioning)
+        self.assertEqual(doc['address'], '10.0.0.80')
+        self.assertEqual(doc['users'][0], {'name': 'anna', 'password': 'pw-anna-123', 'console': True, 'browser': False})
+        self.assertEqual(doc['source_network'], '10.0.0.0/24')
+        self.assertIsNone(doc['browser']['tls_cert'])
+        self.assertEqual(doc['console_resolution'], '1920x1080')
+        self.assertEqual(guest_document(ws, self.cfg.provisioning, '2560x1440')['console_resolution'], '2560x1440')
+
+    def test_provision_passes_secrets_on_stdin(self):
+        runner = mock.create_autospec(SshRunner, instance=True)
+        runner.run.return_value = '{"kasm": [], "sunshine": true}\n'
+        Guest(runner).provision(self.cfg.workstations[0], self.cfg.provisioning)
+        runner.copy.assert_called_once()
+        cmd, = [c for c in runner.run.call_args_list if 'provision.py' in ' '.join(c[0][0])]
+        self.assertEqual(cmd[0][0], ['sudo', 'python3', '/var/lib/workstation/guest/provision.py', 'apply'])
+        self.assertIn('pw-anna-123', cmd[1]['stdin'])
+        for call in runner.run.call_args_list:
+            self.assertFalse(any('pw-' in a for a in call[0][0]))
+
+
+if __name__ == '__main__':
+    unittest.main()
+
+
+class WaitReadyTest(unittest.TestCase):
+    """cloud-init exits 2 when it finished with recoverable errors (deprecated keys in Proxmox's data)."""
+
+    def runner(self, codes):
+        from workstation.ssh import RemoteError
+        calls = []
+
+        class Runner:
+            def run(self, command, stdin=None, timeout=600):
+                calls.append(command)
+                code = codes[min(len(calls), len(codes)) - 1]
+                if code:
+                    raise RemoteError(f'cloud-init failed ({code})', 'status: done', returncode=code)
+                return 'status: done'
+        return Runner(), calls
+
+    def test_degraded_cloud_init_is_ready(self):
+        runner, calls = self.runner([2])
+        with mock.patch('time.sleep') as sleep:
+            Guest(runner).wait_ready(timeout=60)
+        self.assertEqual(len(calls), 1)
+        sleep.assert_not_called()
+
+    def test_failed_cloud_init_is_not_ready(self):
+        runner, calls = self.runner([1])
+        with mock.patch('time.sleep'), mock.patch('time.monotonic', side_effect=[0, 0, 100, 100]):
+            with self.assertRaises(Exception) as ctx:
+                Guest(runner).wait_ready(timeout=60)
+        self.assertIn('not ready', str(ctx.exception))
+
+    def test_changed_host_key_fails_at_once(self):
+        from workstation.ssh import RemoteError
+
+        class Runner:
+            def run(self, command, stdin=None, timeout=600):
+                raise RemoteError('10.0.0.80: cloud-init failed (255): Host key verification failed.', '', 255)
+        with mock.patch('time.sleep') as sleep, mock.patch('time.monotonic', side_effect=[0, 0, 1000, 1000]):
+            with self.assertRaises(RemoteError) as ctx:
+                Guest(Runner()).wait_ready(timeout=600)
+        sleep.assert_not_called()
+        self.assertIn('host key', str(ctx.exception))
+
+
+class SunshineAcceptTest(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('ws_provision', PROVISION)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        (root / 'etc/workstation').mkdir(parents=True)
+        (root / 'etc/workstation/sunshine-admin').write_text('admin\nsecret\n')
+        (root / 'etc/lightdm/lightdm.conf.d').mkdir(parents=True)
+        (root / 'etc/lightdm/lightdm.conf.d/50-workstation.conf').write_text('[Seat:*]\nautologin-user=anna\n')
+        self.mod.ROOT = str(root)
+        self.mod.SUNSHINE_WAIT = 0.2
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_waits_for_sunshine_then_reports(self):
+        with mock.patch('time.sleep'):
+            with self.assertRaises(RuntimeError) as ctx:
+                self.mod.sunshine_accept('1234', 'kiosk')
+        self.assertIn('Sunshine did not answer', str(ctx.exception))
+
+
+    def api(self, pending):
+        posts = []
+
+        class Resp:
+            def __init__(self, body):
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return json.dumps(self.body).encode()
+
+        def urlopen(req, context=None, timeout=None):
+            if req.get_method() == 'GET':
+                return Resp({'pairings': pending})
+            posts.append(json.loads(req.data))
+            return Resp({'status': True})
+        return urlopen, posts
+
+    def test_accepts_the_only_pending_pairing(self):
+        urlopen, posts = self.api([{'id': 'P1'}])
+        with mock.patch.object(self.mod.ssl, 'create_default_context'), \
+                mock.patch.object(self.mod.urllib.request, 'urlopen', urlopen):
+            self.assertEqual(self.mod.sunshine_accept('1234', 'kiosk-pve1'), {'paired': 'kiosk-pve1'})
+        self.assertEqual(posts, [{'pairing_id': 'P1', 'pin': '1234', 'name': 'kiosk-pve1'}])
+
+    def test_refuses_to_guess_between_pending_pairings(self):
+        # Someone else in the guest may have started a pairing too; never hand them the console.
+        urlopen, posts = self.api([{'id': 'P1'}, {'id': 'P2'}])
+        with mock.patch.object(self.mod.ssl, 'create_default_context'), \
+                mock.patch.object(self.mod.urllib.request, 'urlopen', urlopen):
+            with self.assertRaises(RuntimeError) as ctx:
+                self.mod.sunshine_accept('1234', 'kiosk-pve1')
+        self.assertIn('more than one', str(ctx.exception))
+        self.assertEqual(posts, [])
+
+    def test_pin_read_from_stdin(self):
+        seen = {}
+        with mock.patch.object(self.mod, 'sunshine_accept', lambda pin, name: seen.update(pin=pin, name=name) or {}), \
+                mock.patch.object(self.mod.sys, 'stdin', io.StringIO('4321\n')), redirect_stdout(io.StringIO()):
+            self.assertEqual(self.mod.main(['provision.py', 'sunshine-accept', 'kiosk-pve1']), 0)
+        self.assertEqual(seen, {'pin': '4321', 'name': 'kiosk-pve1'})
+
+    def test_client_passes_pin_on_stdin(self):
+        runner = mock.Mock()
+        runner.run.return_value = '{"paired": "kiosk-pve1"}'
+        Guest(runner).sunshine_accept('4321', 'kiosk-pve1')
+        argv, kwargs = runner.run.call_args[0][0], runner.run.call_args[1]
+        self.assertNotIn('4321', ' '.join(argv))
+        self.assertEqual(argv[-2:], ['sunshine-accept', 'kiosk-pve1'])
+        self.assertEqual(kwargs.get('stdin'), '4321\n')
+
+
+class SunshineForgetTest(SunshineAcceptTest):
+    def test_forget_removes_every_entry_with_the_name(self):
+        listing = {'named_certs': [{'name': 'kiosk-pve1', 'uuid': 'A'}, {'name': 'laptop', 'uuid': 'B'},
+                                   {'name': 'kiosk-pve1', 'uuid': 'C'}], 'status': True}
+        posts = []
+
+        class Resp:
+            def __init__(self, body):
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return json.dumps(self.body).encode()
+
+        def urlopen(req, context=None, timeout=None):
+            if req.get_method() == 'GET':
+                return Resp(listing)
+            posts.append((req.full_url, json.loads(req.data)))
+            return Resp({'status': True})
+
+        with mock.patch.object(self.mod.ssl, 'create_default_context'), \
+                mock.patch.object(self.mod.urllib.request, 'urlopen', urlopen):
+            result = self.mod.sunshine_forget('kiosk-pve1')
+        self.assertEqual(posts, [('https://127.0.0.1:47990/api/clients/unpair', {'uuid': 'A'}),
+                                 ('https://127.0.0.1:47990/api/clients/unpair', {'uuid': 'C'})])
+        self.assertEqual(result, {'forgotten': 2})
+
+    def test_client_runs_forget(self):
+        runner = mock.Mock()
+        runner.run.return_value = '{"forgotten": 1}'
+        self.assertEqual(Guest(runner).sunshine_forget('kiosk-pve1'), {'forgotten': 1})
+        self.assertEqual(runner.run.call_args[0][0][-2:], ['sunshine-forget', 'kiosk-pve1'])

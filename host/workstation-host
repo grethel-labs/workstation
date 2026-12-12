@@ -1,0 +1,437 @@
+#!/usr/bin/env python3
+"""Restricted root helper of the workstation service on a Proxmox VE host.
+
+Installed with an authorized_keys entry of the form
+    command="/usr/local/sbin/workstation-host",restrict ssh-ed25519 AAAA... workstation
+so that one dedicated key can run only the verbs below. Every argument is checked
+against a strict pattern before anything runs; every call is logged to the journal.
+
+Verbs:
+    prepare
+    facts
+    gpu VMID PROFILE HOSTMEM_MIB SCREENS
+    kiosk set ADDRESS CONNECTORS RESOLUTION FPS
+    kiosk off | kiosk status | kiosk pair ADDRESS PIN | kiosk pair-status ADDRESS
+"""
+from __future__ import annotations
+
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+VERSION = '0.2.0'
+ROOT = os.environ.get('WS_HOST_ROOT', '')
+HERE = Path(__file__).resolve().parent
+
+PACKAGES = ('virgl-server', 'mesa-vulkan-drivers', 'cage', 'seatd', 'libopengl0', 'libva-drm2', 'libva-x11-2',
+            'libva-wayland2', 'mesa-va-drivers', 'squashfs-tools')
+PINS = {
+    'moonlight': {
+        'version': '6.2.0',
+        'url': 'https://github.com/moonlight-stream/moonlight-qt/releases/download/v6.2.0/Moonlight-6.2.0-x86_64.AppImage',
+        'sha256': '787b0dcbd42ae90620e76fb8d77d7c441ba6473a91c2d7fc3a0fc2466f992437',
+        'offset': 944632,
+    },
+}
+HOOKSCRIPT = 'local:snippets/workstation-gpu-guard'
+KIOSK_UNIT = 'workstation-kiosk.service'
+PAIR_UNIT = 'workstation-kiosk-pair.service'
+KIOSK_USER = 'ws-kiosk'
+KIOSK_HOME = '/var/lib/workstation/kiosk'
+KIOSK_ENV = '/etc/workstation/kiosk.env'
+
+VMID_RE = re.compile(r'^[1-9][0-9]{2,8}$')
+CONNECTOR_RE = re.compile(r'^(HDMI-A|DP|eDP|DVI-D)-[0-9]{1,2}$')
+RESOLUTION_RE = re.compile(r'^[0-9]{3,4}x[0-9]{3,4}$')
+PIN_RE = re.compile(r'^[0-9]{4}$')
+
+
+class Refused(Exception):
+    """An argument or verb that is not allowed; nothing was run."""
+
+
+class Failed(Exception):
+    """A step failed after it started."""
+
+
+def path(p: str) -> Path:
+    return Path(ROOT + p)
+
+
+def log(message: str) -> None:
+    try:
+        subprocess.run(['logger', '-t', 'workstation-host', message], check=False)
+    except OSError:
+        pass
+
+
+def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
+    env = dict(os.environ, DEBIAN_FRONTEND='noninteractive')
+    p = subprocess.run(cmd, capture_output=True, text=True, env=env, **kw)
+    if p.returncode != 0:
+        raise Failed(f'{cmd[0]} failed ({p.returncode}): {p.stderr.strip()[-400:]}')
+    return p
+
+
+# --- argument checks -----------------------------------------------------------------
+
+def number(value: str, low: int, high: int, what: str) -> int:
+    if not re.fullmatch(r'[0-9]{1,6}', value) or not low <= int(value) <= high:
+        raise Refused(f'{what} must be a number from {low} to {high}')
+    return int(value)
+
+
+def vmid_arg(value: str) -> int:
+    if not VMID_RE.fullmatch(value):
+        raise Refused('VMID must be a number')
+    return int(value)
+
+
+def address_arg(value: str) -> str:
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        raise Refused('ADDRESS must be an IP address') from None
+
+
+def connectors_arg(value: str) -> list[str]:
+    items = value.split(',')
+    if not 1 <= len(items) <= 4 or len(set(items)) != len(items) or not all(CONNECTOR_RE.fullmatch(c) for c in items):
+        raise Refused('CONNECTORS must be 1-4 names like HDMI-A-1,DP-2')
+    return items
+
+
+# --- facts ---------------------------------------------------------------------------
+
+def vm_config(vmid: int) -> dict[str, str]:
+    p = path(f'/etc/pve/qemu-server/{vmid}.conf')
+    if not p.exists():
+        raise Refused(f'VM {vmid} does not exist on this node')
+    conf: dict[str, str] = {}
+    for line in p.read_text().splitlines():
+        if line.startswith('['):
+            break
+        key, sep, value = line.partition(':')
+        if sep and not key.startswith('#'):
+            conf[key.strip()] = value.strip()
+    return conf
+
+
+def gpu_card() -> Path | None:
+    drm = path('/sys/class/drm')
+    for render in sorted(drm.glob('renderD*')):
+        dev = render / 'device'
+        if (dev / 'mem_info_gtt_total').exists():
+            return render
+    return None
+
+
+def read_mib(p: Path) -> int:
+    return int(p.read_text().strip()) // (1024 * 1024)
+
+
+def mem_available_mib() -> int:
+    for line in path('/proc/meminfo').read_text().splitlines():
+        if line.startswith('MemAvailable:'):
+            return int(line.split()[1]) // 1024
+    raise Failed('MemAvailable missing in /proc/meminfo')
+
+
+def facts() -> dict:
+    render = gpu_card()
+    out: dict = {'helper': VERSION, 'render_node': None, 'gtt_total_mib': None, 'gtt_used_mib': None,
+                 'mem_available_mib': mem_available_mib(), 'connectors': {}, 'packages': {}}
+    if render is not None:
+        dev = render / 'device'
+        out.update(render_node=f'/dev/dri/{render.name}', gtt_total_mib=read_mib(dev / 'mem_info_gtt_total'),
+                   gtt_used_mib=read_mib(dev / 'mem_info_gtt_used'))
+    for status in sorted(path('/sys/class/drm').glob('card*-*/status')):
+        name = status.parent.name.split('-', 1)[1]
+        if CONNECTOR_RE.fullmatch(name):
+            out['connectors'][name] = status.read_text().strip()
+    p = subprocess.run(['dpkg-query', '-W', '-f', '${Package} ${Version}\n', *PACKAGES], capture_output=True, text=True)
+    for line in p.stdout.splitlines():
+        name, _, version = line.partition(' ')
+        if version:
+            out['packages'][name] = version
+    out['prepared'] = prepared(out['packages'])
+    return out
+
+
+STAMP = '/etc/workstation/prepared.json'
+
+
+def prepared(packages: dict) -> bool:
+    """True when `prepare` of this helper version ran and every package is still installed."""
+    stamp = path(STAMP)
+    if not stamp.exists() or any(pkg not in packages for pkg in PACKAGES):
+        return False
+    try:
+        data = json.loads(stamp.read_text())
+    except ValueError:
+        return False
+    return data.get('helper') == VERSION and data.get('moonlight') == load_pins()['moonlight']['version']
+
+
+# --- verbs ---------------------------------------------------------------------------
+
+def venus_args(hostmem: int, screens: int) -> str:
+    args = ('-display egl-headless,gl=core -device virtio-vga-gl,id=vga,bus=pcie.0,addr=0x1,'
+            f'blob=on,hostmem={hostmem}M,venus=on')
+    if screens > 1:
+        args += f',max_outputs={screens}'
+    return args
+
+
+def do_gpu(vmid: int, profile: str, hostmem: int, screens: int) -> dict:
+    conf = vm_config(vmid)
+    tags = re.split(r'[;, ]+', conf.get('tags', ''))
+    if 'workstation' not in tags:
+        raise Refused(f'VM {vmid} is not tagged workstation')
+    if profile == 'venus':
+        run(['qm', 'set', str(vmid), '--vga', 'none', '--args', venus_args(hostmem, screens), '--hookscript', HOOKSCRIPT])
+    else:
+        vga = 'virtio-gl,memory=256' + (f',max_outputs={screens}' if screens > 1 else '')
+        run(['qm', 'set', str(vmid), '--vga', vga, '--hookscript', HOOKSCRIPT, '--delete', 'args'])
+    return {'vmid': vmid, 'profile': profile}
+
+
+def load_pins() -> dict:
+    pins = json.loads(json.dumps(PINS))
+    override = path('/etc/workstation/pins.json')
+    if override.exists():
+        pins.update(json.loads(override.read_text()))
+    return pins
+
+
+def install_moonlight(pin: dict) -> None:
+    base = path('/opt/workstation')
+    target = base / f'moonlight-{pin["version"]}'
+    link = base / 'moonlight'
+    base.mkdir(parents=True, exist_ok=True)
+    if not target.exists():
+        with tempfile.TemporaryDirectory(dir=str(base)) as tmp:
+            image = Path(tmp) / 'moonlight.AppImage'
+            run(['curl', '-fsSL', '--proto', '=https', '-o', str(image), pin['url']])
+            digest = hashlib.sha256(image.read_bytes()).hexdigest()
+            if digest != pin['sha256']:
+                raise Failed(f'Moonlight download has checksum {digest}, expected {pin["sha256"]}')
+            # Extract the squashfs part without running the AppImage.
+            run(['unsquashfs', '-o', str(int(pin['offset'])), '-f', '-q', '-d', str(target), str(image)])
+            target.mkdir(exist_ok=True)
+    if link.is_symlink() or link.exists():
+        link.unlink()
+    link.symlink_to(target.name)
+
+
+def user_exists(name: str) -> bool:
+    passwd = path('/etc/passwd')
+    return passwd.exists() and any(line.split(':', 1)[0] == name for line in passwd.read_text().splitlines())
+
+
+def copy(src: Path, dst: str, mode: int) -> None:
+    target = path(dst)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, target)
+    target.chmod(mode)
+
+
+def do_prepare() -> dict:
+    pins = load_pins()
+    run(['apt-get', 'update', '-q'])
+    run(['apt-get', 'install', '-y', '-q', '--no-install-recommends', *PACKAGES])
+    install_moonlight(pins['moonlight'])
+    if not user_exists(KIOSK_USER):
+        run(['useradd', '--system', '--home-dir', KIOSK_HOME, '--create-home', '--shell', '/usr/sbin/nologin',
+             '--groups', 'video,render,input,audio', KIOSK_USER])
+    run(['systemctl', 'enable', '--now', 'seatd.service'])
+    storage = json.loads(run(['pvesh', 'get', '/storage/local', '--output-format', 'json']).stdout)
+    content = [c for c in storage.get('content', '').split(',') if c]
+    snippets_dir = storage.get('path', '/var/lib/vz') + '/snippets'
+    if 'snippets' not in content:
+        run(['pvesh', 'set', '/storage/local', '--content', ','.join(content + ['snippets'])])
+    copy(HERE / 'workstation-gpu-guard', f'{snippets_dir}/workstation-gpu-guard', 0o755)
+    copy(HERE / 'kiosk/workstation-kiosk.service', f'/etc/systemd/system/{KIOSK_UNIT}', 0o644)
+    copy(HERE / 'kiosk/kiosk-launch', '/opt/workstation/kiosk-launch', 0o755)
+    copy(HERE / 'kiosk/kiosk-session', '/opt/workstation/kiosk-session', 0o755)
+    run(['systemctl', 'daemon-reload'])
+    run(['systemctl', 'try-restart', KIOSK_UNIT])  # a running kiosk picks up the new files
+    stamp = path(STAMP)
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(json.dumps({'helper': VERSION, 'moonlight': pins['moonlight']['version']}) + '\n')
+    return {'installed': list(PACKAGES), 'moonlight': pins['moonlight']['version'], 'snippets': True}
+
+
+def read_env(p: Path) -> dict[str, str]:
+    out = {}
+    if p.exists():
+        for line in p.read_text().splitlines():
+            key, sep, value = line.partition('=')
+            if sep:
+                out[key] = value
+    return out
+
+
+def do_kiosk(args: list[str]) -> dict:
+    if not args:
+        raise Refused('kiosk needs a sub-verb')
+    sub, rest = args[0], args[1:]
+    env_file = path(KIOSK_ENV)
+    if sub == 'set' and len(rest) == 4:
+        address = address_arg(rest[0])
+        connectors = connectors_arg(rest[1])
+        if not RESOLUTION_RE.fullmatch(rest[2]):
+            raise Refused('RESOLUTION must look like 1920x1080')
+        fps = number(rest[3], 30, 144, 'FPS')
+        env_file.parent.mkdir(parents=True, exist_ok=True)
+        env_file.write_text(f'WS_ADDRESS={address}\nWLR_DRM_CONNECTORS={",".join(connectors)}\n'
+                            f'WS_RESOLUTION={rest[2]}\nWS_FPS={fps}\n')
+        env_file.chmod(0o644)
+        run(['systemctl', 'enable', KIOSK_UNIT])
+        run(['systemctl', 'restart', KIOSK_UNIT])
+        return {'kiosk': 'set', 'address': address, 'connectors': connectors}
+    if sub == 'off' and not rest:
+        run(['systemctl', 'disable', '--now', KIOSK_UNIT])
+        return {'kiosk': 'off'}
+    if sub == 'status' and not rest:
+        active = subprocess.run(['systemctl', 'is-active', KIOSK_UNIT], capture_output=True, text=True).stdout.strip()
+        env = read_env(env_file)
+        return {'active': active == 'active', 'address': env.get('WS_ADDRESS'),
+                'connectors': [c for c in env.get('WLR_DRM_CONNECTORS', '').split(',') if c],
+                'resolution': env.get('WS_RESOLUTION'), 'fps': int(env['WS_FPS']) if 'WS_FPS' in env else None}
+    if sub == 'pair' and len(rest) == 2:
+        address = address_arg(rest[0])
+        if not PIN_RE.fullmatch(rest[1]):
+            raise Refused('PIN must be four digits')
+        subprocess.run(['systemctl', 'stop', KIOSK_UNIT], capture_output=True)
+        subprocess.run(['systemctl', 'stop', PAIR_UNIT], capture_output=True)
+        subprocess.run(['systemctl', 'reset-failed', PAIR_UNIT], capture_output=True)
+        forget_moonlight_hosts()
+        run(['systemd-run', '--unit=workstation-kiosk-pair', f'--uid={KIOSK_USER}', f'--gid={KIOSK_USER}',
+             '-p', 'TTYPath=/dev/tty7', '-p', 'StandardInput=tty', '-p', 'StandardOutput=journal',
+             '-p', 'RemainAfterExit=yes', '-p', 'RuntimeDirectory=workstation-kiosk',
+             '-E', 'LIBSEAT_BACKEND=seatd', '-E', 'QT_QPA_PLATFORM=xcb',
+             '-E', 'XDG_RUNTIME_DIR=/run/workstation-kiosk', '-E', f'HOME={KIOSK_HOME}',
+             '/usr/bin/cage', '-d', '--', '/opt/workstation/moonlight/AppRun', 'pair', address, '--pin', rest[1]])
+        return {'pairing': 'started'}
+    if sub == 'pair-status' and len(rest) == 1:
+        address = address_arg(rest[0])
+        if moonlight_paired(address):
+            subprocess.run(['systemctl', 'stop', PAIR_UNIT], capture_output=True)
+            return {'pairing': 'paired'}
+        p = subprocess.run(['systemctl', 'show', PAIR_UNIT, '-p', 'LoadState', '-p', 'ActiveState', '-p', 'SubState',
+                            '-p', 'Result'], capture_output=True, text=True)
+        st = read_env_text(p.stdout)
+        if st.get('LoadState') == 'not-found':
+            state = 'none'
+        elif st.get('ActiveState') in ('active', 'activating') and st.get('SubState') != 'exited':
+            state = 'pending'
+        elif st.get('ActiveState') == 'inactive' and st.get('Result') in (None, 'success'):
+            state = 'none'
+        else:
+            state = 'failed'  # Moonlight ended without storing the server's certificate
+        return {'pairing': state}
+    raise Refused('unknown kiosk command')
+
+
+MOONLIGHT_CONF = f'{KIOSK_HOME}/.config/Moonlight Game Streaming Project/Moonlight.conf'
+
+
+def forget_moonlight_hosts() -> None:
+    """Drop Moonlight's [hosts] section (keeps its client certificate): the kiosk pairs with one workstation."""
+    conf = path(MOONLIGHT_CONF)
+    if not conf.exists():
+        return
+    out, skip = [], False
+    for line in conf.read_text().splitlines(keepends=True):
+        if line.startswith('['):
+            skip = line.strip() == '[hosts]'
+        if not skip:
+            out.append(line)
+    conf.write_text(''.join(out))
+
+
+def moonlight_paired(address: str) -> bool:
+    """True when Moonlight stored the server certificate of the workstation at ADDRESS."""
+    conf = path(MOONLIGHT_CONF)
+    if not conf.exists():
+        return False
+    hosts: dict[str, dict[str, str]] = {}
+    section = None
+    for line in conf.read_text().splitlines():
+        if line.startswith('['):
+            section = line.strip()
+            continue
+        key, sep, value = line.partition('=')
+        if section == '[hosts]' and sep and '\\' in key:
+            index, _, field = key.partition('\\')
+            hosts.setdefault(index, {})[field] = value
+    return any(address in (h.get('manualaddress'), h.get('localaddress')) and h.get('srvcert', '').startswith('@ByteArray(-----BEGIN')
+               for h in hosts.values())
+
+
+def read_env_text(text: str) -> dict[str, str]:
+    out = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition('=')
+        if sep:
+            out[key] = value
+    return out
+
+
+def dispatch(argv: list[str]) -> dict:
+    if not argv:
+        raise Refused('no command')
+    verb, rest = argv[0], argv[1:]
+    if verb == 'facts' and not rest:
+        return facts()
+    if verb == 'prepare' and not rest:
+        return do_prepare()
+    if verb == 'gpu' and len(rest) == 4:
+        vmid = vmid_arg(rest[0])
+        profile = rest[1]
+        if profile not in ('venus', 'virgl'):
+            raise Refused('PROFILE must be venus or virgl')
+        hostmem = number(rest[2], 512, 32768, 'HOSTMEM_MIB') if profile == 'venus' else number(rest[2], 0, 0, 'HOSTMEM_MIB')
+        screens = number(rest[3], 1, 4, 'SCREENS')
+        return do_gpu(vmid, profile, hostmem, screens)
+    if verb == 'kiosk':
+        return do_kiosk(rest)
+    raise Refused('unknown command')
+
+
+def main() -> int:
+    command = os.environ.get('SSH_ORIGINAL_COMMAND')
+    if command is None:
+        command = shlex.join(sys.argv[1:])
+    try:
+        try:
+            argv = shlex.split(command)
+        except ValueError:
+            raise Refused('cannot parse command') from None
+        if len(command) > 512 or any(ch in command for ch in '\n\r\0;&|`$<>'):
+            raise Refused('command contains characters that are not allowed')
+        log(f'call: {command[:200]}')
+        result = dispatch(argv)
+    except Refused as exc:
+        log(f'refused: {exc}')
+        print(json.dumps({'error': str(exc), 'refused': True}))
+        return 2
+    except (Failed, OSError, ValueError) as exc:
+        log(f'failed: {exc}')
+        print(json.dumps({'error': str(exc)}))
+        return 1
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

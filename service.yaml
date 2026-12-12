@@ -1,7 +1,8 @@
 schemaVersion: v0alpha1
 name: workstation
-status: scaffold
+status: preview
 capabilities:
-  implemented: [validate, status]
-  not_implemented: [plan, apply, health, backup, restore, upgrade, destroy]
-dependencies: [directory, gateway]
+  implemented: [validate, plan, apply, status, health, destroy]
+  not_implemented: [backup, restore, upgrade]
+platforms: [proxmox-ve-9]
+dependencies: []

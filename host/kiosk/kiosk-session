@@ -1,0 +1,18 @@
+#!/bin/bash
+# Runs inside cage (see kiosk-launch). Streams the workstation's GPU console with Moonlight.
+# When the stream ends (VM restart, console restart, network loss) Moonlight shows a dialog
+# and waits for a click; this script ends instead, cage exits with it, and
+# workstation-kiosk.service starts a new session five seconds later.
+set -u
+moonlight=${WS_MOONLIGHT:-/opt/workstation/moonlight/AppRun}
+coproc ML { exec "$moonlight" stream "$WS_ADDRESS" Desktop --resolution "$WS_RESOLUTION" --fps "$WS_FPS" \
+    --display-mode fullscreen 2>&1; }
+pid=$ML_PID
+while IFS= read -r line <&"${ML[0]}"; do
+    printf '%s\n' "$line"
+    case $line in
+        *'Qt Critical:'*) kill "$pid" 2>/dev/null; break ;;
+    esac
+done
+wait "$pid" 2>/dev/null
+exit 1
