@@ -18,7 +18,8 @@ def mood_document(mood_id: str, revision: int = 1) -> dict:
             'motion': dict(entry['motion']), 'revision': revision}
 
 
-def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str = '1920x1080') -> dict:
+def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str = '1920x1080',
+                   timezone: str | None = None) -> dict:
     """The JSON document provision.py reads on stdin; resolves the secrets."""
     a = ws.ambilight
     return {
@@ -40,6 +41,7 @@ def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str 
         'stream': {'enabled': ws.stream.enabled, 'allowed_networks': ws.stream.allowed_networks},
         'source_network': prov.source_network,
         'console_resolution': console_resolution,
+        'timezone': timezone,
     }
 
 
@@ -80,9 +82,10 @@ class Guest:
         self.runner.run(['rm', '-rf', f'{REMOTE_DIR}/guest'])
         self.runner.copy(GUEST_DIR, f'{REMOTE_DIR}/guest')
 
-    def provision(self, ws: Workstation, prov: Provisioning, console_resolution: str = '1920x1080') -> dict:
+    def provision(self, ws: Workstation, prov: Provisioning, console_resolution: str = '1920x1080',
+                  timezone: str | None = None) -> dict:
         self._upload()
-        doc = json.dumps(guest_document(ws, prov, console_resolution))
+        doc = json.dumps(guest_document(ws, prov, console_resolution, timezone))
         try:
             out = self.runner.run(['sudo', 'python3', f'{REMOTE_DIR}/guest/provision.py', 'apply'], stdin=doc, timeout=3600)
         except RemoteError as exc:

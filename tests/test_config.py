@@ -153,6 +153,15 @@ class ProfilesConfigTest(unittest.TestCase):
         self.assertFalse(ws.browser.mirror_console)
         self.assertEqual(load_config(ROOT / 'examples/config.json').host_display.mode, 'stream')
 
+    def test_timezone(self):
+        self.assertIsNone(load_config(ROOT / 'examples/config.json').defaults.timezone)
+        d = copy.deepcopy(EXAMPLE)
+        d['defaults']['timezone'] = 'Europe/Berlin'
+        self.assertEqual(load_dict(d).defaults.timezone, 'Europe/Berlin')
+        d['defaults']['timezone'] = '../etc/passwd'
+        with self.assertRaises(ConfigError):
+            load_dict(d)
+
     def test_tv_settings(self):
         cfg = load_dict(tv_config())
         tv = cfg.workstations[1]

@@ -147,6 +147,16 @@ class ProvisionDryRun(unittest.TestCase):
         self.run_provision(document())
         self.assertFalse(self.exists('/etc/ssh/sshd_config.d/50-workstation-usb.conf'))
 
+    def test_timezone(self):
+        self.run_provision(document(timezone='Europe/Berlin'))
+        self.assertIn(['timedatectl', 'set-timezone', 'Europe/Berlin'], [c['argv'] for c in self.commands()])
+
+    def test_bad_timezone_refused(self):
+        env = dict(os.environ, WS_GUEST_ROOT=str(self.root), WS_GUEST_DRYRUN='1', WS_GUEST_CMDLOG=str(self.log))
+        p = subprocess.run([sys.executable, str(PROVISION)], input=json.dumps(document(timezone='../etc/passwd')),
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 2)
+
     def test_mood_command_rewrites_the_rice(self):
         sys.path.insert(0, str(ROOT / 'guest'))
         import mood as moodlib

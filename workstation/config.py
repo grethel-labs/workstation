@@ -31,6 +31,7 @@ SESSIONS = ('desktop', 'tv')
 BUNDLES = ('dev', 'creative', 'gaming', 'tv')
 TV_APPS = ('jellyfin', 'youtube', 'netflix', 'prime-video', 'crunchyroll', 'spotify', 'dolphin')
 USB_ID_RE = re.compile(r'^[0-9a-f]{4}:[0-9a-f]{4}$')
+TIMEZONE_RE = re.compile(r'^(UTC|[A-Z][A-Za-z_-]{1,30}(/[A-Z][A-Za-z0-9_+-]{1,30}){1,2})$')
 OPENBAO_REF_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}(/[A-Za-z0-9_.-]{1,128}){1,8}#[A-Za-z0-9_.-]{1,64}$')
 DISPLAY_MODES = ('stream', 'direct')
 EDGE_SIDES = ('top', 'right', 'bottom', 'left')
@@ -198,6 +199,7 @@ class Defaults:
     storage: str
     bridge: str
     image: str
+    timezone: str | None = None  # None: the Proxmox node's time zone
 
 
 @dataclass(frozen=True)
@@ -535,10 +537,11 @@ def _parse(d: dict, bao: OpenBao | None, path: str) -> Config:
     prov = Provisioning(_secret(p['ssh_key'], 'provisioning.ssh_key'),
                         _str(p['ssh_public_key'], 'provisioning.ssh_public_key', SSH_PUB_RE),
                         _cidr(p['source_network'], 'provisioning.source_network'))
-    df = _obj(d['defaults'], 'defaults', {'storage', 'bridge', 'image'})
+    df = _obj(d['defaults'], 'defaults', {'storage', 'bridge', 'image'}, {'timezone'})
     defaults = Defaults(_str(df['storage'], 'defaults.storage', STORAGE_RE),
                         _str(df['bridge'], 'defaults.bridge', BRIDGE_RE),
-                        _str(df['image'], 'defaults.image', IMAGE_RE))
+                        _str(df['image'], 'defaults.image', IMAGE_RE),
+                        _str(df['timezone'], 'defaults.timezone', TIMEZONE_RE) if 'timezone' in df else None)
     workstations = [_workstation(w, i) for i, w in enumerate(_list(d['workstations'], 'workstations', 1, 64))]
     for attr in ('name', 'vmid'):
         values = [getattr(w, attr) for w in workstations]

@@ -32,6 +32,7 @@ class World:
         self.prepared = False
         self.console_resolution = {}
         self.moods = {}
+        self.timezone = {}
         world = self
 
         class Pve:
@@ -48,6 +49,8 @@ class World:
                 return dict(world.vms[vmid]['config'])
 
             def get(self, path, **kw):
+                if path.endswith('/time'):
+                    return {'timezone': 'Europe/Berlin', 'time': 0}
                 return {'memory': {'available': 60000 * 1048576}}
 
             def create_vm(self, ws, defaults, prov):
@@ -117,8 +120,9 @@ class World:
             def wait_ready(self, timeout=900):
                 pass
 
-            def provision(self, ws, prov, console_resolution='1920x1080'):
+            def provision(self, ws, prov, console_resolution='1920x1080', timezone=None):
                 world.calls.append(('provision', ws.name))
+                world.timezone[ws.name] = timezone
                 world.console_resolution[ws.name] = console_resolution
                 return {'kasm': [{'user': u.name, 'port': 8443 + i, 'fingerprint': 'AB:CD'}
                                  for i, u in enumerate(x for x in ws.users if x.browser)],
@@ -285,6 +289,11 @@ class CliTest(unittest.TestCase):
         w.moods.clear()
         code, out = run_cli(w, 'mood', '--set', 'cyber', '--only', 'ws-office')
         self.assertEqual((code, list(w.moods)), (0, ['ws-office']))
+
+    def test_guest_gets_the_host_timezone(self):
+        w = World()
+        run_cli(w, 'apply')
+        self.assertEqual(set(w.timezone.values()), {'Europe/Berlin'})
 
     def test_mood_unknown_refused_before_anything(self):
         w = World()

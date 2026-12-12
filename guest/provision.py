@@ -257,6 +257,9 @@ def validate(doc: dict) -> dict:
         for net in doc[part].get('allowed_networks', []):
             ipaddress.ip_network(net, strict=True)
     ipaddress.ip_network(doc['source_network'], strict=True)
+    tz = doc.get('timezone')
+    if tz is not None and not (isinstance(tz, str) and re.fullmatch(r'UTC|[A-Z][A-Za-z_-]{1,30}(/[A-Z][A-Za-z0-9_+-]{1,30}){1,2}', tz)):
+        raise Invalid('timezone: expected an IANA name like Europe/Berlin')
     if not re.fullmatch(r'[0-9]{3,4}x[0-9]{3,4}', str(doc.get('console_resolution', '1920x1080'))):
         raise Invalid('bad console resolution')
     screens = int(doc.get('screens', 1))
@@ -299,6 +302,17 @@ def fetch_checked(url: str, sha256: str, target: str) -> None:
         raise RuntimeError(f'{url} has checksum {digest}, expected {sha256}')
     p(target).parent.mkdir(parents=True, exist_ok=True)
     p(target).write_bytes(data)
+
+
+def set_timezone(tz: str | None) -> None:
+    """Show the time where the host is (the TV clock, the panel clock)."""
+    if tz is None:
+        return
+    if not DRYRUN and not Path('/usr/share/zoneinfo', tz).is_file():
+        raise Invalid(f'timezone: {tz} is not known to the guest')
+    current = '' if DRYRUN else run(['timedatectl', 'show', '-p', 'Timezone', '--value'], check=False).strip()
+    if current != tz:
+        run(['timedatectl', 'set-timezone', tz])
 
 
 def install_packages(doc: dict | None = None) -> None:
@@ -755,6 +769,7 @@ def apply(doc: dict) -> dict:
     users = doc['users']
     console = next((u for u in users if u.get('console')), None)
     install_packages(doc)
+    set_timezone(doc.get('timezone'))
     create_users(users)
     sunshine_credentials(console, doc)
     set_passwords(users)
