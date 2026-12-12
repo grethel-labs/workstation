@@ -28,6 +28,7 @@ class World:
         self.fail_tls = fail_tls
         self.guest_health = {}
         self.pair_state = 'paired'
+        self.prepared = False
         world = self
 
         class Pve:
@@ -64,7 +65,13 @@ class World:
 
         class Host:
             def facts(self):
-                return {'gtt_total_mib': 61440, 'gtt_used_mib': 61440 - world.gtt_free, 'mem_available_mib': 60000}
+                return {'gtt_total_mib': 61440, 'gtt_used_mib': 61440 - world.gtt_free, 'mem_available_mib': 60000,
+                        'prepared': world.prepared}
+
+            def prepare(self):
+                world.calls.append(('prepare',))
+                world.prepared = True
+                return {}
 
             def gpu(self, vmid, profile, hostmem, screens):
                 world.calls.append(('gpu', vmid, profile))
@@ -152,6 +159,7 @@ class CliTest(unittest.TestCase):
         code, out = run_cli(w, 'apply')
         self.assertEqual(code, 0, out)
         kinds = [c[0] for c in w.calls]
+        self.assertEqual(kinds[0], 'prepare')
         self.assertEqual(kinds.count('create_vm'), 2)
         self.assertEqual([c for c in w.calls if c[0] == 'gpu'], [('gpu', 9480, 'venus'), ('gpu', 9481, 'virgl')])
         self.assertIn(('kiosk_pair', '10.0.0.80', 4), w.calls)

@@ -91,7 +91,10 @@ def make_plan(cfg: Config, pve, host) -> Plan:
                 steps.append(Step('start_vm', ws.name, {'vmid': ws.vmid}))
                 starting.append(ws)
         steps.append(Step('provision', ws.name, {'address': ws.address, 'users': [u.name for u in ws.users]}))
-    problems += check_budget(host_facts(cfg, pve, host), starting, cfg.gtt_margin_mib, cfg.mem_margin_mib)
+    facts = host_facts(cfg, pve, host)
+    if host is not None and not facts.get('prepared'):
+        steps.insert(0, Step('prepare_host', 'host', {}))
+    problems += check_budget(facts, starting, cfg.gtt_margin_mib, cfg.mem_margin_mib)
     if host is not None:
         kiosk = host.kiosk_status()
         observed['kiosk'] = kiosk
@@ -112,6 +115,7 @@ def make_plan(cfg: Config, pve, host) -> Plan:
 def describe(step: Step) -> str:
     d = step.detail
     return {
+        'prepare_host': lambda: 'prepare the host: GPU packages, Moonlight, kiosk user, GPU guard',
         'create_vm': lambda: f'create VM {d.get("vmid")} ({d.get("cores")} cores, {d.get("memory_mib")} MiB, '
                              f'{d.get("disk_gib")} GiB disk)',
         'set_gpu': lambda: f'set GPU profile {d.get("profile")}'

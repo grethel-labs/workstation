@@ -34,8 +34,9 @@ class FakePve:
 
 
 class FakeHost:
-    def __init__(self, gtt_free=30000, mem=60000, kiosk=None):
-        self._facts = {'gtt_total_mib': 61440, 'gtt_used_mib': 61440 - gtt_free, 'mem_available_mib': mem}
+    def __init__(self, gtt_free=30000, mem=60000, kiosk=None, prepared=True):
+        self._facts = {'gtt_total_mib': 61440, 'gtt_used_mib': 61440 - gtt_free, 'mem_available_mib': mem,
+                       'prepared': prepared}
         self._kiosk = kiosk or {'active': False, 'address': None, 'connectors': [], 'resolution': None, 'fps': None}
 
     def facts(self):
@@ -68,6 +69,11 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(self.kinds(plan, 'ws-office'), ['create_vm', 'set_gpu', 'start_vm', 'provision'])
         self.assertEqual(self.kinds(plan, 'host'), ['kiosk_pair', 'kiosk_set'])
         self.assertEqual(plan.problems, [])
+
+    def test_unprepared_host_is_prepared_first(self):
+        plan = make_plan(self.cfg, FakePve(ready_vms()), FakeHost(kiosk=KIOSK_OK, prepared=False))
+        self.assertEqual(self.kinds(plan), ['prepare_host', 'provision', 'provision'])
+        self.assertIn('prepare the host', render(plan, 'human'))
 
     def test_everything_in_place(self):
         plan = make_plan(self.cfg, FakePve(ready_vms()), FakeHost(kiosk=KIOSK_OK))

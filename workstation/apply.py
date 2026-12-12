@@ -49,7 +49,9 @@ def apply(cfg: Config, plan: Plan, pve, host, guest_factory, pair_timeout: float
 
 def _run_step(cfg: Config, step: Step, pve, host, guest_factory, results: dict, pair_timeout: float) -> None:
     d = step.detail
-    if step.kind == 'create_vm':
+    if step.kind == 'prepare_host':
+        host.prepare()
+    elif step.kind == 'create_vm':
         pve.create_vm(cfg.workstation(step.target), cfg.defaults, cfg.provisioning)
     elif step.kind == 'set_gpu':
         if d.get('restart'):

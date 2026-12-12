@@ -163,7 +163,23 @@ def facts() -> dict:
         name, _, version = line.partition(' ')
         if version:
             out['packages'][name] = version
+    out['prepared'] = prepared(out['packages'])
     return out
+
+
+STAMP = '/etc/workstation/prepared.json'
+
+
+def prepared(packages: dict) -> bool:
+    """True when `prepare` of this helper version ran and every package is still installed."""
+    stamp = path(STAMP)
+    if not stamp.exists() or any(pkg not in packages for pkg in PACKAGES):
+        return False
+    try:
+        data = json.loads(stamp.read_text())
+    except ValueError:
+        return False
+    return data.get('helper') == VERSION and data.get('moonlight') == load_pins()['moonlight']['version']
 
 
 # --- verbs ---------------------------------------------------------------------------
@@ -244,6 +260,9 @@ def do_prepare() -> dict:
     copy(HERE / 'kiosk/workstation-kiosk.service', f'/etc/systemd/system/{KIOSK_UNIT}', 0o644)
     copy(HERE / 'kiosk/kiosk-launch', '/opt/workstation/kiosk-launch', 0o755)
     run(['systemctl', 'daemon-reload'])
+    stamp = path(STAMP)
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(json.dumps({'helper': VERSION, 'moonlight': pins['moonlight']['version']}) + '\n')
     return {'installed': list(PACKAGES), 'moonlight': pins['moonlight']['version'], 'snippets': True}
 
 

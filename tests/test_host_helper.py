@@ -12,6 +12,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / 'host/workstation-host'
 GUARD = ROOT / 'host/workstation-gpu-guard'
+PACKAGES = ('virgl-server', 'mesa-vulkan-drivers', 'cage', 'seatd', 'libopengl0', 'libva-drm2', 'libva-x11-2',
+            'libva-wayland2', 'mesa-va-drivers', 'squashfs-tools')
 VENUS_ARGS = ('-display egl-headless,gl=core -device virtio-vga-gl,id=vga,bus=pcie.0,addr=0x1,'
               'blob=on,hostmem=4096M,venus=on')
 
@@ -22,7 +24,7 @@ STUB = textwrap.dedent('''\
       curl)
         while [ $# -gt 0 ]; do if [ "$1" = "-o" ]; then printf 'fake-appimage' > "$2"; fi; shift; done ;;
       pvesh) printf '{"content":"iso,backup,vztmpl,import","path":"/var/lib/vz"}' ;;
-      dpkg-query) printf 'cage 0.2.0-2\\nseatd 0.9.1-1\\n' ;;
+      dpkg-query) if [ -n "$WS_STUB_DPKG" ] && [ -f "$WS_STUB_DPKG" ]; then cat "$WS_STUB_DPKG"; else printf 'cage 0.2.0-2\\nseatd 0.9.1-1\\n'; fi ;;
       systemctl)
         case "$1" in
           is-active) echo active ;;
@@ -81,7 +83,7 @@ class HostEnv:
     def env(self):
         e = dict(os.environ)
         e.update(PATH=f'{self.bin}:{os.environ["PATH"]}', WS_HOST_ROOT=str(self.root), WS_STUB_LOG=str(self.log),
-                 WS_STUB_SHOW=str(self.show))
+                 WS_STUB_SHOW=str(self.show), WS_STUB_DPKG=str(Path(self.tmp.name) / 'dpkg.txt'))
         return e
 
     def helper(self, command):
@@ -148,6 +150,7 @@ class HelperTest(unittest.TestCase):
         self.assertEqual(f['connectors'], {'HDMI-A-1': 'connected', 'DP-1': 'disconnected'})
         self.assertEqual(f['packages']['cage'], '0.2.0-2')
         self.assertIn('helper', f)
+        self.assertFalse(f['prepared'])
 
     def test_kiosk_set_and_off(self):
         p = self.h.helper('kiosk set 10.0.0.80 HDMI-A-1,DP-1 1920x1080 60')
@@ -218,6 +221,14 @@ class HelperTest(unittest.TestCase):
         self.assertTrue((self.h.root / 'etc/systemd/system/workstation-kiosk.service').exists())
         self.assertTrue(os.access(self.h.root / 'opt/workstation/kiosk-launch', os.X_OK))
         self.assertEqual(json.loads(p.stdout)['moonlight'], '6.2.0')
+
+    def test_facts_prepared_after_prepare(self):
+        self.test_prepare()
+        dpkg = Path(self.h.tmp.name) / 'dpkg.txt'
+        dpkg.write_text(''.join(f'{pkg} 1.0\n' for pkg in PACKAGES))
+        self.assertTrue(json.loads(self.h.helper('facts').stdout)['prepared'])
+        dpkg.write_text('cage 1.0\n')
+        self.assertFalse(json.loads(self.h.helper('facts').stdout)['prepared'])
 
 
 class GuardTest(unittest.TestCase):
