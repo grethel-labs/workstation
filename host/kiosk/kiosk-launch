@@ -1,0 +1,6 @@
+#!/bin/sh
+# Started by workstation-kiosk.service. cage shows Moonlight full screen on the connectors
+# named in WLR_DRM_CONNECTORS; Moonlight streams the workstation's GPU console.
+set -eu
+exec /usr/bin/cage -d -- /opt/workstation/moonlight/AppRun stream "$WS_ADDRESS" Desktop \
+    --resolution "$WS_RESOLUTION" --fps "$WS_FPS" --display-mode fullscreen

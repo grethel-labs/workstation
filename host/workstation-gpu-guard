@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Proxmox hookscript of the workstation service: refuse a start that does not fit.
+
+At pre-start it compares the VM's GPU memory window (hostmem of a Venus VM) and its RAM
+with what the host has free, and exits 1 with the reason when it does not fit. GPU memory
+(GTT) is not charged to a VM's memory limit, so this check is the only guard against a
+start that would exhaust host memory. Margins: /etc/workstation/guard.env
+(GTT_MARGIN_MIB, MEM_MARGIN_MIB; default 4096 each).
+"""
+import os
+import re
+import sys
+from pathlib import Path
+
+ROOT = os.environ.get('WS_HOST_ROOT', '')
+
+
+def p(path):
+    return Path(ROOT + path)
+
+
+def settings():
+    out = {'GTT_MARGIN_MIB': 4096, 'MEM_MARGIN_MIB': 4096}
+    f = p('/etc/workstation/guard.env')
+    if f.exists():
+        for line in f.read_text().splitlines():
+            key, sep, value = line.partition('=')
+            if sep and key.strip() in out and value.strip().isdigit():
+                out[key.strip()] = int(value.strip())
+    return out
+
+
+def vm_config(vmid):
+    conf = {}
+    for line in p(f'/etc/pve/qemu-server/{vmid}.conf').read_text().splitlines():
+        if line.startswith('['):
+            break
+        key, sep, value = line.partition(':')
+        if sep:
+            conf[key.strip()] = value.strip()
+    return conf
+
+
+def gtt():
+    for render in sorted(p('/sys/class/drm').glob('renderD*')):
+        dev = render / 'device'
+        if (dev / 'mem_info_gtt_total').exists():
+            total = int((dev / 'mem_info_gtt_total').read_text()) // 1048576
+            used = int((dev / 'mem_info_gtt_used').read_text()) // 1048576
+            return total, used
+    return None
+
+
+def mem_available():
+    for line in p('/proc/meminfo').read_text().splitlines():
+        if line.startswith('MemAvailable:'):
+            return int(line.split()[1]) // 1024
+    return 0
+
+
+def main(argv):
+    if len(argv) != 3 or not argv[1].isdigit():
+        print('usage: workstation-gpu-guard VMID PHASE')
+        return 0
+    vmid, phase = argv[1], argv[2]
+    if phase != 'pre-start':
+        return 0
+    conf = vm_config(vmid)
+    m = re.search(r'hostmem=([0-9]+)M', conf.get('args', ''))
+    hostmem = int(m.group(1)) if m and 'venus=on' in conf.get('args', '') else 0
+    memory = int(re.match(r'[0-9]+', conf.get('memory', '2048')).group(0))
+    s = settings()
+    if hostmem:
+        g = gtt()
+        if g is None:
+            print(f'workstation: VM {vmid} needs a GPU with GTT memory; none found')
+            return 1
+        total, used = g
+        if used + hostmem + s['GTT_MARGIN_MIB'] > total:
+            print(f'workstation: VM {vmid} not started: GPU memory (GTT) {used} of {total} MiB used, '
+                  f'the VM needs {hostmem} MiB plus a margin of {s["GTT_MARGIN_MIB"]} MiB')
+            return 1
+    avail = mem_available()
+    if avail < memory + hostmem + s['MEM_MARGIN_MIB']:
+        print(f'workstation: VM {vmid} not started: host memory {avail} MiB available, the VM needs '
+              f'{memory} MiB RAM + {hostmem} MiB GPU memory plus a margin of {s["MEM_MARGIN_MIB"]} MiB')
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

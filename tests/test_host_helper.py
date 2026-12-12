@@ -1,0 +1,269 @@
+import hashlib
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+HELPER = ROOT / 'host/workstation-host'
+GUARD = ROOT / 'host/workstation-gpu-guard'
+VENUS_ARGS = ('-display egl-headless,gl=core -device virtio-vga-gl,id=vga,bus=pcie.0,addr=0x1,'
+              'blob=on,hostmem=4096M,venus=on')
+
+STUB = textwrap.dedent('''\
+    #!/bin/sh
+    printf '%s\\n' "$(basename "$0") $*" >> "$WS_STUB_LOG"
+    case "$(basename "$0")" in
+      curl)
+        while [ $# -gt 0 ]; do if [ "$1" = "-o" ]; then printf 'fake-appimage' > "$2"; fi; shift; done ;;
+      pvesh) printf '{"content":"iso,backup,vztmpl,import","path":"/var/lib/vz"}' ;;
+      dpkg-query) printf 'cage 0.2.0-2\\nseatd 0.9.1-1\\n' ;;
+      systemctl)
+        case "$1" in
+          is-active) echo active ;;
+          show) cat "$WS_STUB_SHOW" 2>/dev/null ;;
+        esac ;;
+    esac
+    exit 0
+''')
+STUBS = ('qm', 'pvesh', 'apt-get', 'systemctl', 'systemd-run', 'useradd', 'curl', 'unsquashfs', 'logger',
+         'dpkg-query', 'id', 'install')
+
+
+class HostEnv:
+    def __init__(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / 'root'
+        self.bin = Path(self.tmp.name) / 'bin'
+        self.log = Path(self.tmp.name) / 'calls.log'
+        self.show = Path(self.tmp.name) / 'show.txt'
+        self.bin.mkdir()
+        for name in STUBS:
+            p = self.bin / name
+            p.write_text(STUB)
+            p.chmod(p.stat().st_mode | stat.S_IEXEC)
+        # fake sysfs / proc / pve config
+        drm = self.root / 'sys/class/drm'
+        (drm / 'card1/device').mkdir(parents=True)
+        (drm / 'renderD128').mkdir(parents=True)
+        (drm / 'renderD128/device').symlink_to(drm / 'card1/device')
+        self.set_gtt(total=61 * 1024, used=30 * 1024)
+        for conn, status in (('HDMI-A-1', 'connected'), ('DP-1', 'disconnected')):
+            (drm / f'card1-{conn}').mkdir()
+            (drm / f'card1-{conn}/status').write_text(status + '\n')
+        self.set_mem_available(50 * 1024)
+        (self.root / 'etc/pve/qemu-server').mkdir(parents=True)
+        self.vm(9480, tags='workstation', memory=8192)
+        self.vm(9481, tags='other;workstation', memory=4096)
+        self.vm(9482, tags='database', memory=4096)
+
+    def set_gtt(self, total, used):
+        dev = self.root / 'sys/class/drm/card1/device'
+        (dev / 'mem_info_gtt_total').write_text(str(total * 1024 * 1024) + '\n')
+        (dev / 'mem_info_gtt_used').write_text(str(used * 1024 * 1024) + '\n')
+
+    def set_mem_available(self, mib):
+        (self.root / 'proc').mkdir(exist_ok=True)
+        (self.root / 'proc/meminfo').write_text(f'MemTotal: 125000000 kB\nMemAvailable: {mib * 1024} kB\n')
+
+    def vm(self, vmid, tags, memory, args=None):
+        lines = [f'memory: {memory}', f'tags: {tags}', 'vga: virtio-gl,memory=256']
+        if args:
+            lines.append(f'args: {args}')
+        lines += ['', '[snap1]', 'memory: 999999']
+        (self.root / f'etc/pve/qemu-server/{vmid}.conf').write_text('\n'.join(lines) + '\n')
+
+    def env(self):
+        e = dict(os.environ)
+        e.update(PATH=f'{self.bin}:{os.environ["PATH"]}', WS_HOST_ROOT=str(self.root), WS_STUB_LOG=str(self.log),
+                 WS_STUB_SHOW=str(self.show))
+        return e
+
+    def helper(self, command):
+        e = self.env()
+        e['SSH_ORIGINAL_COMMAND'] = command
+        return subprocess.run([sys.executable, str(HELPER)], capture_output=True, text=True, env=e)
+
+    def guard(self, vmid, phase):
+        return subprocess.run([sys.executable, str(GUARD), str(vmid), phase], capture_output=True, text=True,
+                              env=self.env())
+
+    def calls(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def close(self):
+        self.tmp.cleanup()
+
+
+class HelperTest(unittest.TestCase):
+    def setUp(self):
+        self.h = HostEnv()
+
+    def tearDown(self):
+        self.h.close()
+
+    def test_gpu_venus(self):
+        p = self.h.helper('gpu 9480 venus 4096 1')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f'qm set 9480 --vga none --args {VENUS_ARGS} --hookscript local:snippets/workstation-gpu-guard',
+                      self.h.calls())
+
+    def test_gpu_venus_two_screens(self):
+        p = self.h.helper('gpu 9480 venus 4096 2')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f'qm set 9480 --vga none --args {VENUS_ARGS},max_outputs=2 '
+                      '--hookscript local:snippets/workstation-gpu-guard', self.h.calls())
+
+    def test_gpu_virgl(self):
+        p = self.h.helper('gpu 9481 virgl 0 1')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('qm set 9481 --vga virtio-gl,memory=256 --hookscript local:snippets/workstation-gpu-guard '
+                      '--delete args', self.h.calls())
+
+    def test_refusals_run_nothing(self):
+        for cmd in ('gpu 9480;ls venus 4096 1', 'gpu 9480 x 4096 1', 'gpu 9480 venus 99999 1', 'gpu 9480 venus 4096 9',
+                    'gpu 9482 venus 4096 1', 'gpu 9999 venus 4096 1', 'gpu 9480 venus 4096',
+                    'kiosk set 10.0.0.80 HDMI-A-1x 1920x1080 60', 'kiosk set 1.2.3.4;id HDMI-A-1 1920x1080 60',
+                    'kiosk set 10.0.0.80 HDMI-A-1 big 60', 'kiosk set 10.0.0.80 HDMI-A-1 1920x1080 999',
+                    'kiosk pair 10.0.0.80 12a4', 'kiosk pair 10.0.0.80 12345', 'reboot', '', 'gpu "9480" venus 4096 1 extra',
+                    "facts 'unterminated"):
+            with self.subTest(cmd):
+                p = self.h.helper(cmd)
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertEqual([c for c in self.h.calls() if not c.startswith('logger')], [])
+
+    def test_facts(self):
+        p = self.h.helper('facts')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        f = json.loads(p.stdout)
+        self.assertEqual(f['render_node'], '/dev/dri/renderD128')
+        self.assertEqual(f['gtt_total_mib'], 61 * 1024)
+        self.assertEqual(f['gtt_used_mib'], 30 * 1024)
+        self.assertEqual(f['mem_available_mib'], 50 * 1024)
+        self.assertEqual(f['connectors'], {'HDMI-A-1': 'connected', 'DP-1': 'disconnected'})
+        self.assertEqual(f['packages']['cage'], '0.2.0-2')
+        self.assertIn('helper', f)
+
+    def test_kiosk_set_and_off(self):
+        p = self.h.helper('kiosk set 10.0.0.80 HDMI-A-1,DP-1 1920x1080 60')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        env = (self.h.root / 'etc/workstation/kiosk.env').read_text()
+        self.assertIn('WS_ADDRESS=10.0.0.80\n', env)
+        self.assertIn('WLR_DRM_CONNECTORS=HDMI-A-1,DP-1\n', env)
+        self.assertIn('WS_RESOLUTION=1920x1080\n', env)
+        self.assertIn('WS_FPS=60\n', env)
+        self.assertIn('systemctl enable workstation-kiosk.service', self.h.calls())
+        self.assertIn('systemctl restart workstation-kiosk.service', self.h.calls())
+        p = self.h.helper('kiosk off')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('systemctl disable --now workstation-kiosk.service', self.h.calls())
+
+    def test_kiosk_status(self):
+        self.h.helper('kiosk set 10.0.0.80 HDMI-A-1 1920x1080 60')
+        p = self.h.helper('kiosk status')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout), {'active': True, 'address': '10.0.0.80', 'connectors': ['HDMI-A-1'],
+                                                'resolution': '1920x1080', 'fps': 60})
+
+    def test_kiosk_pair(self):
+        p = self.h.helper('kiosk pair 10.0.0.80 4711')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        calls = self.h.calls()
+        self.assertIn('systemctl stop workstation-kiosk.service', calls)
+        run = next(c for c in calls if c.startswith('systemd-run'))
+        self.assertIn('--unit=workstation-kiosk-pair', run)
+        self.assertIn('--uid=ws-kiosk', run)
+        self.assertIn('RemainAfterExit=yes', run)
+        self.assertTrue(run.endswith('/opt/workstation/moonlight/AppRun pair 10.0.0.80 --pin 4711'), run)
+
+    def test_kiosk_pair_status(self):
+        for show, expected in (('LoadState=not-found\nActiveState=inactive\nSubState=dead\nResult=success\n', 'none'),
+                               ('LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\n', 'pending'),
+                               ('LoadState=loaded\nActiveState=active\nSubState=exited\nResult=success\n', 'paired'),
+                               ('LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=exit-code\n', 'failed')):
+            with self.subTest(expected):
+                self.h.show.write_text(show)
+                p = self.h.helper('kiosk pair-status')
+                self.assertEqual(json.loads(p.stdout), {'pairing': expected})
+
+    def test_prepare_checks_appimage(self):
+        p = self.h.helper('prepare')
+        self.assertEqual(p.returncode, 1)
+        self.assertIn('checksum', p.stdout + p.stderr)
+        self.assertFalse(any(c.startswith('unsquashfs') for c in self.h.calls()))
+
+    def test_prepare(self):
+        pins = self.h.root / 'etc/workstation/pins.json'
+        pins.parent.mkdir(parents=True)
+        pins.write_text(json.dumps({'moonlight': {'version': '6.2.0', 'sha256': hashlib.sha256(b'fake-appimage').hexdigest(),
+                                                  'url': 'https://example.invalid/Moonlight.AppImage', 'offset': 4}}))
+        p = self.h.helper('prepare')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        calls = self.h.calls()
+        apt = next(c for c in calls if c.startswith('apt-get install'))
+        for pkg in ('virgl-server', 'mesa-vulkan-drivers', 'cage', 'seatd', 'libopengl0', 'libva-drm2', 'libva-x11-2',
+                    'libva-wayland2', 'mesa-va-drivers', 'squashfs-tools'):
+            self.assertIn(pkg, apt.split())
+        self.assertTrue(any(c.startswith('unsquashfs -o 4 ') for c in calls), calls)
+        self.assertIn('pvesh set /storage/local --content iso,backup,vztmpl,import,snippets', calls)
+        self.assertTrue(any(c.startswith('useradd --system') and c.endswith('ws-kiosk') for c in calls), calls)
+        self.assertIn('systemctl enable --now seatd.service', calls)
+        guard = self.h.root / 'var/lib/vz/snippets/workstation-gpu-guard'
+        self.assertTrue(os.access(guard, os.X_OK))
+        self.assertTrue((self.h.root / 'etc/systemd/system/workstation-kiosk.service').exists())
+        self.assertTrue(os.access(self.h.root / 'opt/workstation/kiosk-launch', os.X_OK))
+        self.assertEqual(json.loads(p.stdout)['moonlight'], '6.2.0')
+
+
+class GuardTest(unittest.TestCase):
+    def setUp(self):
+        self.h = HostEnv()
+
+    def tearDown(self):
+        self.h.close()
+
+    def test_allows_when_room(self):
+        self.h.vm(9480, 'workstation', 8192, VENUS_ARGS)
+        p = self.h.guard(9480, 'pre-start')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_refuses_when_gtt_short(self):
+        self.h.vm(9480, 'workstation', 8192, VENUS_ARGS)
+        self.h.set_gtt(total=61 * 1024, used=55 * 1024)
+        p = self.h.guard(9480, 'pre-start')
+        self.assertEqual(p.returncode, 1)
+        self.assertIn('GPU memory', p.stdout + p.stderr)
+
+    def test_refuses_when_memory_short(self):
+        self.h.vm(9480, 'workstation', 8192, VENUS_ARGS)
+        self.h.set_mem_available(12 * 1024)
+        p = self.h.guard(9480, 'pre-start')
+        self.assertEqual(p.returncode, 1)
+        self.assertIn('memory', p.stdout + p.stderr)
+
+    def test_virgl_counts_no_gtt(self):
+        self.h.set_gtt(total=61 * 1024, used=60 * 1024)
+        p = self.h.guard(9481, 'pre-start')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_margins_from_file(self):
+        self.h.vm(9480, 'workstation', 8192, VENUS_ARGS)
+        (self.h.root / 'etc/workstation').mkdir(parents=True, exist_ok=True)
+        (self.h.root / 'etc/workstation/guard.env').write_text('GTT_MARGIN_MIB=30000\n')
+        p = self.h.guard(9480, 'pre-start')
+        self.assertEqual(p.returncode, 1)
+
+    def test_other_phases_pass(self):
+        self.h.set_gtt(total=61 * 1024, used=61 * 1024)
+        self.h.vm(9480, 'workstation', 8192, VENUS_ARGS)
+        for phase in ('post-start', 'pre-stop', 'post-stop'):
+            self.assertEqual(self.h.guard(9480, phase).returncode, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()
