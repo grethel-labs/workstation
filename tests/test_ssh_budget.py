@@ -29,6 +29,25 @@ class SshRunnerTest(unittest.TestCase):
     def runner(self, known=KNOWN):
         return SshRunner('10.0.0.5', 'root', SecretRef('env', 'WS_TEST_KEY'), known, Path(self.state.name))
 
+    def test_forget_host_key_drops_the_address(self):
+        known = Path(self.state.name) / 'known_hosts'
+        keys = {}
+        for addr in ('10.0.0.5', '10.0.0.6'):
+            d = tempfile.mkdtemp(dir=self.state.name)
+            subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', f'{d}/k'], check=True)
+            keys[addr] = Path(f'{d}/k.pub').read_text().split()[:2]
+        known.write_text(''.join(f'{a} {" ".join(k)}\n' for a, k in keys.items()))
+        subprocess.run(['ssh-keygen', '-q', '-H', '-f', str(known)], check=True, capture_output=True)
+        self.runner(known=None).forget_host_key()
+        left = subprocess.run(['ssh-keygen', '-F', '10.0.0.5', '-f', str(known)], capture_output=True, text=True)
+        kept = subprocess.run(['ssh-keygen', '-F', '10.0.0.6', '-f', str(known)], capture_output=True, text=True)
+        self.assertEqual(left.stdout.strip(), '')
+        self.assertIn(keys['10.0.0.6'][1], kept.stdout)
+
+    def test_forget_host_key_without_state_file(self):
+        self.runner(known=None).forget_host_key()
+        self.assertFalse((Path(self.state.name) / 'known_hosts').exists())
+
     def test_argv_and_stdin(self):
         seen = {}
 

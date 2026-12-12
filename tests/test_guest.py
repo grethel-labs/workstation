@@ -309,6 +309,18 @@ class WaitReadyTest(unittest.TestCase):
                 Guest(runner).wait_ready(timeout=60)
         self.assertIn('not ready', str(ctx.exception))
 
+    def test_changed_host_key_fails_at_once(self):
+        from workstation.ssh import RemoteError
+
+        class Runner:
+            def run(self, command, stdin=None, timeout=600):
+                raise RemoteError('10.0.0.80: cloud-init failed (255): Host key verification failed.', '', 255)
+        with mock.patch('time.sleep') as sleep, mock.patch('time.monotonic', side_effect=[0, 0, 1000, 1000]):
+            with self.assertRaises(RemoteError) as ctx:
+                Guest(Runner()).wait_ready(timeout=600)
+        sleep.assert_not_called()
+        self.assertIn('host key', str(ctx.exception))
+
 
 class SunshineAcceptTest(unittest.TestCase):
     def setUp(self):

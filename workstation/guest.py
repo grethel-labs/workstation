@@ -49,9 +49,16 @@ class Guest:
             except RemoteError as exc:
                 if exc.returncode == 2:
                     return  # finished with recoverable errors only, e.g. deprecated keys in Proxmox's user data
+                if 'Host key verification failed' in str(exc):
+                    raise RemoteError(f'{exc}: the guest presents a different SSH host key than the one trusted '
+                                      f'before; check the address, then remove its line from the known_hosts '
+                                      f'in the state directory') from None
                 if time.monotonic() > deadline:
                     raise RemoteError(f'guest not ready within {int(timeout)} s: {exc}') from None
                 time.sleep(10)
+
+    def forget_host_key(self) -> None:
+        self.runner.forget_host_key()
 
     def _upload(self) -> None:
         self.runner.run(['sudo', 'install', '-d', '-o', 'wsadmin', '-m', '0755', REMOTE_DIR])

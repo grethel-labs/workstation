@@ -52,6 +52,16 @@ class SshRunner:
                 known_file = str(self.state_dir / 'known_hosts')
             return fn(key_file, known_file)
 
+    def forget_host_key(self) -> None:
+        """Drop the key trusted on first use for this address, e.g. after the VM was created anew."""
+        if self.known_hosts:
+            return  # a pinned key is the operator's to change
+        known = self.state_dir / 'known_hosts'
+        if not known.exists():
+            return
+        subprocess.run(['ssh-keygen', '-R', self.address, '-f', str(known)], capture_output=True, check=True)
+        Path(str(known) + '.old').unlink(missing_ok=True)
+
     def run(self, command: list[str], stdin: str | None = None, timeout: float = 600) -> str:
         def go(key_file, known_file):
             argv = self._argv(key_file, known_file) + [f'{self.user}@{self.address}', shlex.join(command)]

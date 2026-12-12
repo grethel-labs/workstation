@@ -52,7 +52,9 @@ def _run_step(cfg: Config, step: Step, pve, host, guest_factory, results: dict, 
     if step.kind == 'prepare_host':
         host.prepare()
     elif step.kind == 'create_vm':
-        pve.create_vm(cfg.workstation(step.target), cfg.defaults, cfg.provisioning)
+        ws = cfg.workstation(step.target)
+        pve.create_vm(ws, cfg.defaults, cfg.provisioning)
+        guest_factory(ws).forget_host_key()  # a new VM has a new host key; the old one would be refused
     elif step.kind == 'set_gpu':
         if d.get('restart'):
             pve.shutdown(d['vmid'])

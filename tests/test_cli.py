@@ -127,6 +127,9 @@ class World:
                 h.update(world.guest_health.get(self.ws.name, {}))
                 return h
 
+            def forget_host_key(self):
+                world.calls.append(('forget_host_key', self.ws.name))
+
             def sunshine_forget(self, name):
                 world.calls.append(('sunshine_forget', self.ws.name, name))
                 return {'forgotten': 0}
@@ -177,6 +180,8 @@ class CliTest(unittest.TestCase):
         self.assertEqual(w.console_resolution, {'ws-games': '1920x1080', 'ws-office': '1920x1080'})
         self.assertLess(kinds.index('provision'), kinds.index('kiosk_pair'))
         self.assertLess(kinds.index('sunshine_forget'), kinds.index('kiosk_pair'))
+        self.assertLess(w.calls.index(('forget_host_key', 'ws-games')), w.calls.index(('provision', 'ws-games')))
+        self.assertLess(kinds.index('create_vm'), kinds.index('forget_host_key'))
         self.assertEqual(out['workstations']['ws-games']['browser'][0]['url'], 'https://10.0.0.80:8443/')
         w.calls.clear()
         code, out = run_cli(w, 'apply')
