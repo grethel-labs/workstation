@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / 'host/workstation-host'
 GUARD = ROOT / 'host/workstation-gpu-guard'
 PACKAGES = ('virgl-server', 'mesa-vulkan-drivers', 'cage', 'seatd', 'libopengl0', 'libva-drm2', 'libva-x11-2',
-            'libva-wayland2', 'mesa-va-drivers', 'squashfs-tools')
+            'libva-wayland2', 'mesa-va-drivers', 'squashfs-tools', 'virt-viewer', 'gstreamer1.0-alsa')
 VENUS_ARGS = ('-display egl-headless,gl=core -device virtio-vga-gl,id=vga,bus=pcie.0,addr=0x1,'
               'blob=on,hostmem=4096M,venus=on')
 
@@ -34,7 +34,10 @@ STUB = textwrap.dedent('''\
     exit 0
 ''')
 STUBS = ('qm', 'pvesh', 'apt-get', 'systemctl', 'systemd-run', 'useradd', 'curl', 'unsquashfs', 'logger',
-         'dpkg-query', 'id', 'install')
+         'dpkg-query', 'id', 'install', 'chgrp', 'chmod')
+SPICE_ARGS = ('-device virtio-vga-gl,id=vga,bus=pcie.0,addr=0x1,blob=on,hostmem=2048M,venus=on,xres=3840,yres=2160 '
+              '-spice unix=on,addr=/run/workstation/spice-9480.sock,disable-ticketing=on,gl=on,'
+              'rendernode=/dev/dri/renderD128')
 
 
 class HostEnv:
@@ -112,20 +115,45 @@ class HelperTest(unittest.TestCase):
     def test_gpu_venus(self):
         p = self.h.helper('gpu 9480 venus 4096 1')
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn(f'qm set 9480 --vga none --args {VENUS_ARGS} --hookscript local:snippets/workstation-gpu-guard',
-                      self.h.calls())
+        self.assertIn(f'qm set 9480 --vga none --args {VENUS_ARGS} --hookscript local:snippets/workstation-gpu-guard '
+                      '--delete audio0', self.h.calls())
 
     def test_gpu_venus_two_screens(self):
         p = self.h.helper('gpu 9480 venus 4096 2')
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn(f'qm set 9480 --vga none --args {VENUS_ARGS},max_outputs=2 '
-                      '--hookscript local:snippets/workstation-gpu-guard', self.h.calls())
+                      '--hookscript local:snippets/workstation-gpu-guard --delete audio0', self.h.calls())
 
     def test_gpu_virgl(self):
         p = self.h.helper('gpu 9481 virgl 0 1')
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn('qm set 9481 --vga virtio-gl,memory=256 --hookscript local:snippets/workstation-gpu-guard '
-                      '--delete args', self.h.calls())
+                      '--delete args,audio0', self.h.calls())
+
+    def test_gpu_spice_for_the_host_display(self):
+        p = self.h.helper('gpu 9480 venus 2048 1 spice 3840x2160')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f'qm set 9480 --vga none --args {SPICE_ARGS} --audio0 device=ich9-intel-hda,driver=spice '
+                      '--hookscript local:snippets/workstation-gpu-guard', self.h.calls())
+
+    def test_usb(self):
+        (self.h.root / 'etc/pve/qemu-server/9480.conf').write_text(
+            'memory: 8192\ntags: workstation\nusb0: host=1111:2222\nusb2: host=3333:4444\n')
+        p = self.h.helper('usb 9480 248a:8208,4842:0001')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('qm set 9480 --usb0 host=248a:8208 --usb1 host=4842:0001 --delete usb2', self.h.calls())
+        p = self.h.helper('usb 9480 none')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('qm set 9480 --delete usb0,usb2', self.h.calls())
+
+    def test_kiosk_direct(self):
+        p = self.h.helper('kiosk set 10.0.0.80 HDMI-A-1 3840x2160 60 direct 9480')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        env = (self.h.root / 'etc/workstation/kiosk.env').read_text()
+        self.assertIn('WS_MODE=direct\n', env)
+        self.assertIn('WS_SOCKET=/run/workstation/spice-9480.sock\n', env)
+        st = json.loads(self.h.helper('kiosk status').stdout)
+        self.assertEqual((st['mode'], st['vmid']), ('direct', 9480))
 
     def test_refusals_run_nothing(self):
         for cmd in ('gpu 9480;ls venus 4096 1', 'gpu 9480 x 4096 1', 'gpu 9480 venus 99999 1', 'gpu 9480 venus 4096 9',
@@ -133,7 +161,10 @@ class HelperTest(unittest.TestCase):
                     'kiosk set 10.0.0.80 HDMI-A-1x 1920x1080 60', 'kiosk set 1.2.3.4;id HDMI-A-1 1920x1080 60',
                     'kiosk set 10.0.0.80 HDMI-A-1 big 60', 'kiosk set 10.0.0.80 HDMI-A-1 1920x1080 999',
                     'kiosk pair 10.0.0.80 12a4', 'kiosk pair 10.0.0.80 12345', 'reboot', '', 'gpu "9480" venus 4096 1 extra',
-                    "facts 'unterminated"):
+                    "facts 'unterminated", 'gpu 9480 venus 2048 1 spice big', 'gpu 9480 venus 2048 1 sdl 3840x2160',
+                    'usb 9480 248a:820', 'usb 9480 1111:2222,1111:2222', 'usb 9482 1111:2222',
+                    'usb 9480 0001:0001,0001:0002,0001:0003,0001:0004,0001:0005',
+                    'kiosk set 10.0.0.80 HDMI-A-1 3840x2160 60 direct 9482', 'kiosk set 10.0.0.80 HDMI-A-1 3840x2160 60 hdmi 9480'):
             with self.subTest(cmd):
                 p = self.h.helper(cmd)
                 self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
@@ -171,7 +202,7 @@ class HelperTest(unittest.TestCase):
         p = self.h.helper('kiosk status')
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(json.loads(p.stdout), {'active': True, 'address': '10.0.0.80', 'connectors': ['HDMI-A-1'],
-                                                'resolution': '1920x1080', 'fps': 60})
+                                                'resolution': '1920x1080', 'fps': 60, 'mode': 'stream', 'vmid': None})
 
     def test_kiosk_pair(self):
         p = self.h.helper('kiosk pair 10.0.0.80 4711')
@@ -305,6 +336,14 @@ class GuardTest(unittest.TestCase):
         p = self.h.guard(9480, 'pre-start')
         self.assertEqual(p.returncode, 1)
 
+    def test_spice_socket_for_the_kiosk(self):
+        self.h.vm(9480, 'workstation', 8192, SPICE_ARGS)
+        self.assertEqual(self.h.guard(9480, 'pre-start').returncode, 0)
+        self.assertIn('install -d -m 0750 -g ws-kiosk /run/workstation', self.h.calls())
+        self.assertEqual(self.h.guard(9480, 'post-start').returncode, 0)
+        self.assertIn('chgrp ws-kiosk /run/workstation/spice-9480.sock', self.h.calls())
+        self.assertIn('chmod 0660 /run/workstation/spice-9480.sock', self.h.calls())
+
     def test_other_phases_pass(self):
         self.h.set_gtt(total=61 * 1024, used=61 * 1024)
         self.h.vm(9480, 'workstation', 8192, VENUS_ARGS)
@@ -336,3 +375,22 @@ class KioskSessionTest(unittest.TestCase):
             self.assertIn('Connection terminated', p.stdout)
             self.assertEqual(args.read_text().split(), ['stream', '10.0.0.80', 'Desktop', '--resolution', '1920x1080',
                                                         '--fps', '60', '--display-mode', 'fullscreen'])
+
+    def test_direct_mode_shows_the_spice_socket(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            import socket as sk
+            sock_path = Path(tmp) / 'spice.sock'
+            server = sk.socket(sk.AF_UNIX)
+            server.bind(str(sock_path))
+            fake = Path(tmp) / 'remote-viewer'
+            args = Path(tmp) / 'args'
+            fake.write_text('#!/bin/sh\nprintf "%s\\n" "$*" > "$ARGS_FILE"\n')
+            fake.chmod(0o755)
+            env = dict(os.environ, WS_REMOTE_VIEWER=str(fake), ARGS_FILE=str(args), WS_MODE='direct',
+                       WS_SOCKET=str(sock_path))
+            p = subprocess.run(['bash', str(ROOT / 'host/kiosk/kiosk-session')], env=env, capture_output=True,
+                               text=True, timeout=10)
+            server.close()
+            self.assertNotEqual(p.returncode, 0)
+            self.assertEqual(args.read_text().split(), ['--kiosk', '--kiosk-quit', 'on-disconnect',
+                                                        f'spice+unix://{sock_path}'])

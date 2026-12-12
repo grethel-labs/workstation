@@ -13,7 +13,7 @@ StandardInput=tty
 StandardOutput=journal
 StandardError=journal
 EnvironmentFile=/etc/workstation/kiosk.env
-Environment=LIBSEAT_BACKEND=seatd QT_QPA_PLATFORM=xcb XDG_RUNTIME_DIR=/run/workstation-kiosk HOME=/var/lib/workstation/kiosk
+Environment=LIBSEAT_BACKEND=seatd QT_QPA_PLATFORM=xcb GDK_BACKEND=wayland XDG_RUNTIME_DIR=/run/workstation-kiosk HOME=/var/lib/workstation/kiosk
 RuntimeDirectory=workstation-kiosk
 ExecStart=/opt/workstation/kiosk-launch
 Restart=always

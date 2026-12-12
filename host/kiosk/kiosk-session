@@ -1,9 +1,18 @@
 #!/bin/bash
-# Runs inside cage (see kiosk-launch). Streams the workstation's GPU console with Moonlight.
-# When the stream ends (VM restart, console restart, network loss) Moonlight shows a dialog
-# and waits for a click; this script ends instead, cage exits with it, and
-# workstation-kiosk.service starts a new session five seconds later.
+# Runs inside cage (see kiosk-launch). Shows a workstation's GPU console full screen.
+# WS_MODE=direct: the VM's own screen through its local SPICE socket with GL (no video
+# encoding); remote-viewer quits when the VM goes away. Otherwise Moonlight streams the
+# console from Sunshine; when the stream ends (VM restart, console restart, network loss)
+# Moonlight shows a dialog and waits for a click, so this script ends instead.
+# Either way cage exits with it and workstation-kiosk.service starts a new session.
 set -u
+if [ "${WS_MODE:-stream}" = direct ]; then
+    viewer=${WS_REMOTE_VIEWER:-/usr/bin/remote-viewer}
+    for _ in $(seq 1 30); do [ -S "$WS_SOCKET" ] && break; sleep 1; done
+    [ -S "$WS_SOCKET" ] || { echo "no SPICE socket $WS_SOCKET (VM not running?)"; exit 1; }
+    "$viewer" --kiosk --kiosk-quit on-disconnect "spice+unix://$WS_SOCKET"
+    exit 1
+fi
 moonlight=${WS_MOONLIGHT:-/opt/workstation/moonlight/AppRun}
 coproc ML { exec "$moonlight" stream "$WS_ADDRESS" Desktop --resolution "$WS_RESOLUTION" --fps "$WS_FPS" \
     --display-mode fullscreen 2>&1; }
