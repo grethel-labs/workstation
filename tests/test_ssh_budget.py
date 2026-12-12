@@ -101,10 +101,12 @@ class SshRunnerTest(unittest.TestCase):
             h.kiosk_set('10.0.0.80', ['HDMI-A-1', 'DP-1'], '1920x1080', 60)
             h.kiosk_off()
             h.kiosk_pair('10.0.0.80', '4711')
+            h.kiosk_pair_status('10.0.0.80')
         cmds = [c[0][0] for c in run.call_args_list]
         self.assertEqual(cmds, [['gpu', '9480', 'venus', '4096', '2'],
                                 ['kiosk', 'set', '10.0.0.80', 'HDMI-A-1,DP-1', '1920x1080', '60'],
-                                ['kiosk', 'off'], ['kiosk', 'pair', '10.0.0.80', '4711']])
+                                ['kiosk', 'off'], ['kiosk', 'pair', '10.0.0.80', '4711'],
+                                ['kiosk', 'pair-status', '10.0.0.80']])
 
 
 class BudgetTest(unittest.TestCase):

@@ -75,7 +75,7 @@ def _run_step(cfg: Config, step: Step, pve, host, guest_factory, results: dict, 
         guest_factory(ws).sunshine_accept(pin, f'kiosk-{cfg.proxmox.node}')
         deadline = time.monotonic() + pair_timeout
         while True:
-            state = host.kiosk_pair_status()
+            state = host.kiosk_pair_status(ws.address)
             if state == 'paired':
                 break
             if state == 'failed' or time.monotonic() > deadline:

@@ -98,7 +98,8 @@ class World:
             def kiosk_pair(self, address, pin):
                 world.calls.append(('kiosk_pair', address, len(pin)))
 
-            def kiosk_pair_status(self):
+            def kiosk_pair_status(self, address):
+                world.calls.append(('kiosk_pair_status', address))
                 return world.pair_state
 
         class GuestFake:
@@ -165,6 +166,7 @@ class CliTest(unittest.TestCase):
         self.assertIn(('kiosk_pair', '10.0.0.80', 4), w.calls)
         self.assertIn(('sunshine_accept', 'ws-games', 4), w.calls)
         self.assertIn(('kiosk_set', '10.0.0.80'), w.calls)
+        self.assertIn(('kiosk_pair_status', '10.0.0.80'), w.calls)
         self.assertLess(kinds.index('provision'), kinds.index('kiosk_pair'))
         self.assertEqual(out['workstations']['ws-games']['browser'][0]['url'], 'https://10.0.0.80:8443/')
         w.calls.clear()

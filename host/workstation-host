@@ -11,7 +11,7 @@ Verbs:
     facts
     gpu VMID PROFILE HOSTMEM_MIB SCREENS
     kiosk set ADDRESS CONNECTORS RESOLUTION FPS
-    kiosk off | kiosk status | kiosk pair ADDRESS PIN | kiosk pair-status
+    kiosk off | kiosk status | kiosk pair ADDRESS PIN | kiosk pair-status ADDRESS
 """
 from __future__ import annotations
 
@@ -312,6 +312,7 @@ def do_kiosk(args: list[str]) -> dict:
         subprocess.run(['systemctl', 'stop', KIOSK_UNIT], capture_output=True)
         subprocess.run(['systemctl', 'stop', PAIR_UNIT], capture_output=True)
         subprocess.run(['systemctl', 'reset-failed', PAIR_UNIT], capture_output=True)
+        forget_moonlight_hosts()
         run(['systemd-run', '--unit=workstation-kiosk-pair', f'--uid={KIOSK_USER}', f'--gid={KIOSK_USER}',
              '-p', 'TTYPath=/dev/tty7', '-p', 'StandardInput=tty', '-p', 'StandardOutput=journal',
              '-p', 'RemainAfterExit=yes', '-p', 'RuntimeDirectory=workstation-kiosk',
@@ -319,22 +320,60 @@ def do_kiosk(args: list[str]) -> dict:
              '-E', 'XDG_RUNTIME_DIR=/run/workstation-kiosk', '-E', f'HOME={KIOSK_HOME}',
              '/usr/bin/cage', '-d', '--', '/opt/workstation/moonlight/AppRun', 'pair', address, '--pin', rest[1]])
         return {'pairing': 'started'}
-    if sub == 'pair-status' and not rest:
+    if sub == 'pair-status' and len(rest) == 1:
+        address = address_arg(rest[0])
+        if moonlight_paired(address):
+            subprocess.run(['systemctl', 'stop', PAIR_UNIT], capture_output=True)
+            return {'pairing': 'paired'}
         p = subprocess.run(['systemctl', 'show', PAIR_UNIT, '-p', 'LoadState', '-p', 'ActiveState', '-p', 'SubState',
                             '-p', 'Result'], capture_output=True, text=True)
         st = read_env_text(p.stdout)
         if st.get('LoadState') == 'not-found':
             state = 'none'
-        elif st.get('ActiveState') == 'failed' or st.get('Result') not in (None, 'success'):
-            state = 'failed'
-        elif st.get('SubState') == 'exited':
-            state = 'paired'
-        elif st.get('ActiveState') in ('active', 'activating'):
+        elif st.get('ActiveState') in ('active', 'activating') and st.get('SubState') != 'exited':
             state = 'pending'
-        else:
+        elif st.get('ActiveState') == 'inactive' and st.get('Result') in (None, 'success'):
             state = 'none'
+        else:
+            state = 'failed'  # Moonlight ended without storing the server's certificate
         return {'pairing': state}
     raise Refused('unknown kiosk command')
+
+
+MOONLIGHT_CONF = f'{KIOSK_HOME}/.config/Moonlight Game Streaming Project/Moonlight.conf'
+
+
+def forget_moonlight_hosts() -> None:
+    """Drop Moonlight's [hosts] section (keeps its client certificate): the kiosk pairs with one workstation."""
+    conf = path(MOONLIGHT_CONF)
+    if not conf.exists():
+        return
+    out, skip = [], False
+    for line in conf.read_text().splitlines(keepends=True):
+        if line.startswith('['):
+            skip = line.strip() == '[hosts]'
+        if not skip:
+            out.append(line)
+    conf.write_text(''.join(out))
+
+
+def moonlight_paired(address: str) -> bool:
+    """True when Moonlight stored the server certificate of the workstation at ADDRESS."""
+    conf = path(MOONLIGHT_CONF)
+    if not conf.exists():
+        return False
+    hosts: dict[str, dict[str, str]] = {}
+    section = None
+    for line in conf.read_text().splitlines():
+        if line.startswith('['):
+            section = line.strip()
+            continue
+        key, sep, value = line.partition('=')
+        if section == '[hosts]' and sep and '\\' in key:
+            index, _, field = key.partition('\\')
+            hosts.setdefault(index, {})[field] = value
+    return any(address in (h.get('manualaddress'), h.get('localaddress')) and h.get('srvcert', '').startswith('@ByteArray(-----BEGIN')
+               for h in hosts.values())
 
 
 def read_env_text(text: str) -> dict[str, str]:

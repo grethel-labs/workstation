@@ -115,5 +115,5 @@ class HostHelper:
     def kiosk_pair(self, address: str, pin: str) -> dict:
         return self._call('kiosk', 'pair', address, pin)
 
-    def kiosk_pair_status(self) -> str:
-        return self._call('kiosk', 'pair-status').get('pairing', 'none')
+    def kiosk_pair_status(self, address: str) -> str:
+        return self._call('kiosk', 'pair-status', address).get('pairing', 'none')

@@ -184,15 +184,38 @@ class HelperTest(unittest.TestCase):
         self.assertIn('RemainAfterExit=yes', run)
         self.assertTrue(run.endswith('/opt/workstation/moonlight/AppRun pair 10.0.0.80 --pin 4711'), run)
 
+    def moonlight_conf(self):
+        return self.h.root / 'var/lib/workstation/kiosk/.config/Moonlight Game Streaming Project/Moonlight.conf'
+
+    def test_kiosk_pair_forgets_earlier_hosts(self):
+        conf = self.moonlight_conf()
+        conf.parent.mkdir(parents=True)
+        conf.write_text('[General]\ncertificate="client"\nuniqueid=abc\n\n[hosts]\n1\\manualaddress=10.0.0.99\n'
+                        '1\\srvcert=@ByteArray(old)\nsize=1\n\n[gcmapping]\nsize=0\n')
+        p = self.h.helper('kiosk pair 10.0.0.80 4711')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(conf.read_text(), '[General]\ncertificate="client"\nuniqueid=abc\n\n[gcmapping]\nsize=0\n')
+
     def test_kiosk_pair_status(self):
+        running = 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\n'
         for show, expected in (('LoadState=not-found\nActiveState=inactive\nSubState=dead\nResult=success\n', 'none'),
-                               ('LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\n', 'pending'),
-                               ('LoadState=loaded\nActiveState=active\nSubState=exited\nResult=success\n', 'paired'),
+                               (running, 'pending'),
+                               ('LoadState=loaded\nActiveState=active\nSubState=exited\nResult=success\n', 'failed'),
                                ('LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=exit-code\n', 'failed')):
             with self.subTest(expected):
                 self.h.show.write_text(show)
-                p = self.h.helper('kiosk pair-status')
+                p = self.h.helper('kiosk pair-status 10.0.0.80')
                 self.assertEqual(json.loads(p.stdout), {'pairing': expected})
+
+    def test_kiosk_paired_when_moonlight_holds_the_server_certificate(self):
+        self.h.show.write_text('LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\n')
+        conf = self.moonlight_conf()
+        conf.parent.mkdir(parents=True)
+        conf.write_text('[hosts]\n1\\localaddress=10.0.0.80\n1\\manualaddress=10.0.0.80\n'
+                        '1\\srvcert=@ByteArray(-----BEGIN CERTIFICATE-----\\nMIIC)\nsize=1\n')
+        self.assertEqual(json.loads(self.h.helper('kiosk pair-status 10.0.0.81').stdout), {'pairing': 'pending'})
+        self.assertEqual(json.loads(self.h.helper('kiosk pair-status 10.0.0.80').stdout), {'pairing': 'paired'})
+        self.assertIn('systemctl stop workstation-kiosk-pair.service', self.h.calls())
 
     def test_prepare_checks_appimage(self):
         p = self.h.helper('prepare')
