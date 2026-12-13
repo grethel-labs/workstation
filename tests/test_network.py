@@ -88,6 +88,11 @@ class ChangesTest(unittest.TestCase):
         self.assertEqual(ch['delete'], ['net1', 'ipconfig1'])
         self.assertEqual([s['change'] for s in ch['slots']], ['remove'])
 
+    def test_stale_ipconfig_alone_is_deleted(self):
+        ws = load_config(ROOT / 'examples/config.json').workstations[0]
+        ch = network_changes(ws, {**LEGACY_GAMES, 'ipconfig3': 'ip=dhcp'})
+        self.assertEqual((ch['delete'], ch['slots']), (['ipconfig3'], [{'slot': 'ipconfig3', 'change': 'remove'}]))
+
     def test_changed_bridge_keeps_mac(self):
         ws = load_config(ROOT / 'examples/config.json').workstations[0]
         ws = replace(ws, interfaces=[replace(ws.interfaces[0], bridge='vmbr3', vlan=5)])

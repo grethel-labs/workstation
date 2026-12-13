@@ -88,8 +88,7 @@ def network_changes(ws: Workstation, conf: dict) -> dict | None:
                     and int(m.group(1)) >= count})
     for n in extra:
         delete += [k for k in (f'net{n}', f'ipconfig{n}') if k in conf]
-        if f'net{n}' in conf:
-            slots.append({'slot': f'net{n}', 'change': 'remove'})
+        slots.append({'slot': f'net{n}' if f'net{n}' in conf else f'ipconfig{n}', 'change': 'remove'})
     wanted_ns, current_ns = nameserver(ws), conf.get('nameserver')
     if (current_ns or '').split() != (wanted_ns or '').split():
         if wanted_ns:
