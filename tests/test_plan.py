@@ -14,6 +14,9 @@ from workstation.plan import make_plan, render  # noqa: E402
 VENUS_ARGS = ('-display egl-headless,gl=core -device virtio-vga-gl,id=vga,bus=pcie.0,addr=0x1,'
               'blob=on,hostmem=4096M,venus=on')
 GUARD = 'local:snippets/workstation-gpu-guard'
+# The network Proxmox reports for VMs created from examples/config.json (it adds the MAC).
+NET_GAMES = {'net0': 'virtio=BC:24:11:12:34:56,bridge=vmbr0', 'ipconfig0': 'ip=10.0.0.80/24,gw=10.0.0.1', 'nameserver': '10.0.0.1'}
+NET_OFFICE = {'net0': 'virtio=BC:24:11:12:34:57,bridge=vmbr0', 'ipconfig0': 'ip=10.0.0.81/24,gw=10.0.0.1', 'nameserver': '10.0.0.1'}
 
 
 class FakePve:
@@ -49,9 +52,9 @@ class FakeHost:
 def ready_vms():
     return {
         9480: {'status': 'running', 'config': {'tags': 'workstation', 'vga': 'none', 'args': VENUS_ARGS, 'hookscript': GUARD,
-                                               'cores': 8, 'memory': '8192'}},
+                                               'cores': 8, 'memory': '8192', **NET_GAMES}},
         9481: {'status': 'running', 'config': {'tags': 'workstation', 'vga': 'virtio-gl,memory=256', 'hookscript': GUARD,
-                                               'cores': 4, 'memory': '6144'}},
+                                               'cores': 4, 'memory': '6144', **NET_OFFICE}},
     }
 
 

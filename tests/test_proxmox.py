@@ -76,6 +76,23 @@ class ProxmoxClientTest(unittest.TestCase):
         for r in self.fake.requests:
             self.assertNotIn(TOKEN, r['raw'])
 
+    def test_create_vm_two_interfaces(self):
+        from test_interfaces import LAN, MGMT, with_interfaces
+        from workstation.config import parse_config
+        cfg = parse_config(with_interfaces(MGMT, {**LAN, 'vlan': 20, 'mac': 'bc:24:11:00:00:01'}))
+        self.client().create_vm(cfg.workstations[0], cfg.defaults, cfg.provisioning)
+        f = next(r for r in self.fake.requests if r['method'] == 'POST' and r['path'].endswith('/qemu'))['form']
+        self.assertEqual({k: f.get(k) for k in ('net0', 'ipconfig0', 'net1', 'ipconfig1', 'nameserver', 'net2')},
+                         {'net0': 'virtio,bridge=vmbr1', 'ipconfig0': 'ip=10.0.0.80/24,gw=10.0.0.1',
+                          'net1': 'virtio=BC:24:11:00:00:01,bridge=vmbr0,tag=20', 'ipconfig1': 'ip=dhcp',
+                          'nameserver': '10.0.0.1', 'net2': None})
+
+    def test_set_config_deletes_slots(self):
+        self.fake.vms[9480] = {'status': 'stopped', 'config': {}}
+        self.client().set_config(9480, net1='virtio,bridge=vmbr0', delete='net2,ipconfig2')
+        post = [r for r in self.fake.requests if r['method'] == 'POST'][-1]
+        self.assertEqual(post['form'], {'net1': 'virtio,bridge=vmbr0', 'delete': 'net2,ipconfig2'})
+
     def test_vm_status_and_lifecycle(self):
         c = self.client()
         ws = self.cfg.workstations[1]

@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field
 
 from .budget import check_budget
 from .config import Config, Workstation
+from .network import describe_slots, network_changes
 
 HOOKSCRIPT = 'local:snippets/workstation-gpu-guard'
 
@@ -153,6 +154,10 @@ def make_plan(cfg: Config, pve, host) -> Plan:
                 steps.append(Step('set_gpu', ws.name, {**gpu_detail, 'restart': running}))
             if usb_devices(conf) != ws.usb.host_devices and (ws.usb.host_devices or usb_devices(conf)):
                 steps.append(Step('set_usb', ws.name, {'vmid': ws.vmid, 'devices': ws.usb.host_devices}))
+            net = network_changes(ws, conf)
+            if net is not None:
+                # cloud-init reads the interfaces at boot, so a running VM is restarted.
+                steps.append(Step('set_network', ws.name, {'vmid': ws.vmid, **net, 'restart': running}))
             if not running:
                 steps.append(Step('start_vm', ws.name, {'vmid': ws.vmid}))
                 starting.append(ws)
@@ -205,6 +210,8 @@ def describe(step: Step) -> str:
                            + (f' with {d.get("hostmem_mib")} MiB GPU memory' if d.get('profile') == 'venus' else '')
                            + (f', shown directly on the host at {d.get("resolution")}' if d.get('display') == 'spice' else '')
                            + (' (takes effect at the next start; the VM is restarted)' if d.get('restart') else ''),
+        'set_network': lambda: describe_slots(d.get('slots', [])) + '; cloud-init applies it at the next start'
+                               + (' (the VM is restarted)' if d.get('restart') else ''),
         'start_vm': lambda: f'start VM {d.get("vmid")}',
         'provision': lambda: f'set up the guest at {d.get("address")} for {", ".join(d.get("users", []))}',
         'kiosk_pair': lambda: f'pair the host kiosk with {d.get("workstation")} ({d.get("address")})',

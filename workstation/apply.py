@@ -82,6 +82,14 @@ def _run_step(cfg: Config, step: Step, pve, host, guest_factory, results: dict, 
             pve.start(d['vmid'])
     elif step.kind == 'set_resources':
         pve.set_config(d['vmid'], **d['options'])
+    elif step.kind == 'set_network':
+        if d.get('restart'):
+            pve.shutdown(d['vmid'])
+        pve.set_config(d['vmid'], **d['options'], **({'delete': ','.join(d['delete'])} if d['delete'] else {}))
+        if d.get('restart'):
+            pve.start(d['vmid'])
+        # Changed cloud-init data is a new instance for cloud-init, which then makes new SSH host keys.
+        guest_factory(cfg.workstation(step.target)).forget_host_key()
     elif step.kind == 'set_usb':
         host.usb(d['vmid'], d['devices'])
     elif step.kind == 'start_vm':
