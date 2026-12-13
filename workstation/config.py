@@ -22,6 +22,9 @@ HOSTNAME_RE = re.compile(r'^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$')
 ENV_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]{0,127}$')
 STORAGE_RE = re.compile(r'^[A-Za-z][A-Za-z0-9_.-]{0,63}$')
 BRIDGE_RE = re.compile(r'^[A-Za-z][A-Za-z0-9_.-]{0,15}$')
+IFACE_NAME_RE = re.compile(r'^[a-z][a-z0-9-]{0,14}$')
+MAC_RE = re.compile(r'^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$')
+MAX_INTERFACES = 8
 IMAGE_RE = re.compile(r'^[A-Za-z][A-Za-z0-9_.-]{0,63}:import/[A-Za-z0-9_.+-]{1,200}$')
 SSH_PUB_RE = re.compile(r'^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/=]{20,1024}( [^\n\r]{0,200})?$')
 KNOWN_HOST_RE = re.compile(r'^[^\s]{1,255} (ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/=]{20,1024}$')
@@ -100,10 +103,16 @@ class User:
 
 
 @dataclass(frozen=True)
-class Network:
-    ip: str
-    gateway: str
-    dns: list[str]
+class Interface:
+    """One NIC: net<i> and ipconfig<i> on Proxmox. The first interface is the management interface."""
+    name: str
+    bridge: str
+    ip: str | None  # address/prefix; None with DHCP
+    gateway: str | None = None
+    dns: list[str] = field(default_factory=list)
+    dhcp: bool = False
+    vlan: int | None = None
+    mac: str | None = None  # upper case; None: Proxmox picks one and it is kept
 
 
 @dataclass(frozen=True)
@@ -148,7 +157,7 @@ class Workstation:
     cores: int
     memory_mib: int
     disk_gib: int
-    network: Network
+    interfaces: list[Interface]
     gpu: Gpu
     screens: int
     users: list[User]
@@ -163,6 +172,11 @@ class Workstation:
     tv: Tv | None = None
     ambilight: Ambilight | None = None
     cec: bool = False
+
+    @property
+    def network(self) -> Interface:
+        """The management interface: SSH, browser URLs, kiosk and TLS certificate use its address."""
+        return self.interfaces[0]
 
     @property
     def address(self) -> str:
@@ -197,7 +211,7 @@ class Provisioning:
 @dataclass(frozen=True)
 class Defaults:
     storage: str
-    bridge: str
+    bridge: str | None  # needed only by workstations with a network block
     image: str
     timezone: str | None = None  # None: the Proxmox node's time zone
 
@@ -366,20 +380,84 @@ def _access(value: Any, where: str, tls: bool) -> Access:
     return Access(enabled, nets, cert, key, mirror)
 
 
-def _workstation(value: Any, i: int) -> Workstation:
-    w = f'workstations[{i}]'
-    d = _obj(value, w, {'name', 'vmid', 'cores', 'memory_mib', 'disk_gib', 'network', 'gpu', 'users', 'browser', 'stream'},
-             {'screens', 'reserved_cores', 'memory_min_mib', 'session', 'bundles', 'mood', 'usb', 'tv', 'ambilight',
-              'cec'})
-    net = _obj(d['network'], f'{w}.network', {'ip', 'gateway'}, {'dns'})
+def _ip_interface(value: Any, where: str) -> str:
+    text = _str(value, where)
     try:
-        iface = ipaddress.ip_interface(_str(net['ip'], f'{w}.network.ip'))
+        iface = ipaddress.ip_interface(text)
     except ValueError:
-        raise ConfigError(f'{w}.network.ip: expected address/prefix') from None
-    if '/' not in net['ip']:
-        raise ConfigError(f'{w}.network.ip: expected address/prefix')
-    network = Network(str(iface), _addr(net['gateway'], f'{w}.network.gateway'),
-                      [_addr(a, f'{w}.network.dns') for a in _list(net.get('dns', []), f'{w}.network.dns', 0, 3)])
+        raise ConfigError(f'{where}: expected address/prefix') from None
+    if '/' not in text:
+        raise ConfigError(f'{where}: expected address/prefix')
+    return str(iface)
+
+
+def _interface(value: Any, where: str) -> Interface:
+    d = _obj(value, where, {'name', 'bridge'}, {'vlan', 'mac', 'dhcp', 'ip', 'gateway', 'dns'})
+    name = _str(d['name'], f'{where}.name', IFACE_NAME_RE)
+    bridge = _str(d['bridge'], f'{where}.bridge', BRIDGE_RE)
+    vlan = _int(d['vlan'], f'{where}.vlan', 1, 4094) if 'vlan' in d else None
+    mac = None
+    if 'mac' in d:
+        mac = _str(d['mac'], f'{where}.mac', MAC_RE).upper()
+        if int(mac[:2], 16) & 1 or mac == '00:00:00:00:00:00':
+            raise ConfigError(f'{where}.mac: expected a unicast address')
+    dhcp = _bool(d.get('dhcp', False), f'{where}.dhcp')
+    if dhcp == ('ip' in d):
+        raise ConfigError(f'{where}: set exactly one of dhcp: true and ip')
+    ip = None if dhcp else _ip_interface(d['ip'], f'{where}.ip')
+    gateway = None
+    if 'gateway' in d:
+        if dhcp:
+            raise ConfigError(f'{where}.gateway: a DHCP interface takes its gateway from DHCP')
+        gateway = _addr(d['gateway'], f'{where}.gateway')
+        if ipaddress.ip_address(gateway) not in ipaddress.ip_interface(ip).network:
+            raise ConfigError(f'{where}.gateway: expected an address in {ipaddress.ip_interface(ip).network}')
+    dns = [_addr(a, f'{where}.dns') for a in _list(d.get('dns', []), f'{where}.dns', 0, 3)]
+    return Interface(name, bridge, ip, gateway, dns, dhcp, vlan, mac)
+
+
+def _interfaces(value: Any, where: str, source_network: str) -> list[Interface]:
+    out = [_interface(v, f'{where}[{i}]') for i, v in enumerate(_list(value, where, 1, MAX_INTERFACES))]
+    if len({i.name for i in out}) != len(out):
+        raise ConfigError(f'{where}: names must be unique')
+    if len({(i.bridge, i.vlan) for i in out}) != len(out):
+        raise ConfigError(f'{where}: two interfaces on the same bridge and VLAN')
+    if sum(i.gateway is not None for i in out) > 1:
+        raise ConfigError(f'{where}: at most one interface may have a gateway (the default route)')
+    if len(dict.fromkeys(a for i in out for a in i.dns)) > 3:
+        raise ConfigError(f'{where}: at most 3 DNS servers together (Proxmox keeps one list per VM)')
+    nets = [ipaddress.ip_interface(i.ip).network for i in out if i.ip]
+    for a in range(len(nets)):
+        for b in range(a + 1, len(nets)):
+            if nets[a].version == nets[b].version and nets[a].overlaps(nets[b]):
+                raise ConfigError(f'{where}: the networks {nets[a]} and {nets[b]} overlap')
+    mgmt = out[0]
+    if mgmt.dhcp:
+        raise ConfigError(f'{where}[0]: the first interface is the management interface; it needs a static ip')
+    source = ipaddress.ip_network(source_network)
+    mgmt_net = ipaddress.ip_interface(mgmt.ip).network
+    if mgmt.gateway is None and not (source.version == mgmt_net.version and source.subnet_of(mgmt_net)):
+        raise ConfigError(f'provisioning.source_network: must lie in the management network {mgmt_net} '
+                          f'({where}[0]), or that interface carries the gateway')
+    return out
+
+
+def _workstation(value: Any, i: int, bridge: str | None = None, source_network: str = '0.0.0.0/0') -> Workstation:
+    w = f'workstations[{i}]'
+    d = _obj(value, w, {'name', 'vmid', 'cores', 'memory_mib', 'disk_gib', 'gpu', 'users', 'browser', 'stream'},
+             {'network', 'interfaces', 'screens', 'reserved_cores', 'memory_min_mib', 'session', 'bundles', 'mood', 'usb',
+              'tv', 'ambilight', 'cec'})
+    if ('network' in d) == ('interfaces' in d):
+        raise ConfigError(f'{w}: set network or interfaces, not both' if 'network' in d else f'{w}: set network or interfaces')
+    if 'network' in d:
+        net = _obj(d['network'], f'{w}.network', {'ip', 'gateway'}, {'dns'})
+        if bridge is None:
+            raise ConfigError(f'{w}.network: needs defaults.bridge')
+        interfaces = [Interface('main', bridge, _ip_interface(net['ip'], f'{w}.network.ip'),
+                                _addr(net['gateway'], f'{w}.network.gateway'),
+                                [_addr(a, f'{w}.network.dns') for a in _list(net.get('dns', []), f'{w}.network.dns', 0, 3)])]
+    else:
+        interfaces = _interfaces(d['interfaces'], f'{w}.interfaces', source_network)
     g = _obj(d['gpu'], f'{w}.gpu', {'profile'}, {'hostmem_mib'})
     profile = _str(g['profile'], f'{w}.gpu.profile')
     if profile not in PROFILES:
@@ -445,7 +523,7 @@ def _workstation(value: Any, i: int) -> Workstation:
         cores=cores,
         memory_mib=memory,
         disk_gib=_int(d['disk_gib'], f'{w}.disk_gib', 16, 65536),
-        network=network,
+        interfaces=interfaces,
         gpu=Gpu(profile, hostmem),
         screens=screens,
         users=users,
@@ -537,12 +615,16 @@ def _parse(d: dict, bao: OpenBao | None, path: str) -> Config:
     prov = Provisioning(_secret(p['ssh_key'], 'provisioning.ssh_key'),
                         _str(p['ssh_public_key'], 'provisioning.ssh_public_key', SSH_PUB_RE),
                         _cidr(p['source_network'], 'provisioning.source_network'))
-    df = _obj(d['defaults'], 'defaults', {'storage', 'bridge', 'image'}, {'timezone'})
+    df = _obj(d['defaults'], 'defaults', {'storage', 'image'}, {'bridge', 'timezone'})
     defaults = Defaults(_str(df['storage'], 'defaults.storage', STORAGE_RE),
-                        _str(df['bridge'], 'defaults.bridge', BRIDGE_RE),
+                        _str(df['bridge'], 'defaults.bridge', BRIDGE_RE) if 'bridge' in df else None,
                         _str(df['image'], 'defaults.image', IMAGE_RE),
                         _str(df['timezone'], 'defaults.timezone', TIMEZONE_RE) if 'timezone' in df else None)
-    workstations = [_workstation(w, i) for i, w in enumerate(_list(d['workstations'], 'workstations', 1, 64))]
+    workstations = [_workstation(w, i, defaults.bridge, prov.source_network)
+                    for i, w in enumerate(_list(d['workstations'], 'workstations', 1, 64))]
+    macs = [i.mac for w in workstations for i in w.interfaces if i.mac]
+    if len(set(macs)) != len(macs):
+        raise ConfigError('workstations: MAC addresses must be unique')
     for attr in ('name', 'vmid'):
         values = [getattr(w, attr) for w in workstations]
         if len(set(values)) != len(values):

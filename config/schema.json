@@ -159,7 +159,6 @@
       "additionalProperties": false,
       "required": [
         "storage",
-        "bridge",
         "image"
       ],
       "properties": {
@@ -167,7 +166,8 @@
           "type": "string"
         },
         "bridge": {
-          "type": "string"
+          "type": "string",
+          "description": "bridge of workstations that use the network block"
         },
         "image": {
           "type": "string",
@@ -193,7 +193,6 @@
           "cores",
           "memory_mib",
           "disk_gib",
-          "network",
           "gpu",
           "users",
           "browser",
@@ -251,7 +250,63 @@
                   "type": "string"
                 }
               }
-            }
+            },
+            "description": "one interface on defaults.bridge (the form of 0.1); use interfaces for more"
+          },
+          "interfaces": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "bridge"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]{0,14}$",
+                  "description": "short role for display, unique in the workstation"
+                },
+                "bridge": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,15}$"
+                },
+                "vlan": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4094
+                },
+                "mac": {
+                  "type": "string",
+                  "pattern": "^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$",
+                  "description": "unicast; default: Proxmox picks one and it is kept"
+                },
+                "dhcp": {
+                  "type": "boolean",
+                  "description": "true: IPv4 by DHCP; exactly one of dhcp: true and ip"
+                },
+                "ip": {
+                  "type": "string",
+                  "description": "address/prefix, IPv4 or IPv6"
+                },
+                "gateway": {
+                  "type": "string",
+                  "description": "static interfaces only; at most one interface of a workstation"
+                },
+                "dns": {
+                  "type": "array",
+                  "maxItems": 3,
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "joined over all interfaces into one list of at most 3"
+                }
+              }
+            },
+            "description": "NICs net0..net7; the first is the management interface (static ip; SSH, browser URLs, kiosk)"
           },
           "gpu": {
             "type": "object",
@@ -490,7 +545,19 @@
               }
             }
           }
-        }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "network"
+            ]
+          },
+          {
+            "required": [
+              "interfaces"
+            ]
+          }
+        ]
       }
     },
     "host_display": {
