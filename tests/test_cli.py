@@ -290,6 +290,13 @@ class CliTest(unittest.TestCase):
         code, out = run_cli(w, 'mood', '--set', 'cyber', '--only', 'ws-office')
         self.assertEqual((code, list(w.moods)), (0, ['ws-office']))
 
+    def test_mirror_url_scales(self):
+        from workstation.apply import browser_entries
+        from workstation.config import load_config
+        ws = load_config(ROOT / 'examples/config.json').workstations[1]
+        out = browser_entries(ws, [{'user': 'tv', 'port': 8443, 'fingerprint': 'AB', 'mirror': True}])
+        self.assertEqual(out[0]['url'], 'https://10.0.0.81:8443/?resize=scale')
+
     def test_guest_gets_the_host_timezone(self):
         w = World()
         run_cli(w, 'apply')

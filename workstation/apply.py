@@ -44,8 +44,10 @@ def plan_for(cfg: Config, pve, host, kiosk_in_scope: bool) -> Plan:
 def browser_entries(ws: Workstation, sessions) -> list[dict]:
     out = []
     for s in sessions:
-        out.append({'user': s['user'], 'url': f'https://{ws.address}:{s["port"]}/', 'fingerprint': s.get('fingerprint'),
-                    **({'ok': s['ok']} if 'ok' in s else {})})
+        # the mirror of the console keeps the console's size; the browser scales it
+        url = f'https://{ws.address}:{s["port"]}/' + ('?resize=scale' if s.get('mirror') else '')
+        out.append({'user': s['user'], 'url': url, 'fingerprint': s.get('fingerprint'),
+                    **({'mirror': True} if s.get('mirror') else {}), **({'ok': s['ok']} if 'ok' in s else {})})
     return out
 
 
@@ -131,8 +133,8 @@ def status(cfg: Config, pve, host, guest_factory, kiosk_in_scope: bool) -> dict:
             except Exception as exc:  # report, do not abort the overview
                 entry['guest_error'] = str(exc)
             else:
-                sessions = [{'user': u, 'port': v['port'], 'ok': v['ok'], 'fingerprint': h.get('fingerprint')}
-                            for u, v in h.get('kasm', {}).items()]
+                sessions = [{'user': u, 'port': v['port'], 'ok': v['ok'], 'fingerprint': h.get('fingerprint'),
+                             'mirror': v.get('mirror', False)} for u, v in h.get('kasm', {}).items()]
                 entry.update(renderer=h.get('renderer'), vulkan=h.get('vulkan'), sunshine=h.get('sunshine'),
                              console=h.get('console'), browser=browser_entries(ws, sessions))
         out['workstations'][ws.name] = entry

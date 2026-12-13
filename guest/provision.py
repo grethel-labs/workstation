@@ -714,8 +714,10 @@ def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = F
         name, display, port = u['name'], KASM_BASE_DISPLAY + i, KASM_BASE_PORT + i
         vnc = f'{home(name)}/.vnc'
         changed = write(f'/etc/workstation/kasm/{name}.env', f'WS_DISPLAY={display}\n')
-        changed |= write(f'{vnc}/kasmvnc.yaml', KASM_YAML.format(port=port, cert=cert, key=f'{TLS_DIR}/key.pem'),
-                         0o644, owner=name)
+        w, h = doc.get('console_resolution', '1920x1080').split('x')
+        desktop = KASM_MIRROR_DESKTOP.format(w=w, h=h) if u.get('mirror') else KASM_DESKTOP
+        changed |= write(f'{vnc}/kasmvnc.yaml', KASM_YAML.format(port=port, cert=cert, key=f'{TLS_DIR}/key.pem',
+                                                                 desktop=desktop), 0o644, owner=name)
         changed |= write(f'{vnc}/xstartup', MIRROR_XSTARTUP if u.get('mirror') else XSTARTUP, 0o755, owner=name)
         changed |= write(f'{vnc}/.de-was-selected', '', 0o644, owner=name)
         run(['kasmvncpasswd', '-u', name, '-w', f'{home(name)}/.kasmpasswd'], stdin=f'{u["password"]}\n{u["password"]}\n',
@@ -814,7 +816,9 @@ def health() -> dict:
     for display, name in sorted(sessions):
         port = KASM_BASE_PORT + display - KASM_BASE_DISPLAY
         active = run(['systemctl', 'is-active', f'workstation-kasm@{name}.service'], check=False).strip() == 'active'
-        out['kasm'][name] = {'ok': active and tls_answers(port), 'port': port}
+        xstartup = p(f'{home(name)}/.vnc/xstartup')
+        mirror = xstartup.exists() and 'kasmxproxy' in xstartup.read_text()
+        out['kasm'][name] = {'ok': active and tls_answers(port), 'port': port, **({'mirror': True} if mirror else {})}
     out['console'] = run(['systemctl', 'is-active', 'lightdm.service'], check=False).strip() == 'active'
     try:
         out['mood'] = json.loads(p(moodlib.MOOD_FILE).read_text()).get('id')
@@ -938,8 +942,11 @@ KASM_YAML = """network:
     pem_key: {key}
     require_ssl: true
 desktop:
-  allow_resize: true
+{desktop}
 """
+KASM_DESKTOP = '  allow_resize: true'
+# The mirror has the console's size; the browser scales it (open it with ?resize=scale).
+KASM_MIRROR_DESKTOP = '  resolution:\n    width: {w}\n    height: {h}\n  allow_resize: false'
 
 MIRROR_XSTARTUP = """#!/bin/sh
 # Browser view of the GPU console (KasmVNC): kasmxproxy copies display :0 into this one.
