@@ -114,15 +114,18 @@ kiosk group after it.
   host=VID:PID` (Proxmox lets only root set host USB devices). Devices are hot-plugged
   into a running VM. While passed through, the host no longer sees them.
 - `usb.remote: "usbip"`: devices of the remote machine reach the VM through USB/IP
-  carried in the user's SSH connection (`ssh -R 3240:localhost:3240 user@vm`, then
-  `ws-usb attach BUSID` in the VM). Encrypted and authenticated by SSH, works through
-  NAT, with Linux `usbip` and Windows `usbipd-win`. The guest firewall opens nothing new.
+  carried in the user's SSH connection (`ssh -R PORT:localhost:3240 user@vm`, PORT =
+  32000 + uid % 1000, `ws-usb howto` prints it; then `ws-usb attach BUSID` in the VM).
+  Encrypted and authenticated by SSH, works through NAT, with Linux `usbip` and Windows
+  `usbipd-win`. Users log in with their password; SSH is opened to the browser and stream
+  networks, and each user may open only their own forwarding port (`PermitListen`).
 
 ### Sound
 
 Workstation: Sunshine streams the guest's sound to Moonlight clients (unchanged).
-TV in `direct` mode: SPICE audio to the host's HDMI. KasmVNC sessions carry no sound
-(KasmVNC has no audio); this is stated in the docs.
+TV in `direct` mode: the guest's HDA device uses Proxmox's SPICE audio; remote-viewer in
+the kiosk plays it through GStreamer and ALSA on the HDMI/DP output whose ELD reports a
+monitor (the TV). KasmVNC sessions carry no sound (KasmVNC has no audio).
 
 ### Browser view of the console
 
@@ -142,7 +145,7 @@ by a small local helper on 127.0.0.1; tiles start native apps; the remote's Home
 | `dev` | git, build-essential, Python, Node.js, Go, Rust, podman, neovim, VS Code (Flathub) |
 | `creative` | Blender, Kdenlive, GIMP, Krita, Inkscape, OBS Studio |
 | `gaming` | Prism Launcher (Minecraft, Flathub), OpenJDK 21, MangoHud, Steam is not included |
-| `tv` | Firefox (Flathub, Widevine), Jellyfin Media Player, Spotify, Dolphin (all Flathub) |
+| `tv` | Firefox (Flathub, Widevine), Jellyfin Desktop (`org.jellyfin.JellyfinDesktop`, the renamed Jellyfin Media Player), Spotify, Dolphin (all Flathub) |
 
 ### Rice and mood
 
@@ -150,18 +153,20 @@ A mood is a small JSON document (`id`, `labels`, five colours `background`, `pri
 `accent`, `highlight`, `foreground`, `motion.intensity`, `revision`) — the owner's
 palette (40 moods) is shipped as data. The guest's `mood.py apply` turns it into:
 Xfce: a generated wallpaper (SVG gradient + rings in the mood colours), a GTK accent
-stylesheet, panel colours, xfce4-terminal colours, a `rofi` theme, `picom` shadows and
-rounded corners, Papirus icons, JetBrains Mono / Inter fonts; tv-home: CSS variables
-(the page re-reads the mood every few seconds); ambilight idle colour. `bin/service mood
---config C --set NAME` changes the mood of the configured machines live, without
-restarting a session.
+stylesheet, panel colours, desktop label colours, xfce4-terminal colours, a `rofi`
+theme (Super+Space), xfwm4 compositing with shadows, Papirus icons, JetBrains Mono / Inter
+fonts; tv-home: CSS variables
+(the page re-reads the mood every few seconds). `bin/service mood --config C --set NAME`
+changes the mood of the configured machines live, without restarting a session; the
+wallpaper file is named by mood because Xfce reloads a wallpaper only when its path
+changes.
 
 ### TV services and their quality
 
 | Service | How | Best quality reachable here |
 | --- | --- | --- |
-| Jellyfin | Jellyfin Media Player (mpv), direct play | the file's own quality (decoded on the CPU; no video decoder in the virtual GPU) |
-| YouTube | Firefox showing YouTube's TV interface (`youtube.com/tv`, TV user agent) | up to 2160p VP9/AV1 offered; smoothness limited by CPU decoding on 4 cores |
+| Jellyfin | Jellyfin Desktop (mpv), direct play | the file's own quality (decoded on the CPU; no video decoder in the virtual GPU) |
+| YouTube | Firefox showing YouTube's TV interface (`youtube.com/tv`, TV user agent) | YouTube picks the quality; the browser decodes on the CPU (no video decoder in the virtual GPU); the quality reached in the lab was not measured |
 | Netflix | Firefox, Widevine L3 | 720p (Netflix's limit for Linux browsers) |
 | Prime Video | Firefox, Widevine L3 | SD to 720p (Amazon's limit for L3) |
 | Crunchyroll | Firefox, Widevine L3 | 1080p as offered to desktop browsers |
@@ -185,7 +190,9 @@ the VM starts. Without that hardware this part is untested.
 ### Ambilight
 
 `ambilight` installs HyperHDR (official APT repository, signed) in the TV guest, captures
-the console (X11) and sends DDP to the WLED controller; the LED layout (counts per edge,
+the console (X11) and sends DDP to the WLED controller. `ambilight.py configure` sets
+HyperHDR up over its JSON server (TCP 19444, where a login holds for the connection;
+HyperHDR 22's HTTP JSON-RPC answers `authorize` with "not implemented"); the LED layout (counts per edge,
 direction, start index, bottom gap) is a setting, defaulting to the owner's 240-LED
 layout. Off when the setting is absent.
 
@@ -210,4 +217,7 @@ limited to that path.
 | R7 | Remote USB through USB/IP in SSH; SPICE usbredir not offered (Venus VMs have no Proxmox SPICE) | clients without usbip tools need them installed |
 | R8 | CEC needs a USB-CEC adapter; nothing bought | until then no TV remote → VM and no TV switching |
 | R9 | Mood palette = the owner's 40 moods; wallpapers generated, not the 51 MB photo set | the photos can be added as a wallpaper directory setting |
+| R11 | Two configurations share one host: a configuration without `host_display` turns off only a kiosk that shows one of its own workstations | a stale kiosk of a removed configuration stays on until that configuration (or `destroy`) turns it off |
+| R12 | Guests take the Proxmox node's time zone unless `defaults.timezone` is set | a host in UTC gives UTC clocks; set `defaults.timezone` |
+| R13 | USB/IP users log in over SSH with their password (key login optional) | password SSH from the browser/stream networks; restrict those networks, or use keys and turn password login off by hand |
 | R10 | VMs stay on the lab bridge `vmbr9400` (10.94.0.0/24), replacing the lab VMs 9485/9486 | to use them from the LAN they need an address on `vmbr0` (owner decision) |

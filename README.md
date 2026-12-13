@@ -34,6 +34,28 @@ release: 0.1.0.
 | The host's HDMI/DP port, selectable | `host_display`: connectors, resolution and frame rate; the kiosk reconnects by itself |
 | The host keeps its GPU | virglrenderer on the host; a guard refuses VM starts that would exhaust GPU memory (GTT) |
 
+### Two machines from settings: a workstation and a TV
+
+The same code builds very different machines; only the configuration differs
+([examples/workstation.json](examples/workstation.json), [examples/tv.json](examples/tv.json)):
+
+| | Workstation | TV |
+| --- | --- | --- |
+| CPU, memory | 8 cores, 2 of them weighted first (`reserved_cores`), 24 GiB, at least 8 GiB (`memory_min_mib`) | 4 cores (2 reserved), 8 GiB, at least 4 GiB |
+| GPU | `venus`, 8 GiB GPU memory | `venus`, 2 GiB |
+| Screen | browser sessions (several screens each) and the streamed console | the VM's own screen on the host's HDMI at 4K over local SPICE GL (`host_display.mode: direct`), and the same screen in the browser (`browser.mirror_console`) |
+| Software | `bundles`: `dev` (VS Code, toolchains), `creative` (Blender, Kdenlive, GIMP, Krita, Inkscape, OBS, Audacity), `gaming` (Prism Launcher for Minecraft, Java, MangoHud) | `session: tv`: a full-screen launcher for Jellyfin, YouTube (TV interface), Netflix, Prime Video, Crunchyroll, Spotify, Dolphin |
+| USB | the user's own devices over USB/IP inside SSH (`usb.remote: usbip`, `ws-usb`) | host USB devices (keyboard receiver, remote) passed to the VM (`usb.host_devices`) |
+| Sound | Sunshine/Moonlight | SPICE to the TV's HDMI input |
+| Look | `mood` from the palette in [guest/moods.json](guest/moods.json): wallpaper, colours, icons, fonts | the launcher follows the `mood`; `ambilight` drives a WLED strip from the screen edges (HyperHDR, DDP) |
+
+`bin/service mood --set ID` changes the mood of running machines at once. Passwords can
+come from OpenBao (`openbao:MOUNT/PATH#FIELD`). Two configurations can share one host;
+the one with `host_display` owns the host's monitor. What was tested, and what not:
+[acceptance run 2026-12-13](docs/operations/acceptance.md#2026-12-13-workstation-and-tv-profiles).
+Streaming quality is limited by the services' DRM on Linux (Netflix 720p, Prime Video
+SD to 720p, Widevine L3); see the [design](docs/superpowers/specs/2026-12-13-workstation-and-tv-profiles-design.md#tv-services-and-their-quality).
+
 GPU profiles: `virgl` (OpenGL; Vulkan falls back to the CPU) and `venus` (adds Vulkan; needs
 the host channel and reserves GPU memory). Why these transports and not RDP, Guacamole or
 NoMachine: see [Transports compared](docs/superpowers/specs/2026-12-12-gpu-workstation-design.md#transports-compared-2026-12-12).
@@ -53,7 +75,7 @@ There is no OpsTend adapter. Run `bin/service` yourself.
 
 Python 3.10+, no dependencies. Prepare the host once ([host setup](docs/operations/host-setup.md)),
 write a configuration like [examples/config.json](examples/config.json) (secrets only as
-`env:` or `file:` references), then:
+`env:`, `file:` or `openbao:` references), then:
 
 ```sh
 ./bin/service validate --config my.json
@@ -61,6 +83,7 @@ write a configuration like [examples/config.json](examples/config.json) (secrets
 ./bin/service apply    --config my.json
 ./bin/service status   --config my.json      # browser URLs and certificate fingerprints
 ./bin/service health   --config my.json
+./bin/service mood     --config my.json --set ocean   # any id of guest/moods.json
 ./bin/service destroy  --config my.json --only ws-office --yes
 ```
 
@@ -73,7 +96,7 @@ Every operation and exit code: [service contract](docs/contract.md).
 
 ## Security
 
-- Secrets come from `env:`/`file:` references at run time; they reach the guest on stdin,
+- Secrets come from `env:`, `file:` or `openbao:` references at run time; they reach the guest on stdin,
   never as arguments, in cloud-init or in logs, and no output prints them. Two short-lived
   values are arguments: Sunshine's generated admin password, set once before any user has
   a session, and the four-digit kiosk pairing PIN on the host (Moonlight takes it only so).
@@ -110,7 +133,8 @@ commit the result.
 [directory](https://github.com/grethel-labs/directory) · [gateway](https://github.com/grethel-labs/gateway) · [OpsTend](https://github.com/grethel-labs/opstend). No integration with them is implemented here.
 
 Upstream software installed by this service keeps its own licence: KasmVNC (GPL-2.0),
-Sunshine (GPL-3.0), Moonlight (GPL-3.0), cage (MIT), virglrenderer (MIT). Pinned
+Sunshine (GPL-3.0), Moonlight (GPL-3.0), cage (MIT), virglrenderer (MIT), virt-viewer
+(GPL-2.0), HyperHDR (MIT), and the Flathub and Ubuntu packages of the bundles. Pinned
 downloads are checked by SHA-256 before use.
 
 ## License
