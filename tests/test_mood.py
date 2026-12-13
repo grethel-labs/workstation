@@ -141,6 +141,19 @@ class CecTest(unittest.TestCase):
         self.assertIsNone(tvcec.key_for('key released: up (1)'))
 
 
+class TvHomeProfileTest(unittest.TestCase):
+    def test_web_apps_scale_to_the_tv(self):
+        import tvhome
+        with tempfile.TemporaryDirectory() as tmp:
+            old, tvhome.PROFILES = tvhome.PROFILES, Path(tmp)
+            try:
+                js = (tvhome.profile('netflix', scale=2) / 'user.js').read_text()
+            finally:
+                tvhome.PROFILES = old
+        self.assertIn('user_pref("layout.css.devPixelsPerPx", "2.0");', js)
+        self.assertIn('user_pref("media.gmp-widevinecdm.enabled", true);', js)
+
+
 class TvHomeTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

@@ -12,6 +12,7 @@ it without a CORS preflight, which this server never allows).
 from __future__ import annotations
 
 import json
+import re
 import os
 import signal
 import subprocess
@@ -77,10 +78,22 @@ def state() -> dict:
     return {'apps': apps, 'mood': mood(), 'jellyfin_url': cfg.get('jellyfin_url')}
 
 
-def profile(app: str, ua: str | None = None) -> Path:
+def screen_scale() -> int:
+    """Web pages are laid out for about 1920 pixels across; a 4K TV shows them at twice the size."""
+    try:
+        out = subprocess.run(['xrandr', '--current'], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return 1
+    m = re.search(r'current (\d+) x (\d+)', out)
+    return max(1, round(int(m.group(1)) / 1920)) if m else 1
+
+
+def profile(app: str, ua: str | None = None, scale: int | None = None) -> Path:
     p = PROFILES / app
     p.mkdir(parents=True, exist_ok=True)
-    prefs = USER_JS + (f'user_pref("general.useragent.override", "{ua}");\n' if ua else '')
+    scale = screen_scale() if scale is None else scale
+    prefs = (USER_JS + (f'user_pref("general.useragent.override", "{ua}");\n' if ua else '')
+             + f'user_pref("layout.css.devPixelsPerPx", "{scale}.0");\n')
     if not (p / 'user.js').exists() or (p / 'user.js').read_text() != prefs:
         (p / 'user.js').write_text(prefs)
     return p
