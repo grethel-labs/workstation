@@ -105,7 +105,12 @@ def gtk_css(doc: dict) -> str:
             f'@define-color theme_base_color {c["background"]};\n'
             f'@define-color theme_fg_color {c["foreground"]};\n'
             f'@define-color theme_text_color {c["foreground"]};\n'
-            f'@define-color theme_selected_fg_color {c["background"]};\n')
+            f'@define-color theme_selected_fg_color {c["background"]};\n'
+            '/* desktop icon labels stay readable on the generated wallpaper */\n'
+            'XfdesktopIconView.view, .xfdesktop-icon-view.view {\n'
+            f'  color: {c["foreground"]}; background-color: transparent; text-shadow: 0 1px 3px rgba(0,0,0,0.85); }}\n'
+            'XfdesktopIconView.view:selected, .xfdesktop-icon-view.view:selected {\n'
+            f'  color: {c["foreground"]}; background-color: alpha({c["primary"]}, 0.35); border-radius: 6px; }}\n')
 
 
 def terminalrc(doc: dict) -> str:
@@ -149,7 +154,8 @@ def rice_settings(doc: dict, wallpaper: str) -> dict:
 def user_files(doc: dict, user: str) -> dict[str, str]:
     """Files in the user's home that carry the mood (all regenerated on every change)."""
     home = f'/home/{user}'
-    wallpaper = f'{home}/.local/share/workstation/wallpaper.svg'
+    # named by mood: Xfce reloads a wallpaper only when its path changes
+    wallpaper = f'{home}/.local/share/workstation/wallpaper-{doc["id"]}.svg'
     return {
         wallpaper: wallpaper_svg(doc),
         f'{home}/.local/share/workstation/rice.json': json.dumps(rice_settings(doc, wallpaper), sort_keys=True) + '\n',

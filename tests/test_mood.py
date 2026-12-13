@@ -107,7 +107,8 @@ class AmbilightTest(unittest.TestCase):
             self.assertNotEqual(fake.password, 'hyperhdr')
             self.assertEqual(keep.stat().st_mode & 0o777, 0o600)
             fake.config = None
-            self.assertEqual(ambilight.configure(), 0)  # again, with the kept password
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(ambilight.configure(), 0)  # again, with the kept password
             self.assertIsNotNone(fake.config)
         finally:
             ambilight.SETTINGS, ambilight.PORT = old[0], old[1]

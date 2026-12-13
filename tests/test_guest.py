@@ -120,10 +120,11 @@ class ProvisionDryRun(unittest.TestCase):
         doc = document(bundles=['dev', 'creative'], mood=moodlib.from_palette('cyber'), usb_remote='usbip')
         self.run_provision(doc)
         for user in ('anna', 'ben', 'carl'):
-            svg = self.read(f'/home/{user}/.local/share/workstation/wallpaper.svg')
+            svg = self.read(f'/home/{user}/.local/share/workstation/wallpaper-cyber.svg')
             self.assertIn('#070F19', svg)
             self.assertIn('#32DBE8', svg)
             self.assertIn('accent_bg_color #32DBE8', self.read(f'/home/{user}/.config/gtk-3.0/gtk.css'))
+            self.assertIn('XfdesktopIconView.view', self.read(f'/home/{user}/.config/gtk-3.0/gtk.css'))
             self.assertIn('ws-rice-session', self.read(f'/home/{user}/.config/autostart/workstation-rice.desktop'))
         self.assertEqual(self.read('/etc/workstation/mood-users').split(), ['anna', 'ben', 'carl'])
         argv = [c['argv'] for c in self.commands()]
@@ -163,7 +164,8 @@ class ProvisionDryRun(unittest.TestCase):
         self.run_provision(document(mood=moodlib.from_palette('cyber')))
         out = self.run_provision(moodlib.from_palette('forest', 7), 'mood')
         self.assertEqual((out['mood'], out['revision']), ('forest', 7))
-        self.assertIn('#78AC68', self.read('/home/ben/.local/share/workstation/wallpaper.svg'))
+        self.assertIn('#78AC68', self.read('/home/ben/.local/share/workstation/wallpaper-forest.svg'))
+        self.assertFalse(self.exists('/home/ben/.local/share/workstation/wallpaper-cyber.svg'))
         self.assertEqual(json.loads(self.read('/etc/workstation/mood.json'))['id'], 'forest')
         # apply again with the same configured mood keeps the mood set live ...
         self.run_provision(document(mood=moodlib.from_palette('cyber')))

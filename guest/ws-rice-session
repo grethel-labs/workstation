@@ -7,6 +7,7 @@ user. Reads ~/.local/share/workstation/rice.json, written by the provisioner.
 import json
 import os
 import subprocess
+import time
 import sys
 from pathlib import Path
 
@@ -23,6 +24,10 @@ def main():
     if not path.exists():
         return 0
     s = json.loads(path.read_text())
+    if os.environ.get('DISPLAY'):
+        # running GTK programs read gtk.css again only when the theme changes
+        q('xsettings', '/Net/ThemeName', 'Default')
+        time.sleep(0.5)
     for prop, value in s['xsettings'].items():
         q('xsettings', prop, value)
     for prop, value in s['xfwm4'].items():

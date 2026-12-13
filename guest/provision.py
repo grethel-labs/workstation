@@ -588,8 +588,12 @@ def setup_mood(mood: dict, names: list[str]) -> list[str]:
     write('/etc/workstation/mood-users', ''.join(n + '\n' for n in names))
     changed = []
     for name in names:
-        if any([write(path, content, 0o644, owner=name) for path, content in moodlib.user_files(mood, name).items()]):
+        files = moodlib.user_files(mood, name)
+        if any([write(path, content, 0o644, owner=name) for path, content in files.items()]):
             changed.append(name)
+        for old in p(f'{home(name)}/.local/share/workstation').glob('wallpaper*.svg'):
+            if str(old) not in {str(p(f)) for f in files}:
+                old.unlink()
     return changed
 
 
