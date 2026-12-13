@@ -40,6 +40,7 @@ def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str 
         'cec': ws.cec,
         'stream': {'enabled': ws.stream.enabled, 'allowed_networks': ws.stream.allowed_networks},
         'source_network': prov.source_network,
+        'reverse_path_filter': len(ws.interfaces) > 1,
         'console_resolution': console_resolution,
         'timezone': timezone,
     }

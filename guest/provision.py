@@ -285,6 +285,8 @@ def validate(doc: dict) -> dict:
                 ('left_to_right', 'right_to_left', 'top_to_bottom', 'bottom_to_top') for e in amb['edges']):
             raise Invalid('bad ambilight settings')
     doc['cec'] = bool(doc.get('cec', False))
+    if not isinstance(doc.setdefault('reverse_path_filter', False), bool):
+        raise Invalid('reverse_path_filter: expected true or false')
     doc['browser'].setdefault('mirror_console', False)
     return doc
 
@@ -755,7 +757,8 @@ def setup_firewall(doc: dict, sessions: list[dict], sunshine: bool) -> None:
     if sunshine:
         lines += rule(doc['stream']['allowed_networks'], 'tcp', '{ ' + ', '.join(map(str, SUNSHINE_TCP)) + ' }')
         lines += rule(doc['stream']['allowed_networks'], 'udp', '{ ' + ', '.join(SUNSHINE_UDP) + ' }')
-    write('/etc/nftables.conf', NFT.format(rules='\n'.join(lines)), 0o755)
+    prerouting = PREROUTING if doc.get('reverse_path_filter') else ''
+    write('/etc/nftables.conf', NFT.format(rules='\n'.join(lines), prerouting=prerouting), 0o755)
     run(['systemctl', 'enable', 'nftables.service'])
     run(['nft', '-f', '/etc/nftables.conf'])
 
@@ -805,8 +808,23 @@ def tls_answers(port: int) -> bool:
         return False
 
 
+def addresses(ip_json: str) -> dict:
+    """Global addresses per interface from `ip -j addr`."""
+    try:
+        links = json.loads(ip_json)
+    except ValueError:
+        return {}
+    out = {}
+    for link in links if isinstance(links, list) else []:
+        found = [f'{a["local"]}/{a["prefixlen"]}' for a in link.get('addr_info', []) if a.get('scope') == 'global']
+        if found:
+            out[link.get('ifname', '?')] = found
+    return out
+
+
 def health() -> dict:
-    out = {**gpu_report(), 'kasm': {}, 'sunshine': None, 'console': None, 'fingerprint': fingerprint(f'{TLS_DIR}/cert.pem')}
+    out = {**gpu_report(), 'kasm': {}, 'sunshine': None, 'console': None, 'fingerprint': fingerprint(f'{TLS_DIR}/cert.pem'),
+           'addresses': addresses(run(['ip', '-j', 'addr', 'show'], check=False))}
     kasm_dir = p('/etc/workstation/kasm')
     sessions = []
     for env in kasm_dir.glob('*.env') if kasm_dir.exists() else []:
@@ -966,12 +984,25 @@ unset SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS
 exec dbus-launch --exit-with-session startxfce4
 """
 
+# With several interfaces: drop a packet whose source is not routed back through the interface
+# it came in on, so no network can borrow the source address of another (the rules below match
+# source networks on every interface). DHCP replies, router advertisements and duplicate address
+# detection come before an address or route exists.
+PREROUTING = """    chain prerouting {
+        type filter hook prerouting priority -150; policy accept;
+        iif lo accept
+        udp sport 67 udp dport 68 accept
+        icmpv6 type { nd-router-advert, nd-neighbor-solicit } accept
+        fib saddr . iif oif missing drop
+    }
+"""
+
 NFT = """#!/usr/sbin/nft -f
 # Written by the workstation service; changes are overwritten.
 table inet workstation
 delete table inet workstation
 table inet workstation {{
-    chain input {{
+{prerouting}    chain input {{
         type filter hook input priority 0; policy drop;
         ct state established,related accept
         ct state invalid drop

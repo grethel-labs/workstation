@@ -145,6 +145,8 @@ def status(cfg: Config, pve, host, guest_factory, kiosk_in_scope: bool) -> dict:
                              'mirror': v.get('mirror', False)} for u, v in h.get('kasm', {}).items()]
                 entry.update(renderer=h.get('renderer'), vulkan=h.get('vulkan'), sunshine=h.get('sunshine'),
                              console=h.get('console'), browser=browser_entries(ws, sessions))
+                if h.get('addresses'):
+                    entry['addresses'] = h['addresses']
         out['workstations'][ws.name] = entry
     if host is not None and kiosk_in_scope:
         out['kiosk'] = host.kiosk_status()

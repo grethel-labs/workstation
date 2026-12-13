@@ -195,6 +195,15 @@ class PlanApplyTest(unittest.TestCase):
         plan = make_plan(cfg, w.pve, w.host)
         self.assertNotIn('set_network', [s.kind for s in plan.steps])
 
+    def test_status_shows_guest_addresses(self):
+        from workstation.apply import status
+        cfg = replace(two_nic_config(), host_display=None)
+        w = self.world()
+        w.guest_health['ws-games'] = {'addresses': {'eth0': ['10.0.0.80/24'], 'eth1': ['10.0.1.23/24']}}
+        st = status(cfg, w.pve, None, w.guest, False)
+        self.assertEqual(st['workstations']['ws-games']['addresses'], {'eth0': ['10.0.0.80/24'], 'eth1': ['10.0.1.23/24']})
+        self.assertNotIn('addresses', st['workstations']['ws-office'])
+
     def test_plan_cli_json_shows_step(self):
         data = with_interfaces({**MGMT, 'bridge': 'vmbr0'}, {**LAN, 'bridge': 'vmbr7'})
         data['host_display'] = None
