@@ -5,9 +5,9 @@
 | Operation | What it does | Exit code |
 | --- | --- | --- |
 | `validate` | checks the configuration ([schema](../config/schema.json) plus the rules in `workstation/config.py`); opens no connection | 0 valid, 2 invalid |
-| `plan` | reads Proxmox and the host, prints the steps `apply` would take and any problem (GPU memory budget, a VM with the configured VMID that is not tagged `workstation`); changes nothing | 0, 1 when blocked |
+| `plan` | reads Proxmox and the host, prints the steps `apply` would take and any problem (GPU memory budget, a VM with the configured VMID that is not tagged `workstation`); changes nothing. A difference in the VM's interfaces (`net<i>`, `ipconfig<i>`, `nameserver`) is the step `set_network`, which lists every interface it adds, changes or removes | 0, 1 when blocked |
 | `apply` | carries out the plan in order, stops at the first failure; refuses to start when the plan has a problem; safe to repeat | 0, 1 |
-| `status` | VM state, GPU profile, renderer and Vulkan device seen in the guest, browser session URLs and certificate fingerprints, Sunshine, kiosk | 0, 1 |
+| `status` | VM state, GPU profile, renderer and Vulkan device seen in the guest, browser session URLs and certificate fingerprints, the guest's addresses per interface (`addresses`), Sunshine, kiosk | 0, 1 |
 | `health` | like `status`, and judges it: OpenGL on virgl, Vulkan on Venus (venus profile), every browser session answering TLS, Sunshine running, kiosk showing the configured workstation | 0 healthy, 1 unhealthy |
 | `mood` | `--set MOOD` shows a mood of [`guest/moods.json`](../guest/moods.json) now on every running workstation (wallpaper, colours, TV launcher); a stopped VM is skipped; the next `apply` keeps it until the configured `mood` changes. An unknown mood is refused before any connection | 0, 1, 2 unknown mood |
 | `destroy` | turns off a kiosk showing the VM, stops and deletes the VM with its disks; needs `--yes`; refuses a VM not tagged `workstation` | 0, 1, 2 without `--yes` |
@@ -19,3 +19,11 @@ scope only when it shows that workstation. A configuration without `host_display
 only a kiosk that shows one of its own workstations, so two configurations (a workstation
 and a TV) can share one host. With `--format json` every operation prints
 one JSON object. No output contains a resolved secret.
+
+`set_network` shuts a running VM down, writes the interface options (a rewritten interface
+keeps its MAC unless one is configured; removed ones are deleted with Proxmox's `delete`),
+starts the VM again and forgets the guest's SSH host key: cloud-init sees changed data as a
+new instance, applies the network at that boot and makes new host keys, which the next SSH
+connection trusts on first use, as after `create_vm`. A stopped VM is changed without a
+restart and then started by `start_vm`. Nothing else is changed by this step, and like every
+step it touches only VMs tagged `workstation` with the configuration's own VMIDs.

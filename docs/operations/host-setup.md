@@ -89,6 +89,12 @@ pveum user token add workstation@pve service --privsep 0 --output-format json \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])' > /root/workstation-pve-token
 ```
 
+`VM.Config.Network` lets the token set the VM's interfaces; `SDN.Use` lets it attach them to
+a bridge (Proxmox VE 8 and later check it per bridge and VLAN, below `/sdn/zones/localnetwork`;
+the ACL on `/` covers that). Every bridge named in `interfaces` (or `defaults.bridge`) must
+exist on the node, and an interface with a `vlan` tag needs a VLAN-aware bridge
+(`bridge-vlan-aware yes` in `/etc/network/interfaces`). The service does not create bridges.
+
 The last command writes the token secret to a file instead of the screen (Proxmox shows it
 only once).
 

@@ -26,7 +26,6 @@
   },
   "defaults": {
     "storage": "local-lvm",
-    "bridge": "vmbr0",
     "image": "local:import/ubuntu-26.04-server-cloudimg-amd64.qcow2"
   },
   "openbao": {
@@ -50,13 +49,22 @@
       "memory_mib": 24576,
       "memory_min_mib": 8192,
       "disk_gib": 128,
-      "network": {
-        "ip": "10.0.0.85/24",
-        "gateway": "10.0.0.1",
-        "dns": [
-          "10.0.0.1"
-        ]
-      },
+      "interfaces": [
+        {
+          "name": "mgmt",
+          "bridge": "vmbr1",
+          "ip": "10.0.0.85/24",
+          "gateway": "10.0.0.1",
+          "dns": [
+            "10.0.0.1"
+          ]
+        },
+        {
+          "name": "lan",
+          "bridge": "vmbr0",
+          "dhcp": true
+        }
+      ],
       "gpu": {
         "profile": "venus",
         "hostmem_mib": 8192
@@ -81,13 +89,15 @@
       "browser": {
         "enabled": true,
         "allowed_networks": [
-          "10.0.0.0/24"
+          "10.0.0.0/24",
+          "10.0.1.0/24"
         ]
       },
       "stream": {
         "enabled": true,
         "allowed_networks": [
-          "10.0.0.0/24"
+          "10.0.0.0/24",
+          "10.0.1.0/24"
         ]
       }
     }

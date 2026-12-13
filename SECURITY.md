@@ -24,7 +24,13 @@ credentials in an issue.
 - The guest firewall (nftables) drops incoming traffic except SSH from the provisioning
   network and the browser and streaming ports from the networks you configure
   (`browser.allowed_networks`, `stream.allowed_networks`). Sunshine's web interface port
-  (47990) is not opened; the service reaches it only over SSH inside the guest.
+  (47990) is not opened; the service reaches it only over SSH inside the guest. The rules
+  match source networks on every interface. A workstation with several `interfaces` also
+  gets a reverse-path check: a packet is dropped unless the route back to its source leaves
+  through the interface it arrived on, so a host on the LAN cannot borrow an address of the
+  management network. The certificate of the browser sessions names the management address
+  only; from another interface's address the browser warns about the name, and the
+  fingerprint is what identifies the guest.
 
 - Direct host display (`host_display.mode: direct`): the VM's screen is a SPICE socket
   without a password under `/run/workstation` (directory `0750`, socket `0660`, group
