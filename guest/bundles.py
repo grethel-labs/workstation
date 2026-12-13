@@ -16,7 +16,7 @@ FLATPAK = {
     'dev': ('com.visualstudio.code',),
     'creative': (),
     'gaming': ('org.prismlauncher.PrismLauncher',),
-    'tv': ('org.mozilla.firefox', 'com.github.iwalton3.jellyfin-media-player', 'com.spotify.Client',
+    'tv': ('org.mozilla.firefox', 'org.jellyfin.JellyfinDesktop', 'com.spotify.Client',
            'org.DolphinEmu.dolphin-emu'),
 }
 FLATHUB = {

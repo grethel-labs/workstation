@@ -34,13 +34,16 @@ TV_UA = ('Mozilla/5.0 (SMART-TV; Linux; Tizen 6.5) AppleWebKit/537.36 (KHTML, li
          '85.0.4183.93/6.5 TV Safari/537.36')
 
 APPS = {
-    'jellyfin': {'label': 'Jellyfin', 'note': 'Filme & Serien', 'argv': ['flatpak', 'run', 'com.github.iwalton3.jellyfin-media-player', '--tv', '--fullscreen']},
+    'jellyfin': {'label': 'Jellyfin', 'note': 'Filme & Serien',
+                 'argv': ['flatpak', 'run', 'org.jellyfin.JellyfinDesktop', '--tv', '--fullscreen', '--scale-factor', '{scale}']},
     'youtube': {'label': 'YouTube', 'note': 'bis 4K', 'web': 'https://www.youtube.com/tv', 'ua': TV_UA},
     'netflix': {'label': 'Netflix', 'note': '720p (Linux)', 'web': 'https://www.netflix.com/browse'},
     'prime-video': {'label': 'Prime Video', 'note': 'SD/720p (Linux)', 'web': 'https://www.primevideo.com/'},
     'crunchyroll': {'label': 'Crunchyroll', 'note': 'Anime', 'web': 'https://www.crunchyroll.com/'},
-    'spotify': {'label': 'Spotify', 'note': 'Musik', 'argv': ['flatpak', 'run', 'com.spotify.Client']},
-    'dolphin': {'label': 'Dolphin', 'note': 'GameCube & Wii', 'argv': ['flatpak', 'run', 'org.DolphinEmu.dolphin-emu']},
+    'spotify': {'label': 'Spotify', 'note': 'Musik',
+                'argv': ['flatpak', 'run', 'com.spotify.Client', '--force-device-scale-factor={scale}']},
+    'dolphin': {'label': 'Dolphin', 'note': 'GameCube & Wii', 'argv': ['flatpak', 'run', 'org.DolphinEmu.dolphin-emu'],
+                'env': {'QT_SCALE_FACTOR': '{scale}'}},
 }
 
 USER_JS = '''// written by tv-home
@@ -99,11 +102,17 @@ def profile(app: str, ua: str | None = None, scale: int | None = None) -> Path:
     return p
 
 
-def app_argv(app: str) -> list[str]:
+def app_argv(app: str, scale: int | None = None) -> list[str]:
     spec = APPS[app]
+    scale = screen_scale() if scale is None else scale
     if 'web' in spec:
-        return FIREFOX + ['--new-instance', '--profile', str(profile(app, spec.get('ua'))), '--kiosk', spec['web']]
-    return list(spec['argv'])
+        return FIREFOX + ['--new-instance', '--profile', str(profile(app, spec.get('ua'), scale)), '--kiosk', spec['web']]
+    return [a.format(scale=scale) for a in spec['argv']]
+
+
+def app_env(app: str, scale: int | None = None) -> dict:
+    scale = screen_scale() if scale is None else scale
+    return {**os.environ, **{k: v.format(scale=scale) for k, v in APPS[app].get('env', {}).items()}}
 
 
 class Launcher:
@@ -125,7 +134,8 @@ class Launcher:
 
     def launch(self, app: str) -> None:
         self.stop()
-        self.proc = subprocess.Popen(app_argv(app), start_new_session=True,
+        scale = screen_scale()
+        self.proc = subprocess.Popen(app_argv(app, scale), env=app_env(app, scale), start_new_session=True,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

@@ -109,7 +109,7 @@ class ProvisionDryRun(unittest.TestCase):
             self.assertIn(pkg, install)
         flat = next(a for a in argv if a[:2] == ['flatpak', 'install'])
         self.assertIn('org.mozilla.firefox', flat)
-        self.assertIn('com.github.iwalton3.jellyfin-media-player', flat)
+        self.assertIn('org.jellyfin.JellyfinDesktop', flat)
         self.assertIn('signed-by=/usr/share/keyrings/hyperhdr.asc', self.read('/etc/apt/sources.list.d/hyperhdr.list'))
         # the TV has no Xfce rice: the launcher follows the mood itself
         self.assertEqual(json.loads(self.read('/etc/workstation/mood.json'))['id'], 'ocean')

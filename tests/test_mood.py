@@ -211,6 +211,12 @@ class TvHomeTest(unittest.TestCase):
         self.assertIn('media.eme.enabled", true', prefs)
         self.assertNotIn('useragent', (Path(self.tv.app_argv('netflix')[5]) / 'user.js').read_text())
 
+    def test_native_apps_scale_to_the_tv(self):
+        self.assertEqual(self.tv.app_argv('jellyfin', 2),
+                         ['flatpak', 'run', 'org.jellyfin.JellyfinDesktop', '--tv', '--fullscreen', '--scale-factor', '2'])
+        self.assertIn('--force-device-scale-factor=2', self.tv.app_argv('spotify', 2))
+        self.assertEqual(self.tv.app_env('dolphin', 2)['QT_SCALE_FACTOR'], '2')
+
 
 if __name__ == '__main__':
     unittest.main()
