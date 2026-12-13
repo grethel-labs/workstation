@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / 'host/workstation-host'
 GUARD = ROOT / 'host/workstation-gpu-guard'
 PACKAGES = ('virgl-server', 'mesa-vulkan-drivers', 'cage', 'seatd', 'libopengl0', 'libva-drm2', 'libva-x11-2',
-            'libva-wayland2', 'mesa-va-drivers', 'squashfs-tools', 'virt-viewer', 'gstreamer1.0-alsa')
+            'libva-wayland2', 'mesa-va-drivers', 'squashfs-tools', 'virt-viewer', 'gstreamer1.0-alsa',
+            'gstreamer1.0-plugins-base', 'gstreamer1.0-plugins-good')
 VENUS_ARGS = ('-display egl-headless,gl=core -device virtio-vga-gl,id=vga,bus=pcie.0,addr=0x1,'
               'blob=on,hostmem=4096M,venus=on')
 
@@ -386,11 +387,20 @@ class KioskSessionTest(unittest.TestCase):
             args = Path(tmp) / 'args'
             fake.write_text('#!/bin/sh\nprintf "%s\\n" "$*" > "$ARGS_FILE"\n')
             fake.chmod(0o755)
+            asound = Path(tmp) / 'asound'
+            for i, present in enumerate((0, 1)):
+                (asound / 'card0').mkdir(parents=True, exist_ok=True)
+                (asound / f'card0/eld#0.{i}').write_text(f'monitor_present\t\t{present}\n')
+            for pcm, i in ((3, 0), (7, 1)):
+                (asound / f'card0/pcm{pcm}p').mkdir()
+                (asound / f'card0/pcm{pcm}p/info').write_text(f'card: 0\ndevice: {pcm}\nid: HDMI {i}\nname: HDMI {i}\n')
             env = dict(os.environ, WS_REMOTE_VIEWER=str(fake), ARGS_FILE=str(args), WS_MODE='direct',
-                       WS_SOCKET=str(sock_path))
+                       WS_SOCKET=str(sock_path), WS_ASOUND=str(asound), HOME=tmp)
             p = subprocess.run(['bash', str(ROOT / 'host/kiosk/kiosk-session')], env=env, capture_output=True,
                                text=True, timeout=10)
             server.close()
             self.assertNotEqual(p.returncode, 0)
             self.assertEqual(args.read_text().split(), ['--kiosk', '--kiosk-quit', 'on-disconnect',
                                                         f'spice+unix://{sock_path}'])
+            # the VM's sound goes to the HDMI output that has a monitor (the TV)
+            self.assertIn('slave.pcm "hw:0,7"', (Path(tmp) / '.asoundrc').read_text())

@@ -6,8 +6,27 @@
 # Moonlight shows a dialog and waits for a click, so this script ends instead.
 # Either way cage exits with it and workstation-kiosk.service starts a new session.
 set -u
+# The sound of a directly shown VM goes to the HDMI/DP output that has a monitor attached:
+# its ELD says monitor_present, and ELD N belongs to the PCM named "HDMI N" of that card.
+hdmi_sound() {
+    local asound=${WS_ASOUND:-/proc/asound} eld card n info
+    for eld in "$asound"/card*/eld#*; do
+        [ -f "$eld" ] && grep -Eq '^monitor_present[[:space:]]+1' "$eld" || continue
+        card=${eld#"$asound"/card}; card=${card%%/*}; n=${eld##*.}
+        for info in "$asound/card$card"/pcm*p/info; do
+            if grep -Eq "^id: HDMI $n\$" "$info"; then
+                printf 'pcm.!default {\n    type plug\n    slave.pcm "hw:%s,%s"\n}\nctl.!default {\n    type hw\n    card %s\n}\n' \
+                    "$card" "$(sed -n 's/^device: //p' "$info")" "$card" > "$HOME/.asoundrc"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+
 if [ "${WS_MODE:-stream}" = direct ]; then
     viewer=${WS_REMOTE_VIEWER:-/usr/bin/remote-viewer}
+    hdmi_sound || echo "no HDMI/DP output with a monitor for the sound; using the default"
     for _ in $(seq 1 30); do [ -S "$WS_SOCKET" ] && break; sleep 1; done
     [ -S "$WS_SOCKET" ] || { echo "no SPICE socket $WS_SOCKET (VM not running?)"; exit 1; }
     "$viewer" --kiosk --kiosk-quit on-disconnect "spice+unix://$WS_SOCKET"

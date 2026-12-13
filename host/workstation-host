@@ -28,12 +28,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-VERSION = '0.3.0'
+VERSION = '0.3.2'
 ROOT = os.environ.get('WS_HOST_ROOT', '')
 HERE = Path(__file__).resolve().parent
 
 PACKAGES = ('virgl-server', 'mesa-vulkan-drivers', 'cage', 'seatd', 'libopengl0', 'libva-drm2', 'libva-x11-2',
-            'libva-wayland2', 'mesa-va-drivers', 'squashfs-tools', 'virt-viewer', 'gstreamer1.0-alsa')
+            'libva-wayland2', 'mesa-va-drivers', 'squashfs-tools', 'virt-viewer', 'gstreamer1.0-alsa',
+            'gstreamer1.0-plugins-base', 'gstreamer1.0-plugins-good')
 PINS = {
     'moonlight': {
         'version': '6.2.0',
