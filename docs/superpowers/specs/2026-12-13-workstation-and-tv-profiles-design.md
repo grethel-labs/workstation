@@ -43,7 +43,7 @@ grethel-labs mood service will publish ([mood service design](2026-12-13-mood-se
   shared buffers (no video encoding).
 - Ubuntu 26.04 guests have `kasmxproxy` (KasmVNC 1.5.2), the `vhci-hcd` USB/IP module,
   `openbox`, `flatpak`, `dolphin-emu` 2512 and Kodi 21.3 in the archive.
-- The WLED controller of the TV (`10.60.0.10` in the owner's inventory) does not answer
+- The WLED controller of the TV (in the owner's inventory) does not answer
   from cn-0001's management network.
 
 ## Configuration: what is new
@@ -62,7 +62,7 @@ All new keys are optional; a configuration from 0.1.0 means exactly what it mean
     "mood": "cyber",                  // NEW: starting mood; `bin/service mood` changes it live
     "usb": {"host_devices": ["248a:8208"], "remote": "usbip"},   // NEW
     "tv": {"apps": ["jellyfin", "youtube", …], "jellyfin_url": "https://…"},  // NEW, session tv
-    "ambilight": {"wled": "10.60.0.10", "layout": {…}},          // NEW, session tv
+    "ambilight": {"wled": "10.0.0.50", "layout": {…}},          // NEW, session tv
     "cec": {"enabled": false},        // NEW, session tv
     "browser": {"mirror_console": true, …}                        // NEW key
   }],

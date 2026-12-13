@@ -71,7 +71,7 @@ class ProvisionDryRun(unittest.TestCase):
         users = [{'name': 'tv', 'password': 'pw-tv-123', 'console': True, 'browser': False}]
         return document(users=users, session='tv', bundles=[], mood=moodlib.from_palette('ocean', 3),
                         tv={'apps': ['jellyfin', 'youtube', 'netflix'], 'jellyfin_url': 'https://jf.example.internal'},
-                        ambilight={'wled': '10.60.0.10', 'port': 4048, 'bottom_gap': 0.07,
+                        ambilight={'wled': '10.0.0.50', 'port': 4048, 'bottom_gap': 0.07,
                                    'edges': [{'side': 'bottom', 'count': 36, 'direction': 'right_to_left'},
                                              {'side': 'left', 'count': 43, 'direction': 'bottom_to_top'},
                                              {'side': 'top', 'count': 79, 'direction': 'left_to_right'},

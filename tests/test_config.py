@@ -130,7 +130,7 @@ def tv_config():
     tv.update(session='tv', reserved_cores=2, memory_min_mib=4096, mood='ocean',
               usb={'host_devices': ['248a:8208', '4842:0001']},
               tv={'apps': ['jellyfin', 'youtube', 'netflix'], 'jellyfin_url': 'https://jellyfin.example.internal'},
-              ambilight={'wled': '10.60.0.10'}, cec={'enabled': True})
+              ambilight={'wled': '10.0.0.50'}, cec={'enabled': True})
     tv['users'][0]['console'] = True
     tv['browser']['mirror_console'] = True
     d['host_display'] = {'workstation': tv['name'], 'connectors': ['HDMI-A-1'], 'mode': 'direct',
@@ -168,7 +168,7 @@ class ProfilesConfigTest(unittest.TestCase):
         self.assertEqual((tv.session, tv.reserved_cores, tv.memory_min_mib, tv.mood), ('tv', 2, 4096, 'ocean'))
         self.assertEqual(tv.usb.host_devices, ['248a:8208', '4842:0001'])
         self.assertEqual(tv.tv.apps, ['jellyfin', 'youtube', 'netflix'])
-        self.assertEqual(tv.ambilight.wled, '10.60.0.10')
+        self.assertEqual(tv.ambilight.wled, '10.0.0.50')
         self.assertEqual(len(tv.ambilight.edges), 5)  # the owner's 240-LED layout is the default
         self.assertEqual(sum(e['count'] for e in tv.ambilight.edges), 240)
         self.assertTrue(tv.cec)

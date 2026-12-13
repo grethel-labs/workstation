@@ -129,9 +129,9 @@ class AmbilightTest(unittest.TestCase):
             self.assertTrue(0 <= led['hmin'] < led['hmax'] <= 1 and 0 <= led['vmin'] < led['vmax'] <= 1, led)
 
     def test_config_targets_wled_with_ddp(self):
-        cfg = ambilight.hyperhdr_config({'wled': '10.60.0.10', 'port': 4048, 'edges': OWNER_EDGES, 'bottom_gap': 0.07})
+        cfg = ambilight.hyperhdr_config({'wled': '10.0.0.50', 'port': 4048, 'edges': OWNER_EDGES, 'bottom_gap': 0.07})
         self.assertEqual(cfg['device']['type'], 'ddp')
-        self.assertEqual(cfg['device']['host'], '10.60.0.10')
+        self.assertEqual(cfg['device']['host'], '10.0.0.50')
 
 
 class CecTest(unittest.TestCase):
