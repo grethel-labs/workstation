@@ -105,12 +105,7 @@ def gtk_css(doc: dict) -> str:
             f'@define-color theme_base_color {c["background"]};\n'
             f'@define-color theme_fg_color {c["foreground"]};\n'
             f'@define-color theme_text_color {c["foreground"]};\n'
-            f'@define-color theme_selected_fg_color {c["background"]};\n'
-            '/* desktop icon labels stay readable on the generated wallpaper */\n'
-            'XfdesktopIconView.view, .xfdesktop-icon-view.view {\n'
-            f'  color: {c["foreground"]}; background-color: transparent; text-shadow: 0 1px 3px rgba(0,0,0,0.85); }}\n'
-            'XfdesktopIconView.view:selected, .xfdesktop-icon-view.view:selected {\n'
-            f'  color: {c["foreground"]}; background-color: alpha({c["primary"]}, 0.35); border-radius: 6px; }}\n')
+            f'@define-color theme_selected_fg_color {c["background"]};\n')
 
 
 def terminalrc(doc: dict) -> str:
@@ -147,6 +142,9 @@ def rice_settings(doc: dict, wallpaper: str) -> dict:
         'xfwm4': {'/general/title_font': 'Inter Bold 10', '/general/use_compositing': True,
                   '/general/show_frame_shadow': True, '/general/title_alignment': 'center'},
         'panel_rgba': [round(r / 255, 4), round(g / 255, 4), round(b / 255, 4), 0.86],
+        # desktop icon labels: the mood's text colour on a dim plate, readable on any wallpaper
+        'label_rgba': [round(v / 255, 4) for v in rgb(c['foreground'])] + [1.0],
+        'label_bg_rgba': [round(r / 255, 4), round(g / 255, 4), round(b / 255, 4), 0.55],
         'launcher': 'rofi -show drun -theme ~/.config/rofi/mood.rasi',
     }
 

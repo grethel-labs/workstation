@@ -124,7 +124,7 @@ class ProvisionDryRun(unittest.TestCase):
             self.assertIn('#070F19', svg)
             self.assertIn('#32DBE8', svg)
             self.assertIn('accent_bg_color #32DBE8', self.read(f'/home/{user}/.config/gtk-3.0/gtk.css'))
-            self.assertIn('XfdesktopIconView.view', self.read(f'/home/{user}/.config/gtk-3.0/gtk.css'))
+            self.assertEqual(json.loads(self.read(f'/home/{user}/.local/share/workstation/rice.json'))['label_rgba'][3], 1.0)
             self.assertIn('ws-rice-session', self.read(f'/home/{user}/.config/autostart/workstation-rice.desktop'))
         self.assertEqual(self.read('/etc/workstation/mood-users').split(), ['anna', 'ben', 'carl'])
         argv = [c['argv'] for c in self.commands()]
