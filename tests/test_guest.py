@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -405,6 +406,42 @@ class ProvisionDryRun(unittest.TestCase):
         self.assertIn('ip saddr 192.168.5.0/24 udp dport { 47998-48000, 48002, 48010 } accept', nft)
         self.assertNotIn('47990', nft)
 
+    def test_single_interface_has_no_reverse_path_check(self):
+        for doc in (document(), document(reverse_path_filter=False)):
+            self.run_provision(doc)
+            nft = self.read('/etc/nftables.conf')
+            self.assertNotIn('prerouting', nft)
+            self.assertNotIn('fib', nft)
+
+    def test_several_interfaces_reverse_path_check(self):
+        self.run_provision(document(reverse_path_filter=True, usb_remote='usbip'))
+        nft = self.read('/etc/nftables.conf')
+        pre = nft[nft.index('chain prerouting'):nft.index('chain input')]
+        lines = [line.strip() for line in pre.splitlines()]
+        self.assertEqual(lines[1:7], ['type filter hook prerouting priority -150; policy accept;',
+                                      'iif lo accept',
+                                      'udp sport 67 udp dport 68 accept',
+                                      'icmpv6 type { nd-router-advert, nd-neighbor-solicit } accept',
+                                      'fib saddr . iif oif missing drop',
+                                      '}'])
+        # the input rules match source networks on every interface, never an interface
+        body = nft[nft.index('chain input'):nft.index('chain forward')]
+        self.assertEqual([line.strip() for line in body.splitlines() if 'iif' in line], ['iif lo accept'])
+        self.assertIn('ip saddr 10.0.9.0/24 tcp dport 22 accept', body)
+        self.assertIn('ip saddr 192.168.5.0/24 udp dport { 47998-48000, 48002, 48010 } accept', body)
+        self.assertIn('udp sport 67 udp dport 68 accept', body)  # the DHCP interface gets its lease
+        self.assertIn('policy drop', body)
+
+    def test_reverse_path_filter_must_be_boolean(self):
+        env = dict(os.environ, WS_GUEST_ROOT=str(self.root), WS_GUEST_DRYRUN='1', WS_GUEST_CMDLOG=str(self.log))
+        p = subprocess.run([sys.executable, str(PROVISION), 'apply'], input=json.dumps(document(reverse_path_filter='yes')),
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 2)
+
+    def test_health_reports_addresses(self):
+        out = self.run_provision({}, 'health')
+        self.assertEqual(out['addresses'], {})
+
     def test_firewall_replaces_only_its_own_table(self):
         self.run_provision(document())
         nft = self.read('/etc/nftables.conf')
@@ -481,6 +518,13 @@ class GuestClientTest(unittest.TestCase):
         self.assertIsNone(doc['browser']['tls_cert'])
         self.assertEqual(doc['console_resolution'], '1920x1080')
         self.assertEqual(guest_document(ws, self.cfg.provisioning, '2560x1440')['console_resolution'], '2560x1440')
+
+    def test_document_reverse_path_filter(self):
+        self.assertFalse(guest_document(self.cfg.workstations[0], self.cfg.provisioning)['reverse_path_filter'])
+        ws = self.cfg.workstations[0]
+        two = replace(ws, interfaces=[ws.interfaces[0], replace(ws.interfaces[0], name='lan', bridge='vmbr7', ip=None,
+                                                                gateway=None, dns=[], dhcp=True)])
+        self.assertTrue(guest_document(two, self.cfg.provisioning)['reverse_path_filter'])
 
     def test_provision_passes_secrets_on_stdin(self):
         runner = mock.create_autospec(SshRunner, instance=True)
@@ -660,3 +704,25 @@ class SunshineForgetTest(SunshineAcceptTest):
         runner.run.return_value = '{"forgotten": 1}'
         self.assertEqual(Guest(runner).sunshine_forget('kiosk-pve1'), {'forgotten': 1})
         self.assertEqual(runner.run.call_args[0][0][-2:], ['sunshine-forget', 'kiosk-pve1'])
+
+
+class AddressesTest(unittest.TestCase):
+    def test_parse_ip_json(self):
+        import importlib.util
+        sys.path.insert(0, str(ROOT / 'guest'))
+        try:
+            spec = importlib.util.spec_from_file_location('ws_provision', PROVISION)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        finally:
+            sys.path.remove(str(ROOT / 'guest'))
+        text = json.dumps([
+            {'ifname': 'eth0', 'addr_info': [{'family': 'inet', 'local': '10.0.0.85', 'prefixlen': 24, 'scope': 'global'}]},
+            {'ifname': 'eth1', 'addr_info': [{'family': 'inet', 'local': '10.0.1.23', 'prefixlen': 24, 'scope': 'global',
+                                              'dynamic': True},
+                                             {'family': 'inet6', 'local': 'fe80::1', 'prefixlen': 64, 'scope': 'link'}]},
+            {'ifname': 'eth2', 'addr_info': []},
+        ])
+        self.assertEqual(mod.addresses(text), {'eth0': ['10.0.0.85/24'], 'eth1': ['10.0.1.23/24']})
+        self.assertEqual(mod.addresses(''), {})
+        self.assertEqual(mod.addresses('not json'), {})

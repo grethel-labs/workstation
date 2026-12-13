@@ -82,6 +82,14 @@ def _run_step(cfg: Config, step: Step, pve, host, guest_factory, results: dict, 
             pve.start(d['vmid'])
     elif step.kind == 'set_resources':
         pve.set_config(d['vmid'], **d['options'])
+    elif step.kind == 'set_network':
+        if d.get('restart'):
+            pve.shutdown(d['vmid'])
+        pve.set_config(d['vmid'], **d['options'], **({'delete': ','.join(d['delete'])} if d['delete'] else {}))
+        if d.get('restart'):
+            pve.start(d['vmid'])
+        # Changed cloud-init data is a new instance for cloud-init, which then makes new SSH host keys.
+        guest_factory(cfg.workstation(step.target)).forget_host_key()
     elif step.kind == 'set_usb':
         host.usb(d['vmid'], d['devices'])
     elif step.kind == 'start_vm':
@@ -137,6 +145,8 @@ def status(cfg: Config, pve, host, guest_factory, kiosk_in_scope: bool) -> dict:
                              'mirror': v.get('mirror', False)} for u, v in h.get('kasm', {}).items()]
                 entry.update(renderer=h.get('renderer'), vulkan=h.get('vulkan'), sunshine=h.get('sunshine'),
                              console=h.get('console'), browser=browser_entries(ws, sessions))
+                if h.get('addresses'):
+                    entry['addresses'] = h['addresses']
         out['workstations'][ws.name] = entry
     if host is not None and kiosk_in_scope:
         out['kiosk'] = host.kiosk_status()

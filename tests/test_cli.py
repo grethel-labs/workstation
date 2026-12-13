@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from workstation import cli  # noqa: E402
+from workstation.network import network_options  # noqa: E402
 from workstation.proxmox import PveError  # noqa: E402
 
 VENUS_ARGS = ('-display egl-headless,gl=core -device virtio-vga-gl,id=vga,bus=pcie.0,addr=0x1,'
@@ -57,6 +58,11 @@ class World:
                 world.calls.append(('create_vm', ws.vmid))
                 world.vms[ws.vmid] = {'status': 'stopped', 'config': {'tags': 'workstation', 'vga': 'virtio-gl,memory=256',
                                                                      'cores': ws.cores, 'memory': ws.memory_mib}}
+                # Proxmox fills in a MAC for every NIC created without one.
+                for key, value in network_options(ws).items():
+                    if key.startswith('net') and value.startswith('virtio,'):
+                        value = value.replace('virtio,', f'virtio=BC:24:11:00:{ws.vmid % 100:02d}:{key[3:]:0>2},', 1)
+                    world.vms[ws.vmid]['config'][key] = value
 
             def start(self, vmid):
                 world.calls.append(('start', vmid))
@@ -334,7 +340,9 @@ class NoHostChannelTest(unittest.TestCase):
         cfg = replace(cfg, workstations=[cfg.workstation('ws-office')], host_display=None,
                       proxmox=replace(cfg.proxmox, host_channel=None))
         w = World()
-        w.vms[9481] = {'status': 'running', 'config': {'tags': 'workstation', 'vga': 'std', 'cores': 4, 'memory': 6144}}
+        w.vms[9481] = {'status': 'running', 'config': {'tags': 'workstation', 'vga': 'std', 'cores': 4, 'memory': 6144,
+                                                       'net0': 'virtio=BC:24:11:12:34:57,bridge=vmbr0',
+                                                       'ipconfig0': 'ip=10.0.0.81/24,gw=10.0.0.1', 'nameserver': '10.0.0.1'}}
         plan = make_plan(cfg, w.pve, None)
         self.assertEqual(plan.problems, [])
         apply(cfg, plan, w.pve, None, w.guest)

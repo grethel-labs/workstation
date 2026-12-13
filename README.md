@@ -46,6 +46,7 @@ The same code builds very different machines; only the configuration differs
 | Screen | browser sessions (several screens each) and the streamed console | the VM's own screen on the host's HDMI at 4K over local SPICE GL (`host_display.mode: direct`), and the same screen in the browser (`browser.mirror_console`) |
 | Software | `bundles`: `dev` (VS Code, toolchains), `creative` (Blender, Kdenlive, GIMP, Krita, Inkscape, OBS, Audacity), `gaming` (Prism Launcher for Minecraft, Java, MangoHud) | `session: tv`: a full-screen launcher for Jellyfin, YouTube (TV interface), Netflix, Prime Video, Crunchyroll, Spotify, Dolphin |
 | USB | the user's own devices over USB/IP inside SSH (`usb.remote: usbip`, `ws-usb`) | host USB devices (keyboard receiver, remote) passed to the VM (`usb.host_devices`) |
+| Network | `interfaces`: management (static, used by the service) on one bridge, the LAN by DHCP on another | the same |
 | Sound | Sunshine/Moonlight | SPICE to the TV's HDMI input |
 | Look | `mood` from the palette in [guest/moods.json](guest/moods.json): wallpaper, colours, icons, fonts | the launcher follows the `mood`; `ambilight` drives a WLED strip from the screen edges (HyperHDR, DDP) |
 
@@ -55,6 +56,16 @@ the one with `host_display` owns the host's monitor. What was tested, and what n
 [acceptance run 2026-12-13](docs/operations/acceptance.md#2026-12-13-workstation-and-tv-profiles).
 Streaming quality is limited by the services' DRM on Linux (Netflix 720p, Prime Video
 SD to 720p, Widevine L3); see the [design](docs/superpowers/specs/2026-12-13-workstation-and-tv-profiles-design.md#tv-services-and-their-quality).
+
+A workstation has one or more network `interfaces` (up to 8): each on a bridge, optionally
+with a VLAN tag and a fixed MAC, by DHCP or with a static address, and at most one with the
+default gateway. The first is the management interface: it is static, and the service
+reaches the guest, shows browser URLs and points the kiosk at its address. Adding or
+removing an interface on an existing VM is one planned step (`set_network`) that restarts a
+running VM, because cloud-init sets the addresses at boot. The older single `network` block
+on `defaults.bridge` still works and means one interface. `status` lists the addresses the
+guest holds on each interface, such as the one the LAN's DHCP gave it.
+[Design](docs/superpowers/specs/2026-12-13-multiple-interfaces-design.md).
 
 GPU profiles: `virgl` (OpenGL; Vulkan falls back to the CPU) and `venus` (adds Vulkan; needs
 the host channel and reserves GPU memory). Why these transports and not RDP, Guacamole or
@@ -105,7 +116,10 @@ Every operation and exit code: [service contract](docs/contract.md).
   of checked verbs and logs every call.
 - Guest firewall (nftables, default drop): SSH from the provisioning network, each browser
   port and Sunshine's stream ports only from the networks you list; Sunshine's admin UI is
-  never opened. Browser sessions require TLS and the user's password.
+  never opened. Browser sessions require TLS and the user's password. The rules match
+  source networks on every interface; with several interfaces a reverse-path check drops a
+  packet whose source address is not routed back through the interface it came in on, so a
+  LAN host cannot pose as the management network.
 - The GPU console logs in automatically. While it is streamed (`stream.enabled`) it never
   locks, because a lock turns the stream black: whoever sees the host's monitor or holds a
   paired Moonlight client uses that desktop. Put it on a display you control, or turn the
@@ -119,7 +133,8 @@ python3 -m unittest discover -s tests
 
 Configuration, planner, apply and CLI against in-memory fakes; the Proxmox client against a
 local HTTPS server; the host helper, the GPU guard and the guest provisioner in dry-run
-roots; the diagrams against their sources. CI runs them on every push and pull request.
+roots; the guest firewall in throwaway network namespaces where `nft` and unprivileged user
+namespaces exist (skipped elsewhere); the diagrams against their sources. CI runs them on every push and pull request.
 
 ## Diagrams
 

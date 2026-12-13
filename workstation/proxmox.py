@@ -12,6 +12,7 @@ import urllib.request
 from typing import Any
 
 from .config import Defaults, Provisioning, Proxmox, Workstation
+from .network import network_options
 
 VIRGL_VGA = 'virtio-gl,memory=256'
 
@@ -139,21 +140,17 @@ class ProxmoxClient:
         return self.get(f'{self._vm(vmid)}/config') or {}
 
     def create_vm(self, ws: Workstation, defaults: Defaults, prov: Provisioning) -> None:
-        net = ws.network
         params = {
             'vmid': ws.vmid, 'name': ws.name, 'cores': ws.cores, 'memory': ws.memory_mib,
             'cpu': 'host', 'machine': 'q35', 'ostype': 'l26', 'scsihw': 'virtio-scsi-pci',
             'scsi0': f'{defaults.storage}:0,import-from={defaults.image}',
             'ide2': f'{defaults.storage}:cloudinit', 'boot': 'order=scsi0',
-            'net0': f'virtio,bridge={defaults.bridge}',
-            'ipconfig0': f'ip={net.ip},gw={net.gateway}',
+            **network_options(ws),  # net<i>, ipconfig<i>, nameserver
             'ciuser': 'wsadmin',
             # Proxmox expects this value URL-encoded once more inside the form field.
             'sshkeys': urllib.parse.quote(prov.ssh_public_key, safe=''),
             'agent': 'enabled=1', 'serial0': 'socket', 'tags': 'workstation', 'vga': VIRGL_VGA,
         }
-        if net.dns:
-            params['nameserver'] = ' '.join(net.dns)
         if ws.reserved_cores is not None:
             params['cpuunits'] = 1000 * ws.reserved_cores  # a weight; Proxmox's default is 100
         if ws.memory_min_mib is not None:
