@@ -102,6 +102,7 @@ class ProvisionDryRun(unittest.TestCase):
         self.assertEqual(result['kasm'][0]['user'], 'tv')
         self.assertTrue(result['kasm'][0]['mirror'])
         self.assertIn('kasmxproxy -a :0', self.read('/home/tv/.vnc/xstartup'))
+        self.assertIn('while :; do', self.read('/home/tv/.vnc/xstartup'))  # follows console restarts
         argv = [c['argv'] for c in self.commands()]
         install = next(a for a in argv if a[:2] == ['apt-get', 'install'] and 'openbox' in a)
         for pkg in ('openbox', 'flatpak', 'hyperhdr', 'cec-utils'):

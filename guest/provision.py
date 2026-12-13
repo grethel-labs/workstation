@@ -943,8 +943,12 @@ desktop:
 
 MIRROR_XSTARTUP = """#!/bin/sh
 # Browser view of the GPU console (KasmVNC): kasmxproxy copies display :0 into this one.
+# The console restarts (login, provisioning); the copy follows it.
 export XAUTHORITY="$HOME/.Xauthority"
-exec kasmxproxy -a :0 -v "$DISPLAY" -f 30
+while :; do
+    kasmxproxy -a :0 -v "$DISPLAY" -f 30
+    sleep 2
+done
 """
 
 XSTARTUP = """#!/bin/sh
