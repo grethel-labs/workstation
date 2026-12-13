@@ -9,6 +9,7 @@ start that would exhaust host memory. Margins: /etc/workstation/guard.env
 """
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -63,9 +64,18 @@ def main(argv):
         print('usage: workstation-gpu-guard VMID PHASE')
         return 0
     vmid, phase = argv[1], argv[2]
-    if phase != 'pre-start':
+    if phase not in ('pre-start', 'post-start'):
         return 0
     conf = vm_config(vmid)
+    socket = f'/run/workstation/spice-{vmid}.sock'
+    direct = f'addr={socket},' in conf.get('args', '')
+    if phase == 'post-start':
+        if direct:  # the kiosk (group ws-kiosk) shows this VM's screen through its local SPICE socket
+            subprocess.run(['chgrp', 'ws-kiosk', socket], check=False)
+            subprocess.run(['chmod', '0660', socket], check=False)
+        return 0
+    if direct:
+        subprocess.run(['install', '-d', '-m', '0750', '-g', 'ws-kiosk', '/run/workstation'], check=False)
     m = re.search(r'hostmem=([0-9]+)M', conf.get('args', ''))
     hostmem = int(m.group(1)) if m and 'venus=on' in conf.get('args', '') else 0
     memory = int(re.match(r'[0-9]+', conf.get('memory', '2048')).group(0))

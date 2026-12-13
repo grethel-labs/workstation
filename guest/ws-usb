@@ -1,0 +1,24 @@
+#!/bin/sh
+# USB devices of your own computer in this workstation, through USB/IP inside SSH.
+#   ws-usb howto            how to connect from your computer (Linux or Windows)
+#   ws-usb list             devices your computer offers through the tunnel
+#   ws-usb attach BUSID     use one of them here
+#   ws-usb port             devices attached here;   ws-usb detach PORT
+set -eu
+port=$((32000 + $(id -u) % 1000))
+case "${1:-howto}" in
+    howto)
+        cat <<EOF
+On your computer, share the device with usbipd (Linux: modprobe usbip-host; usbipd -D;
+usbip bind -b BUSID — Windows: winget install usbipd; usbipd bind --busid BUSID), then
+open the tunnel and attach:
+    ssh -R $port:localhost:3240 $(id -un)@<this workstation>
+    ws-usb list
+    ws-usb attach BUSID
+The device travels only inside your SSH connection; nothing else is opened.
+EOF
+        ;;
+    list) exec usbip --tcp-port "$port" list -r 127.0.0.1 ;;
+    attach|detach|port) exec sudo -n /usr/local/sbin/ws-usb-root "$@" ;;
+    *) echo "usage: ws-usb howto|list|attach BUSID|port|detach PORT" >&2; exit 2 ;;
+esac

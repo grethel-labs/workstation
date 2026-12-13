@@ -1,0 +1,95 @@
+{
+  "service": "workstation",
+  "environment": "example",
+  "proxmox": {
+    "url": "https://pve.example.internal:8006",
+    "node": "pve1",
+    "token_id": "workstation@pve!service",
+    "token_secret": {
+      "ref": "env:WS_PVE_TOKEN"
+    },
+    "tls_fingerprint": "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99",
+    "host_channel": {
+      "address": "pve.example.internal",
+      "key": {
+        "ref": "file:/run/secrets/workstation-host-key"
+      },
+      "known_host": "pve.example.internal ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample00"
+    }
+  },
+  "provisioning": {
+    "ssh_key": {
+      "ref": "file:/run/secrets/workstation-guest-key"
+    },
+    "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample11 workstation",
+    "source_network": "10.0.0.0/24"
+  },
+  "defaults": {
+    "storage": "local-lvm",
+    "bridge": "vmbr0",
+    "image": "local:import/ubuntu-26.04-server-cloudimg-amd64.qcow2"
+  },
+  "openbao": {
+    "url": "https://openbao.example.internal:8200",
+    "tls_fingerprint": "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99",
+    "approle": {
+      "role_id": {
+        "ref": "file:/run/secrets/workstation-bao-role-id"
+      },
+      "secret_id": {
+        "ref": "file:/run/secrets/workstation-bao-secret-id"
+      }
+    }
+  },
+  "workstations": [
+    {
+      "name": "ws-main",
+      "vmid": 9485,
+      "cores": 8,
+      "reserved_cores": 2,
+      "memory_mib": 24576,
+      "memory_min_mib": 8192,
+      "disk_gib": 128,
+      "network": {
+        "ip": "10.0.0.85/24",
+        "gateway": "10.0.0.1",
+        "dns": [
+          "10.0.0.1"
+        ]
+      },
+      "gpu": {
+        "profile": "venus",
+        "hostmem_mib": 8192
+      },
+      "bundles": [
+        "dev",
+        "creative",
+        "gaming"
+      ],
+      "mood": "cyber",
+      "usb": {
+        "remote": "usbip"
+      },
+      "users": [
+        {
+          "name": "anna",
+          "password": {
+            "ref": "openbao:opstend/apps/workstation/ws-main/anna#password"
+          }
+        }
+      ],
+      "browser": {
+        "enabled": true,
+        "allowed_networks": [
+          "10.0.0.0/24"
+        ]
+      },
+      "stream": {
+        "enabled": true,
+        "allowed_networks": [
+          "10.0.0.0/24"
+        ]
+      }
+    }
+  ]
+}

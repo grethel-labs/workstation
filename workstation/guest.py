@@ -5,15 +5,23 @@ import json
 import time
 from pathlib import Path
 
-from .config import Provisioning, Workstation
+from .config import Provisioning, Workstation, palette
 from .ssh import RemoteError, SshRunner
 
 GUEST_DIR = Path(__file__).resolve().parents[1] / 'guest'
 REMOTE_DIR = '/var/lib/workstation'
 
 
-def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str = '1920x1080') -> dict:
+def mood_document(mood_id: str, revision: int = 1) -> dict:
+    entry = palette()['moods'][mood_id]  # KeyError for an unknown mood
+    return {'version': 1, 'id': mood_id, 'labels': entry['labels'], 'colors': dict(entry['colors']),
+            'motion': dict(entry['motion']), 'revision': revision}
+
+
+def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str = '1920x1080',
+                   timezone: str | None = None) -> dict:
     """The JSON document provision.py reads on stdin; resolves the secrets."""
+    a = ws.ambilight
     return {
         'address': ws.address,
         'users': [{'name': u.name, 'password': u.password.resolve(), 'console': u.console, 'browser': u.browser}
@@ -21,10 +29,19 @@ def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str 
         'screens': ws.screens,
         'browser': {'enabled': ws.browser.enabled, 'allowed_networks': ws.browser.allowed_networks,
                     'tls_cert': ws.browser.tls_cert.resolve() if ws.browser.tls_cert else None,
-                    'tls_key': ws.browser.tls_key.resolve() if ws.browser.tls_key else None},
+                    'tls_key': ws.browser.tls_key.resolve() if ws.browser.tls_key else None,
+                    'mirror_console': ws.browser.mirror_console},
+        'session': ws.session,
+        'bundles': ws.bundles,
+        'mood': mood_document(ws.mood) if ws.mood else None,
+        'usb_remote': ws.usb.remote,
+        'tv': {'apps': ws.tv.apps, 'jellyfin_url': ws.tv.jellyfin_url} if ws.tv else None,
+        'ambilight': {'wled': a.wled, 'port': a.port, 'edges': a.edges, 'bottom_gap': a.bottom_gap} if a else None,
+        'cec': ws.cec,
         'stream': {'enabled': ws.stream.enabled, 'allowed_networks': ws.stream.allowed_networks},
         'source_network': prov.source_network,
         'console_resolution': console_resolution,
+        'timezone': timezone,
     }
 
 
@@ -65,9 +82,10 @@ class Guest:
         self.runner.run(['rm', '-rf', f'{REMOTE_DIR}/guest'])
         self.runner.copy(GUEST_DIR, f'{REMOTE_DIR}/guest')
 
-    def provision(self, ws: Workstation, prov: Provisioning, console_resolution: str = '1920x1080') -> dict:
+    def provision(self, ws: Workstation, prov: Provisioning, console_resolution: str = '1920x1080',
+                  timezone: str | None = None) -> dict:
         self._upload()
-        doc = json.dumps(guest_document(ws, prov, console_resolution))
+        doc = json.dumps(guest_document(ws, prov, console_resolution, timezone))
         try:
             out = self.runner.run(['sudo', 'python3', f'{REMOTE_DIR}/guest/provision.py', 'apply'], stdin=doc, timeout=3600)
         except RemoteError as exc:
@@ -77,6 +95,12 @@ class Guest:
                 detail = None
             raise RemoteError(f'{ws.name}: provisioning failed: {detail or exc}') from None
         return _json(out)
+
+    def set_mood(self, doc: dict) -> dict:
+        """Change the mood now; the guest applies it to running sessions (needs a provisioned guest)."""
+        self._upload()
+        return _json(self.runner.run(['sudo', 'python3', f'{REMOTE_DIR}/guest/provision.py', 'mood'],
+                                     stdin=json.dumps(doc), timeout=300))
 
     def health(self) -> dict:
         return _json(self.runner.run(['sudo', 'python3', f'{REMOTE_DIR}/guest/provision.py', 'health'], timeout=120))

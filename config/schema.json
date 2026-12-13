@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "workstation configuration",
-  "description": "Validated by bin/service validate, which also checks the rules no schema can express (unique names, one console user, host channel needed for venus and host_display).",
+  "description": "Validated by bin/service validate, which also checks the rules no schema can express (unique names, one console user, host channel needed for venus, host_display and host USB; mood ids from guest/moods.json; TV settings only with session tv).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -22,8 +22,47 @@
       "properties": {
         "ref": {
           "type": "string",
-          "pattern": "^(env:[A-Za-z_][A-Za-z0-9_]{0,127}|file:/.+)$",
-          "description": "env:NAME or file:/absolute/path; resolved at run time"
+          "pattern": "^(env:[A-Za-z_][A-Za-z0-9_]{0,127}|file:/.+|openbao:[A-Za-z0-9_-]{1,64}(/[A-Za-z0-9_.-]{1,128}){1,8}#[A-Za-z0-9_.-]{1,64})$",
+          "description": "env:NAME, file:/absolute/path or openbao:MOUNT/PATH#FIELD (KV version 2, needs the openbao section); resolved at run time"
+        }
+      }
+    },
+    "cidrs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "description": "network in CIDR notation"
+      }
+    },
+    "edge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "side",
+        "count",
+        "direction"
+      ],
+      "properties": {
+        "side": {
+          "enum": [
+            "top",
+            "right",
+            "bottom",
+            "left"
+          ]
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "direction": {
+          "enum": [
+            "left_to_right",
+            "right_to_left",
+            "top_to_bottom",
+            "bottom_to_top"
+          ]
         }
       }
     }
@@ -133,6 +172,11 @@
         "image": {
           "type": "string",
           "description": "cloud image volume, storage:import/file"
+        },
+        "timezone": {
+          "type": "string",
+          "pattern": "^(UTC|[A-Z][A-Za-z_-]{1,30}(/[A-Z][A-Za-z0-9_+-]{1,30}){1,2})$",
+          "description": "IANA time zone of the guests; default: the Proxmox node's"
         }
       }
     },
@@ -282,6 +326,11 @@
               },
               "tls_key": {
                 "$ref": "#/$defs/secret"
+              },
+              "mirror_console": {
+                "type": "boolean",
+                "default": false,
+                "description": "also show the console screen in the browser (kasmxproxy), for TV sessions"
               }
             }
           },
@@ -301,6 +350,143 @@
                   "type": "string",
                   "description": "network in CIDR notation"
                 }
+              }
+            }
+          },
+          "reserved_cores": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "cores the VM gets first when the host is busy (Proxmox cpuunits = 1000 per core); at most cores"
+          },
+          "memory_min_mib": {
+            "type": "integer",
+            "minimum": 1024,
+            "description": "balloon floor: memory_mib is the most the VM gets, this the least; at most memory_mib"
+          },
+          "session": {
+            "enum": [
+              "desktop",
+              "tv"
+            ],
+            "default": "desktop",
+            "description": "desktop: XFCE; tv: the TV session with the tv-home launcher (needs a console user)"
+          },
+          "bundles": {
+            "type": "array",
+            "maxItems": 4,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "dev",
+                "creative",
+                "gaming",
+                "tv"
+              ]
+            },
+            "description": "software sets the guest installs"
+          },
+          "mood": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "a mood id of guest/moods.json; sets wallpaper, colours and the TV launcher theme"
+          },
+          "usb": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "host_devices": {
+                "type": "array",
+                "maxItems": 4,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{4}:[0-9a-f]{4}$"
+                },
+                "description": "vendor:product of host USB devices passed to the VM (needs the host channel)"
+              },
+              "remote": {
+                "enum": [
+                  "off",
+                  "usbip"
+                ],
+                "default": "off",
+                "description": "usbip: users can attach USB devices of their own computer over USB/IP through SSH (ws-usb)"
+              }
+            }
+          },
+          "tv": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "session tv only",
+            "properties": {
+              "apps": {
+                "type": "array",
+                "maxItems": 7,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "jellyfin",
+                    "youtube",
+                    "netflix",
+                    "prime-video",
+                    "crunchyroll",
+                    "spotify",
+                    "dolphin"
+                  ]
+                }
+              },
+              "jellyfin_url": {
+                "type": "string",
+                "pattern": "^https?://"
+              }
+            }
+          },
+          "ambilight": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "wled"
+            ],
+            "description": "session tv only: HyperHDR grabs the screen and drives a WLED strip over DDP",
+            "properties": {
+              "wled": {
+                "type": "string",
+                "description": "address of the WLED controller"
+              },
+              "port": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535,
+                "default": 4048
+              },
+              "edges": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                  "$ref": "#/$defs/edge"
+                },
+                "description": "strip segments in wiring order"
+              },
+              "bottom_gap": {
+                "type": "number",
+                "minimum": 0,
+                "exclusiveMaximum": 0.9,
+                "default": 0.07
+              }
+            }
+          },
+          "cec": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "enabled"
+            ],
+            "description": "session tv only: HDMI-CEC through a USB-CEC adapter (Pulse-Eight) passed to the VM",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
               }
             }
           }
@@ -340,6 +526,14 @@
           "minimum": 30,
           "maximum": 144,
           "default": 60
+        },
+        "mode": {
+          "enum": [
+            "stream",
+            "direct"
+          ],
+          "default": "stream",
+          "description": "stream: Moonlight kiosk on the host display; direct: the VM screen itself over local SPICE GL (needs stream disabled)"
         }
       }
     },
@@ -352,6 +546,50 @@
       "type": "integer",
       "minimum": 0,
       "default": 4096
+    },
+    "openbao": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "url"
+      ],
+      "description": "OpenBao (or Vault) for openbao: secret references; its own credentials are env: or file: references",
+      "properties": {
+        "url": {
+          "type": "string",
+          "pattern": "^https://"
+        },
+        "tls_ca": {
+          "type": "string",
+          "description": "absolute path of a CA file"
+        },
+        "tls_fingerprint": {
+          "type": "string",
+          "description": "SHA-256 of the certificate, AA:BB:..."
+        },
+        "token": {
+          "$ref": "#/$defs/secret"
+        },
+        "approle": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "role_id",
+            "secret_id"
+          ],
+          "properties": {
+            "role_id": {
+              "$ref": "#/$defs/secret"
+            },
+            "secret_id": {
+              "$ref": "#/$defs/secret"
+            }
+          }
+        }
+      }
     }
   }
 }

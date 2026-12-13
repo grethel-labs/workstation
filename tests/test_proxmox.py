@@ -48,6 +48,12 @@ class ProxmoxClientTest(unittest.TestCase):
         with self.assertRaises(PveError):
             self.client(tls_fingerprint=None, tls_ca=str(self.fake.cert)).vm(9480)
 
+    def test_create_vm_reserved_cores_and_balloon(self):
+        ws = replace(self.cfg.workstations[0], reserved_cores=2, memory_min_mib=4096)
+        self.client().create_vm(ws, self.cfg.defaults, self.cfg.provisioning)
+        create = next(r for r in self.fake.requests if r['method'] == 'POST' and r['path'].endswith('/qemu'))
+        self.assertEqual((create['form']['cpuunits'], create['form']['balloon']), ('2000', '4096'))
+
     def test_create_vm_parameters(self):
         ws = self.cfg.workstations[0]
         self.client().create_vm(ws, self.cfg.defaults, self.cfg.provisioning)

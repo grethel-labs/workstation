@@ -5,7 +5,8 @@ import secrets
 import time
 from dataclasses import replace
 
-from .config import Config, Workstation
+from .config import TIMEZONE_RE, Config, Workstation
+from .proxmox import PveError
 from .plan import Plan, Step, make_plan, virgl_vga
 
 
@@ -22,6 +23,17 @@ def scoped(cfg: Config, only: str | None) -> tuple[Config, bool]:
     return replace(cfg, workstations=[ws], host_display=display), display is not None
 
 
+def host_timezone(cfg: Config, pve) -> str | None:
+    """The configured time zone, else the Proxmox node's (the guests show the time where the host is)."""
+    if cfg.defaults.timezone:
+        return cfg.defaults.timezone
+    try:
+        tz = (pve.get(f'/nodes/{cfg.proxmox.node}/time') or {}).get('timezone')
+    except PveError:
+        return None
+    return tz if isinstance(tz, str) and TIMEZONE_RE.fullmatch(tz) else None
+
+
 def plan_for(cfg: Config, pve, host, kiosk_in_scope: bool) -> Plan:
     plan = make_plan(cfg, pve, host)
     if not kiosk_in_scope:
@@ -32,8 +44,10 @@ def plan_for(cfg: Config, pve, host, kiosk_in_scope: bool) -> Plan:
 def browser_entries(ws: Workstation, sessions) -> list[dict]:
     out = []
     for s in sessions:
-        out.append({'user': s['user'], 'url': f'https://{ws.address}:{s["port"]}/', 'fingerprint': s.get('fingerprint'),
-                    **({'ok': s['ok']} if 'ok' in s else {})})
+        # the mirror of the console keeps the console's size; the browser scales it
+        url = f'https://{ws.address}:{s["port"]}/' + ('?resize=scale' if s.get('mirror') else '')
+        out.append({'user': s['user'], 'url': url, 'fingerprint': s.get('fingerprint'),
+                    **({'mirror': True} if s.get('mirror') else {}), **({'ok': s['ok']} if 'ok' in s else {})})
     return out
 
 
@@ -60,10 +74,16 @@ def _run_step(cfg: Config, step: Step, pve, host, guest_factory, results: dict, 
             pve.shutdown(d['vmid'])
         if host is None:  # virgl without the host channel: Proxmox's own vga option is enough
             pve.set_config(d['vmid'], vga=virgl_vga(d['screens']))
+        elif d.get('display') == 'spice':
+            host.gpu(d['vmid'], d['profile'], d['hostmem_mib'], d['screens'], 'spice', d['resolution'])
         else:
             host.gpu(d['vmid'], d['profile'], d['hostmem_mib'], d['screens'])
         if d.get('restart'):
             pve.start(d['vmid'])
+    elif step.kind == 'set_resources':
+        pve.set_config(d['vmid'], **d['options'])
+    elif step.kind == 'set_usb':
+        host.usb(d['vmid'], d['devices'])
     elif step.kind == 'start_vm':
         pve.start(d['vmid'])
     elif step.kind == 'provision':
@@ -72,7 +92,7 @@ def _run_step(cfg: Config, step: Step, pve, host, guest_factory, results: dict, 
         guest.wait_ready()
         display = cfg.host_display
         resolution = display.resolution if display is not None and display.workstation == ws.name else '1920x1080'
-        r = guest.provision(ws, cfg.provisioning, resolution)
+        r = guest.provision(ws, cfg.provisioning, resolution, timezone=host_timezone(cfg, pve))
         results[ws.name] = {'browser': browser_entries(ws, r.get('kasm', [])), 'sunshine': r.get('sunshine'),
                             'renderer': r.get('renderer'), 'vulkan': r.get('vulkan')}
     elif step.kind == 'kiosk_pair':
@@ -92,7 +112,10 @@ def _run_step(cfg: Config, step: Step, pve, host, guest_factory, results: dict, 
                 raise ApplyError(f'kiosk pairing with {ws.name} did not finish ({state})')
             time.sleep(2)
     elif step.kind == 'kiosk_set':
-        host.kiosk_set(d['address'], d['connectors'], d['resolution'], d['fps'])
+        if d.get('mode') == 'direct':
+            host.kiosk_set(d['address'], d['connectors'], d['resolution'], d['fps'], 'direct', d['vmid'])
+        else:
+            host.kiosk_set(d['address'], d['connectors'], d['resolution'], d['fps'])
     elif step.kind == 'kiosk_off':
         host.kiosk_off()
     else:
@@ -110,8 +133,8 @@ def status(cfg: Config, pve, host, guest_factory, kiosk_in_scope: bool) -> dict:
             except Exception as exc:  # report, do not abort the overview
                 entry['guest_error'] = str(exc)
             else:
-                sessions = [{'user': u, 'port': v['port'], 'ok': v['ok'], 'fingerprint': h.get('fingerprint')}
-                            for u, v in h.get('kasm', {}).items()]
+                sessions = [{'user': u, 'port': v['port'], 'ok': v['ok'], 'fingerprint': h.get('fingerprint'),
+                             'mirror': v.get('mirror', False)} for u, v in h.get('kasm', {}).items()]
                 entry.update(renderer=h.get('renderer'), vulkan=h.get('vulkan'), sunshine=h.get('sunshine'),
                              console=h.get('console'), browser=browser_entries(ws, sessions))
         out['workstations'][ws.name] = entry

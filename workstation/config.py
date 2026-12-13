@@ -27,6 +27,28 @@ SSH_PUB_RE = re.compile(r'^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+
 KNOWN_HOST_RE = re.compile(r'^[^\s]{1,255} (ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/=]{20,1024}$')
 TOKEN_ID_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}@[A-Za-z0-9._-]{1,64}![A-Za-z][A-Za-z0-9._-]{0,63}$')
 PROFILES = ('virgl', 'venus')
+SESSIONS = ('desktop', 'tv')
+BUNDLES = ('dev', 'creative', 'gaming', 'tv')
+TV_APPS = ('jellyfin', 'youtube', 'netflix', 'prime-video', 'crunchyroll', 'spotify', 'dolphin')
+USB_ID_RE = re.compile(r'^[0-9a-f]{4}:[0-9a-f]{4}$')
+TIMEZONE_RE = re.compile(r'^(UTC|[A-Z][A-Za-z_-]{1,30}(/[A-Z][A-Za-z0-9_+-]{1,30}){1,2})$')
+OPENBAO_REF_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}(/[A-Za-z0-9_.-]{1,128}){1,8}#[A-Za-z0-9_.-]{1,64}$')
+DISPLAY_MODES = ('stream', 'direct')
+EDGE_SIDES = ('top', 'right', 'bottom', 'left')
+EDGE_DIRECTIONS = ('left_to_right', 'right_to_left', 'top_to_bottom', 'bottom_to_top')
+# The owner's TV strip (240 LEDs, from the lower left corner clockwise, gap in the bottom middle).
+DEFAULT_EDGES = [
+    {'side': 'bottom', 'count': 36, 'direction': 'right_to_left'},
+    {'side': 'left', 'count': 43, 'direction': 'bottom_to_top'},
+    {'side': 'top', 'count': 79, 'direction': 'left_to_right'},
+    {'side': 'right', 'count': 43, 'direction': 'top_to_bottom'},
+    {'side': 'bottom', 'count': 39, 'direction': 'right_to_left'},
+]
+PALETTE_PATH = Path(__file__).resolve().parents[1] / 'guest' / 'moods.json'
+
+
+def palette() -> dict:
+    return json.loads(PALETTE_PATH.read_text(encoding='utf-8'))
 
 
 class ConfigError(ValueError):
@@ -34,9 +56,20 @@ class ConfigError(ValueError):
 
 
 @dataclass(frozen=True)
+class OpenBao:
+    url: str
+    tls_ca: str | None
+    tls_fingerprint: str | None
+    token: 'SecretRef | None'
+    role_id: 'SecretRef | None'
+    secret_id: 'SecretRef | None'
+
+
+@dataclass(frozen=True)
 class SecretRef:
     kind: str
     value: str
+    bao: OpenBao | None = field(default=None, compare=False)
 
     def __str__(self) -> str:
         return f'<secret {self.kind}:{self.value}>'
@@ -44,6 +77,9 @@ class SecretRef:
     __repr__ = __str__
 
     def resolve(self) -> str:
+        if self.kind == 'openbao':
+            from .openbao import read_secret  # only configurations with OpenBao need the client
+            return read_secret(self.bao, self.value)
         if self.kind == 'env':
             if self.value not in os.environ:
                 raise ConfigError(f'secret {self}: environment variable is not set')
@@ -82,6 +118,27 @@ class Access:
     allowed_networks: list[str]
     tls_cert: SecretRef | None = None
     tls_key: SecretRef | None = None
+    mirror_console: bool = False
+
+
+@dataclass(frozen=True)
+class Usb:
+    host_devices: list[str] = field(default_factory=list)
+    remote: str = 'off'
+
+
+@dataclass(frozen=True)
+class Tv:
+    apps: list[str]
+    jellyfin_url: str | None = None
+
+
+@dataclass(frozen=True)
+class Ambilight:
+    wled: str
+    port: int
+    edges: list[dict]
+    bottom_gap: float
 
 
 @dataclass(frozen=True)
@@ -97,6 +154,15 @@ class Workstation:
     users: list[User]
     browser: Access
     stream: Access
+    reserved_cores: int | None = None
+    memory_min_mib: int | None = None
+    session: str = 'desktop'
+    bundles: list[str] = field(default_factory=list)
+    mood: str | None = None
+    usb: Usb = field(default_factory=Usb)
+    tv: Tv | None = None
+    ambilight: Ambilight | None = None
+    cec: bool = False
 
     @property
     def address(self) -> str:
@@ -133,6 +199,7 @@ class Defaults:
     storage: str
     bridge: str
     image: str
+    timezone: str | None = None  # None: the Proxmox node's time zone
 
 
 @dataclass(frozen=True)
@@ -141,6 +208,7 @@ class HostDisplay:
     connectors: list[str]
     resolution: str
     fps: int
+    mode: str = 'stream'
 
 
 @dataclass(frozen=True)
@@ -153,6 +221,7 @@ class Config:
     host_display: HostDisplay | None
     gtt_margin_mib: int = 4096
     mem_margin_mib: int = 4096
+    openbao: OpenBao | None = None
     path: str = field(default='', compare=False)
 
     def workstation(self, name: str) -> Workstation:
@@ -196,14 +265,23 @@ def _bool(value: Any, where: str) -> bool:
     return value
 
 
+_BAO: list[OpenBao | None] = [None]  # the openbao section of the configuration being parsed
+
+
 def _secret(value: Any, where: str) -> SecretRef:
     ref = _str(_obj(value, where, {'ref'})['ref'], f'{where}.ref')
     kind, _, rest = ref.partition(':')
+    if kind == 'openbao':
+        if _BAO[0] is None:
+            raise ConfigError(f'{where}.ref: an openbao: reference needs the openbao section')
+        if not OPENBAO_REF_RE.fullmatch(rest):
+            raise ConfigError(f'{where}.ref: expected openbao:MOUNT/PATH#FIELD')
+        return SecretRef('openbao', rest, _BAO[0])
     if kind == 'env' and ENV_RE.fullmatch(rest):
         return SecretRef('env', rest)
     if kind == 'file' and rest.startswith('/') and '\n' not in rest:
         return SecretRef('file', rest)
-    raise ConfigError(f'{where}.ref: expected env:NAME or file:/absolute/path')
+    raise ConfigError(f'{where}.ref: expected env:NAME, file:/absolute/path or openbao:MOUNT/PATH#FIELD')
 
 
 def _cidr(value: Any, where: str) -> str:
@@ -274,7 +352,7 @@ def _proxmox(value: Any) -> Proxmox:
 
 
 def _access(value: Any, where: str, tls: bool) -> Access:
-    optional = {'allowed_networks', 'tls_cert', 'tls_key'} if tls else {'allowed_networks'}
+    optional = {'allowed_networks', 'tls_cert', 'tls_key', 'mirror_console'} if tls else {'allowed_networks'}
     d = _obj(value, where, {'enabled'}, optional)
     enabled = _bool(d['enabled'], f'{where}.enabled')
     nets = [_cidr(n, f'{where}.allowed_networks') for n in _list(d.get('allowed_networks', []), f'{where}.allowed_networks')]
@@ -284,13 +362,15 @@ def _access(value: Any, where: str, tls: bool) -> Access:
     key = _secret(d['tls_key'], f'{where}.tls_key') if 'tls_key' in d else None
     if (cert is None) != (key is None):
         raise ConfigError(f'{where}: tls_cert and tls_key go together')
-    return Access(enabled, nets, cert, key)
+    mirror = _bool(d.get('mirror_console', False), f'{where}.mirror_console')
+    return Access(enabled, nets, cert, key, mirror)
 
 
 def _workstation(value: Any, i: int) -> Workstation:
     w = f'workstations[{i}]'
     d = _obj(value, w, {'name', 'vmid', 'cores', 'memory_mib', 'disk_gib', 'network', 'gpu', 'users', 'browser', 'stream'},
-             {'screens'})
+             {'screens', 'reserved_cores', 'memory_min_mib', 'session', 'bundles', 'mood', 'usb', 'tv', 'ambilight',
+              'cec'})
     net = _obj(d['network'], f'{w}.network', {'ip', 'gateway'}, {'dns'})
     try:
         iface = ipaddress.ip_interface(_str(net['ip'], f'{w}.network.ip'))
@@ -327,11 +407,43 @@ def _workstation(value: Any, i: int) -> Workstation:
         # streams one head, so a second console screen would show nothing anywhere.
         raise ConfigError(f'{w}.screens: several GPU console screens are not supported yet; '
                           f'for several screens open more browser windows in a KasmVNC session')
+    cores = _int(d['cores'], f'{w}.cores', 1, 128)
+    memory = _int(d['memory_mib'], f'{w}.memory_mib', 2048, 1048576)
+    reserved = _int(d['reserved_cores'], f'{w}.reserved_cores', 1, cores) if 'reserved_cores' in d else None
+    floor = _int(d['memory_min_mib'], f'{w}.memory_min_mib', 1024, memory) if 'memory_min_mib' in d else None
+    session = _str(d.get('session', 'desktop'), f'{w}.session')
+    if session not in SESSIONS:
+        raise ConfigError(f'{w}.session: expected one of {", ".join(SESSIONS)}')
+    bundles = [_str(b, f'{w}.bundles') for b in _list(d.get('bundles', []), f'{w}.bundles', 0, len(BUNDLES))]
+    if not set(bundles) <= set(BUNDLES) or len(set(bundles)) != len(bundles):
+        raise ConfigError(f'{w}.bundles: expected distinct entries of {", ".join(BUNDLES)}')
+    mood = None
+    if d.get('mood') is not None:
+        mood = _str(d['mood'], f'{w}.mood')
+        if mood not in palette()['moods']:
+            raise ConfigError(f'{w}.mood: not a mood of the palette (guest/moods.json)')
+    usb = _usb(d.get('usb', {}), f'{w}.usb')
+    tv_only = [k for k in ('tv', 'ambilight', 'cec') if k in d]
+    if tv_only and session != 'tv':
+        raise ConfigError(f'{w}: {", ".join(tv_only)} need session tv')
+    if session == 'tv' and not any(u.console for u in users):
+        raise ConfigError(f'{w}.users: session tv needs a console user (the TV is the GPU console)')
+    tv = None
+    if session == 'tv':
+        t = _obj(d.get('tv', {}), f'{w}.tv', set(), {'apps', 'jellyfin_url'})
+        apps = [_str(a, f'{w}.tv.apps') for a in _list(t.get('apps', list(TV_APPS)), f'{w}.tv.apps', 0, len(TV_APPS))]
+        if not set(apps) <= set(TV_APPS) or len(set(apps)) != len(apps):
+            raise ConfigError(f'{w}.tv.apps: expected distinct entries of {", ".join(TV_APPS)}')
+        url = t.get('jellyfin_url')
+        if url is not None and not re.fullmatch(r'https?://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9._~/-]*)?', _str(url, f'{w}.tv.jellyfin_url')):
+            raise ConfigError(f'{w}.tv.jellyfin_url: expected http(s)://host[:port][/path]')
+        tv = Tv(apps, url)
+    cec = _bool(_obj(d['cec'], f'{w}.cec', {'enabled'})['enabled'], f'{w}.cec.enabled') if 'cec' in d else False
     return Workstation(
         name=_str(d['name'], f'{w}.name', NAME_RE),
         vmid=_int(d['vmid'], f'{w}.vmid', 100, 999999999),
-        cores=_int(d['cores'], f'{w}.cores', 1, 128),
-        memory_mib=_int(d['memory_mib'], f'{w}.memory_mib', 2048, 1048576),
+        cores=cores,
+        memory_mib=memory,
         disk_gib=_int(d['disk_gib'], f'{w}.disk_gib', 16, 65536),
         network=network,
         gpu=Gpu(profile, hostmem),
@@ -339,47 +451,126 @@ def _workstation(value: Any, i: int) -> Workstation:
         users=users,
         browser=_access(d['browser'], f'{w}.browser', tls=True),
         stream=stream,
+        reserved_cores=reserved,
+        memory_min_mib=floor,
+        session=session,
+        bundles=bundles,
+        mood=mood,
+        usb=usb,
+        tv=tv,
+        ambilight=_ambilight(d['ambilight'], f'{w}.ambilight') if 'ambilight' in d else None,
+        cec=cec,
     )
+
+
+def _usb(value: Any, where: str) -> Usb:
+    d = _obj(value, where, set(), {'host_devices', 'remote'})
+    ids = [_str(i, f'{where}.host_devices', USB_ID_RE) for i in _list(d.get('host_devices', []), f'{where}.host_devices', 0, 4)]
+    if len(set(ids)) != len(ids):
+        raise ConfigError(f'{where}.host_devices: must be unique')
+    remote = _str(d.get('remote', 'off'), f'{where}.remote')
+    if remote not in ('off', 'usbip'):
+        raise ConfigError(f'{where}.remote: expected off or usbip')
+    return Usb(ids, remote)
+
+
+def _ambilight(value: Any, where: str) -> Ambilight:
+    d = _obj(value, where, {'wled'}, {'port', 'edges', 'bottom_gap'})
+    edges = []
+    for i, e in enumerate(_list(d.get('edges', DEFAULT_EDGES), f'{where}.edges', 1, 8)):
+        ew = f'{where}.edges[{i}]'
+        e = _obj(e, ew, {'side', 'count', 'direction'})
+        side, direction = _str(e['side'], f'{ew}.side'), _str(e['direction'], f'{ew}.direction')
+        if side not in EDGE_SIDES or direction not in EDGE_DIRECTIONS:
+            raise ConfigError(f'{ew}: side is one of {", ".join(EDGE_SIDES)}, direction one of {", ".join(EDGE_DIRECTIONS)}')
+        edges.append({'side': side, 'count': _int(e['count'], f'{ew}.count', 1, 1000), 'direction': direction})
+    gap = d.get('bottom_gap', 0.07)
+    if isinstance(gap, bool) or not isinstance(gap, (int, float)) or not 0 <= gap < 0.9:
+        raise ConfigError(f'{where}.bottom_gap: expected a fraction from 0 to 0.9')
+    return Ambilight(_addr(d['wled'], f'{where}.wled'), _int(d.get('port', 4048), f'{where}.port', 1, 65535), edges, float(gap))
+
+
+def _openbao(value: Any) -> OpenBao:
+    d = _obj(value, 'openbao', {'url'}, {'tls_ca', 'tls_fingerprint', 'token', 'approle'})
+    url = _str(d['url'], 'openbao.url')
+    if not re.fullmatch(r'https://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?/?', url):
+        raise ConfigError('openbao.url: expected https://host[:port]')
+    ca = d.get('tls_ca')
+    fingerprint = d.get('tls_fingerprint')
+    if ca is None and fingerprint is None:
+        raise ConfigError('openbao: set tls_ca or tls_fingerprint; TLS is always verified')
+    if ca is not None and not _str(ca, 'openbao.tls_ca').startswith('/'):
+        raise ConfigError('openbao.tls_ca: expected an absolute path')
+    if fingerprint is not None:
+        fingerprint = _str(fingerprint, 'openbao.tls_fingerprint', FINGERPRINT_RE).upper()
+    if ('token' in d) == ('approle' in d):
+        raise ConfigError('openbao: set exactly one of token and approle')
+    token = role = secret = None
+    if 'token' in d:
+        token = _secret(d['token'], 'openbao.token')
+    else:
+        a = _obj(d['approle'], 'openbao.approle', {'role_id', 'secret_id'})
+        role, secret = _secret(a['role_id'], 'openbao.approle.role_id'), _secret(a['secret_id'], 'openbao.approle.secret_id')
+    for ref in (token, role, secret):
+        if ref is not None and ref.kind == 'openbao':
+            raise ConfigError('openbao: its own credentials cannot come from OpenBao')
+    return OpenBao(url.rstrip('/'), ca, fingerprint, token, role, secret)
 
 
 def parse_config(data: Any, path: str = '') -> Config:
     d = _obj(data, 'configuration', {'service', 'environment', 'proxmox', 'provisioning', 'defaults', 'workstations'},
-             {'host_display', 'gtt_margin_mib', 'mem_margin_mib'})
+             {'host_display', 'gtt_margin_mib', 'mem_margin_mib', 'openbao'})
     if d['service'] != 'workstation':
         raise ConfigError('service: expected "workstation"')
+    _BAO[0] = None
+    bao = _openbao(d['openbao']) if d.get('openbao') is not None else None
+    _BAO[0] = bao
+    try:
+        return _parse(d, bao, path)
+    finally:
+        _BAO[0] = None
+
+
+def _parse(d: dict, bao: OpenBao | None, path: str) -> Config:
     proxmox = _proxmox(d['proxmox'])
     p = _obj(d['provisioning'], 'provisioning', {'ssh_key', 'ssh_public_key', 'source_network'})
     prov = Provisioning(_secret(p['ssh_key'], 'provisioning.ssh_key'),
                         _str(p['ssh_public_key'], 'provisioning.ssh_public_key', SSH_PUB_RE),
                         _cidr(p['source_network'], 'provisioning.source_network'))
-    df = _obj(d['defaults'], 'defaults', {'storage', 'bridge', 'image'})
+    df = _obj(d['defaults'], 'defaults', {'storage', 'bridge', 'image'}, {'timezone'})
     defaults = Defaults(_str(df['storage'], 'defaults.storage', STORAGE_RE),
                         _str(df['bridge'], 'defaults.bridge', BRIDGE_RE),
-                        _str(df['image'], 'defaults.image', IMAGE_RE))
+                        _str(df['image'], 'defaults.image', IMAGE_RE),
+                        _str(df['timezone'], 'defaults.timezone', TIMEZONE_RE) if 'timezone' in df else None)
     workstations = [_workstation(w, i) for i, w in enumerate(_list(d['workstations'], 'workstations', 1, 64))]
     for attr in ('name', 'vmid'):
         values = [getattr(w, attr) for w in workstations]
         if len(set(values)) != len(values):
             raise ConfigError(f'workstations: {attr} must be unique')
+    if proxmox.host_channel is None and any(w.usb.host_devices for w in workstations):
+        raise ConfigError('proxmox.host_channel: required for usb.host_devices (Proxmox lets only root pass host USB)')
     if proxmox.host_channel is None and any(w.gpu.profile == 'venus' for w in workstations):
         raise ConfigError('proxmox.host_channel: required for gpu profile venus (Proxmox lets only root set it)')
     display = None
     if d.get('host_display') is not None:
-        h = _obj(d['host_display'], 'host_display', {'workstation', 'connectors'}, {'resolution', 'fps'})
+        h = _obj(d['host_display'], 'host_display', {'workstation', 'connectors'}, {'resolution', 'fps', 'mode'})
         if proxmox.host_channel is None:
             raise ConfigError('host_display: needs proxmox.host_channel')
         name = _str(h['workstation'], 'host_display.workstation')
         target = next((w for w in workstations if w.name == name), None)
         if target is None:
             raise ConfigError('host_display.workstation: not one of the configured workstations')
-        if not target.stream.enabled:
-            raise ConfigError('host_display.workstation: needs stream enabled on that workstation')
+        mode = _str(h.get('mode', 'stream'), 'host_display.mode')
+        if mode not in DISPLAY_MODES:
+            raise ConfigError(f'host_display.mode: expected one of {", ".join(DISPLAY_MODES)}')
+        if mode == 'stream' and not target.stream.enabled:
+            raise ConfigError('host_display.workstation: mode stream needs stream enabled on that workstation')
         connectors = [_str(c, 'host_display.connectors', CONNECTOR_RE) for c in _list(h['connectors'], 'host_display.connectors', 1, 4)]
         if len(set(connectors)) != len(connectors):
             raise ConfigError('host_display.connectors: must be unique')
         display = HostDisplay(name, connectors,
                               _str(h.get('resolution', '1920x1080'), 'host_display.resolution', RESOLUTION_RE),
-                              _int(h.get('fps', 60), 'host_display.fps', 30, 144))
+                              _int(h.get('fps', 60), 'host_display.fps', 30, 144), mode)
     return Config(
         environment=_str(d['environment'], 'environment', NAME_RE),
         proxmox=proxmox,
@@ -389,6 +580,7 @@ def parse_config(data: Any, path: str = '') -> Config:
         host_display=display,
         gtt_margin_mib=_int(d.get('gtt_margin_mib', 4096), 'gtt_margin_mib', 0, 65536),
         mem_margin_mib=_int(d.get('mem_margin_mib', 4096), 'mem_margin_mib', 0, 65536),
+        openbao=bao,
         path=path,
     )
 

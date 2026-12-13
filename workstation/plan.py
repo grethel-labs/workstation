@@ -25,15 +25,41 @@ class Plan:
     observed: dict
 
 
+SPICE_AUDIO = 'device=ich9-intel-hda,driver=spice'
+
+
 def venus_args(hostmem_mib: int, screens: int) -> str:
     args = ('-display egl-headless,gl=core -device virtio-vga-gl,id=vga,bus=pcie.0,addr=0x1,'
             f'blob=on,hostmem={hostmem_mib}M,venus=on')
     return args + (f',max_outputs={screens}' if screens > 1 else '')
 
 
-def gpu_matches(ws: Workstation, conf: dict, guarded: bool) -> bool:
+def spice_args(vmid: int, profile: str, hostmem_mib: int, screens: int, resolution: str, render_node: str) -> str:
+    """The GPU console exported on a local SPICE socket with GL, for the host's own display (mode direct)."""
+    width, height = resolution.split('x')
+    device = 'virtio-vga-gl,id=vga,bus=pcie.0,addr=0x1'
+    if profile == 'venus':
+        device += f',blob=on,hostmem={hostmem_mib}M,venus=on'
+    device += f',xres={width},yres={height}' + (f',max_outputs={screens}' if screens > 1 else '')
+    return (f'-device {device} -spice unix=on,addr=/run/workstation/spice-{vmid}.sock,disable-ticketing=on,'
+            f'gl=on,rendernode={render_node}')
+
+
+def display_of(cfg: Config, ws: Workstation) -> tuple[str, str | None]:
+    """('spice', resolution) when the host shows this workstation directly, else ('headless', None)."""
+    d = cfg.host_display
+    if d is not None and d.workstation == ws.name and d.mode == 'direct':
+        return 'spice', d.resolution
+    return 'headless', None
+
+
+def gpu_matches(ws: Workstation, conf: dict, guarded: bool, display: str = 'headless', resolution: str | None = None,
+                render_node: str = '/dev/dri/renderD128') -> bool:
     if guarded and conf.get('hookscript') != HOOKSCRIPT:
         return False
+    if display == 'spice':
+        return (conf.get('vga') == 'none' and conf.get('audio0') == SPICE_AUDIO and conf.get('args') ==
+                spice_args(ws.vmid, ws.gpu.profile, ws.gpu.hostmem_mib, ws.screens, resolution, render_node))
     if ws.gpu.profile == 'venus':
         return conf.get('vga') == 'none' and conf.get('args') == venus_args(ws.gpu.hostmem_mib, ws.screens)
     if not guarded:
@@ -43,6 +69,29 @@ def gpu_matches(ws: Workstation, conf: dict, guarded: bool) -> bool:
 
 def virgl_vga(screens: int) -> str:
     return 'virtio-gl,memory=256' + (f',max_outputs={screens}' if screens > 1 else '')
+
+
+def wanted_resources(ws: Workstation) -> dict:
+    out = {'cores': ws.cores, 'memory': ws.memory_mib}
+    if ws.memory_min_mib is not None:
+        out['balloon'] = ws.memory_min_mib
+    if ws.reserved_cores is not None:
+        out['cpuunits'] = 1000 * ws.reserved_cores
+    return out
+
+
+def resources_match(ws: Workstation, conf: dict) -> bool:
+    return all(str(conf.get(k)) == str(v) for k, v in wanted_resources(ws).items())
+
+
+def usb_devices(conf: dict) -> list[str]:
+    """The host USB devices (VID:PID) set on a VM, in slot order."""
+    out = []
+    for i in range(4):
+        m = re.match(r'host=([0-9a-fA-F]{4}:[0-9a-fA-F]{4})', conf.get(f'usb{i}', ''))
+        if m:
+            out.append(m.group(1).lower())
+    return out
 
 
 def _tags(conf: dict) -> list[str]:
@@ -65,16 +114,25 @@ def make_plan(cfg: Config, pve, host) -> Plan:
     observed: dict = {'workstations': {}, 'kiosk': None}
     guarded = cfg.proxmox.host_channel is not None
     starting: list[Workstation] = []
+    facts = host_facts(cfg, pve, host)
+    render_node = facts.get('render_node') or '/dev/dri/renderD128'
     for ws in cfg.workstations:
         status = pve.vm(ws.vmid)
+        display, resolution = display_of(cfg, ws)
+        gpu_detail = {'vmid': ws.vmid, 'profile': ws.gpu.profile, 'hostmem_mib': ws.gpu.hostmem_mib,
+                      'screens': ws.screens, 'display': display, 'resolution': resolution}
         if status is None:
             observed['workstations'][ws.name] = 'missing'
-            steps.append(Step('create_vm', ws.name, {'vmid': ws.vmid, 'cores': ws.cores, 'memory_mib': ws.memory_mib,
-                                                     'disk_gib': ws.disk_gib}))
+            create = {'vmid': ws.vmid, 'cores': ws.cores, 'memory_mib': ws.memory_mib, 'disk_gib': ws.disk_gib}
+            if ws.reserved_cores is not None:
+                create['reserved_cores'] = ws.reserved_cores
+            if ws.memory_min_mib is not None:
+                create['memory_min_mib'] = ws.memory_min_mib
+            steps.append(Step('create_vm', ws.name, create))
             if guarded:
-                steps.append(Step('set_gpu', ws.name, {'vmid': ws.vmid, 'profile': ws.gpu.profile,
-                                                       'hostmem_mib': ws.gpu.hostmem_mib, 'screens': ws.screens,
-                                                       'restart': False}))
+                steps.append(Step('set_gpu', ws.name, {**gpu_detail, 'restart': False}))
+            if ws.usb.host_devices:
+                steps.append(Step('set_usb', ws.name, {'vmid': ws.vmid, 'devices': ws.usb.host_devices}))
             steps.append(Step('start_vm', ws.name, {'vmid': ws.vmid}))
             starting.append(ws)
         else:
@@ -85,18 +143,20 @@ def make_plan(cfg: Config, pve, host) -> Plan:
                 problems.append(f'{ws.name}: VM {ws.vmid} exists but is not tagged workstation; it is left alone')
                 continue
             running = state == 'running'
-            if not gpu_matches(ws, conf, guarded):
+            if not resources_match(ws, conf):
+                steps.append(Step('set_resources', ws.name, {'vmid': ws.vmid, 'options': wanted_resources(ws),
+                                                             'running': running}))
+            if not gpu_matches(ws, conf, guarded, display, resolution, render_node):
                 if ws.gpu.profile == 'venus' and not guarded:
                     problems.append(f'{ws.name}: the venus profile needs the host channel')
                     continue
-                steps.append(Step('set_gpu', ws.name, {'vmid': ws.vmid, 'profile': ws.gpu.profile,
-                                                       'hostmem_mib': ws.gpu.hostmem_mib, 'screens': ws.screens,
-                                                       'restart': running}))
+                steps.append(Step('set_gpu', ws.name, {**gpu_detail, 'restart': running}))
+            if usb_devices(conf) != ws.usb.host_devices and (ws.usb.host_devices or usb_devices(conf)):
+                steps.append(Step('set_usb', ws.name, {'vmid': ws.vmid, 'devices': ws.usb.host_devices}))
             if not running:
                 steps.append(Step('start_vm', ws.name, {'vmid': ws.vmid}))
                 starting.append(ws)
         steps.append(Step('provision', ws.name, {'address': ws.address, 'users': [u.name for u in ws.users]}))
-    facts = host_facts(cfg, pve, host)
     if host is not None and not facts.get('prepared'):
         steps.insert(0, Step('prepare_host', 'host', {}))
     problems += check_budget(facts, starting, cfg.gtt_margin_mib, cfg.mem_margin_mib)
@@ -105,16 +165,25 @@ def make_plan(cfg: Config, pve, host) -> Plan:
         observed['kiosk'] = kiosk
         d = cfg.host_display
         if d is not None:
-            address = cfg.workstation(d.workstation).address
+            target = cfg.workstation(d.workstation)
+            address = target.address
             wanted = {'address': address, 'connectors': d.connectors, 'resolution': d.resolution, 'fps': d.fps}
             current = {k: kiosk.get(k) for k in wanted}
+            if d.mode == 'direct':
+                wanted.update(mode='direct', vmid=target.vmid)
+                current.update(mode=kiosk.get('mode'), vmid=kiosk.get('vmid'))
+            elif kiosk.get('mode', 'stream') != 'stream':
+                current['mode'] = kiosk.get('mode')  # differs from wanted: set again
             recreated = observed['workstations'].get(d.workstation) == 'missing'
             if not kiosk.get('active') or current != wanted or recreated:
-                # A new VM has a new Sunshine certificate, so the kiosk pairs again.
-                if not kiosk.get('active') or kiosk.get('address') != address or recreated:
+                # A new VM has a new Sunshine certificate, so the kiosk pairs again (stream mode only).
+                if d.mode == 'stream' and (not kiosk.get('active') or kiosk.get('address') != address or recreated
+                                           or kiosk.get('mode', 'stream') != 'stream'):
                     steps.append(Step('kiosk_pair', 'host', {'address': address, 'workstation': d.workstation}))
                 steps.append(Step('kiosk_set', 'host', wanted))
-        elif kiosk.get('active'):
+        elif kiosk.get('active') and (kiosk.get('address') in {ws.address for ws in cfg.workstations}
+                                      or kiosk.get('vmid') in {ws.vmid for ws in cfg.workstations}):
+            # Only a kiosk showing one of these workstations: another configuration may own the display.
             steps.append(Step('kiosk_off', 'host', {}))
     return Plan(steps, problems, observed)
 
@@ -123,16 +192,25 @@ def describe(step: Step) -> str:
     d = step.detail
     return {
         'prepare_host': lambda: 'prepare the host: GPU packages, Moonlight, kiosk user, GPU guard',
-        'create_vm': lambda: f'create VM {d.get("vmid")} ({d.get("cores")} cores, {d.get("memory_mib")} MiB, '
-                             f'{d.get("disk_gib")} GiB disk)',
+        'create_vm': lambda: f'create VM {d.get("vmid")} ({d.get("cores")} cores'
+                             + (f', {d["reserved_cores"]} of them reserved' if d.get('reserved_cores') else '')
+                             + f', {d.get("memory_mib")} MiB'
+                             + (f', at least {d["memory_min_mib"]} MiB' if d.get('memory_min_mib') else '')
+                             + f', {d.get("disk_gib")} GiB disk)',
+        'set_resources': lambda: 'set ' + ', '.join(f'{k} {v}' for k, v in d.get('options', {}).items())
+                                 + (' (memory takes effect at the next start)' if d.get('running') else ''),
+        'set_usb': lambda: ('pass host USB devices ' + ', '.join(d['devices'])) if d.get('devices')
+                           else 'remove the host USB devices',
         'set_gpu': lambda: f'set GPU profile {d.get("profile")}'
                            + (f' with {d.get("hostmem_mib")} MiB GPU memory' if d.get('profile') == 'venus' else '')
+                           + (f', shown directly on the host at {d.get("resolution")}' if d.get('display') == 'spice' else '')
                            + (' (takes effect at the next start; the VM is restarted)' if d.get('restart') else ''),
         'start_vm': lambda: f'start VM {d.get("vmid")}',
         'provision': lambda: f'set up the guest at {d.get("address")} for {", ".join(d.get("users", []))}',
         'kiosk_pair': lambda: f'pair the host kiosk with {d.get("workstation")} ({d.get("address")})',
         'kiosk_set': lambda: f'show {d.get("address")} on {", ".join(d.get("connectors", []))} '
-                             f'at {d.get("resolution")}@{d.get("fps")}',
+                             f'at {d.get("resolution")}@{d.get("fps")}'
+                             + (' directly (SPICE GL)' if d.get('mode') == 'direct' else ' (Moonlight)'),
         'kiosk_off': lambda: 'turn the host kiosk off and give the displays back to the host console',
     }.get(step.kind, lambda: step.kind)()
 

@@ -31,6 +31,8 @@ class World:
         self.pair_state = 'paired'
         self.prepared = False
         self.console_resolution = {}
+        self.moods = {}
+        self.timezone = {}
         world = self
 
         class Pve:
@@ -47,11 +49,14 @@ class World:
                 return dict(world.vms[vmid]['config'])
 
             def get(self, path, **kw):
+                if path.endswith('/time'):
+                    return {'timezone': 'Europe/Berlin', 'time': 0}
                 return {'memory': {'available': 60000 * 1048576}}
 
             def create_vm(self, ws, defaults, prov):
                 world.calls.append(('create_vm', ws.vmid))
-                world.vms[ws.vmid] = {'status': 'stopped', 'config': {'tags': 'workstation', 'vga': 'virtio-gl,memory=256'}}
+                world.vms[ws.vmid] = {'status': 'stopped', 'config': {'tags': 'workstation', 'vga': 'virtio-gl,memory=256',
+                                                                     'cores': ws.cores, 'memory': ws.memory_mib}}
 
             def start(self, vmid):
                 world.calls.append(('start', vmid))
@@ -115,8 +120,9 @@ class World:
             def wait_ready(self, timeout=900):
                 pass
 
-            def provision(self, ws, prov, console_resolution='1920x1080'):
+            def provision(self, ws, prov, console_resolution='1920x1080', timezone=None):
                 world.calls.append(('provision', ws.name))
+                world.timezone[ws.name] = timezone
                 world.console_resolution[ws.name] = console_resolution
                 return {'kasm': [{'user': u.name, 'port': 8443 + i, 'fingerprint': 'AB:CD'}
                                  for i, u in enumerate(x for x in ws.users if x.browser)],
@@ -141,6 +147,10 @@ class World:
             def sunshine_accept(self, pin, name):
                 world.calls.append(('sunshine_accept', self.ws.name, len(pin)))
                 return {'paired': name}
+
+            def set_mood(self, doc):
+                world.moods[self.ws.name] = doc
+                return {'mood': doc['id'], 'users': 1}
 
         self.pve, self.host, self.guest = Pve(), Host(), GuestFake
 
@@ -267,6 +277,44 @@ class CliTest(unittest.TestCase):
         self.assertIn('fingerprint', out['error'])
         self.assertEqual(w.calls, [])
 
+    def test_mood(self):
+        w = World()
+        run_cli(w, 'apply')
+        code, out = run_cli(w, 'mood', '--set', 'ocean')
+        self.assertEqual(code, 0)
+        self.assertEqual({m['id'] for m in w.moods.values()}, {'ocean'})
+        self.assertEqual(sorted(w.moods), sorted(out['workstations']))
+        self.assertEqual(w.moods['ws-office']['colors'], json.loads(
+            (ROOT / 'guest/moods.json').read_text())['moods']['ocean']['colors'])
+        w.moods.clear()
+        code, out = run_cli(w, 'mood', '--set', 'cyber', '--only', 'ws-office')
+        self.assertEqual((code, list(w.moods)), (0, ['ws-office']))
+
+    def test_mirror_url_scales(self):
+        from workstation.apply import browser_entries
+        from workstation.config import load_config
+        ws = load_config(ROOT / 'examples/config.json').workstations[1]
+        out = browser_entries(ws, [{'user': 'tv', 'port': 8443, 'fingerprint': 'AB', 'mirror': True}])
+        self.assertEqual(out[0]['url'], 'https://10.0.0.81:8443/?resize=scale')
+
+    def test_guest_gets_the_host_timezone(self):
+        w = World()
+        run_cli(w, 'apply')
+        self.assertEqual(set(w.timezone.values()), {'Europe/Berlin'})
+
+    def test_mood_unknown_refused_before_anything(self):
+        w = World()
+        code, out = run_cli(w, 'mood', '--set', 'grumpy')
+        self.assertEqual((code, out['result'], w.calls), (2, 'invalid_config', []))
+
+    def test_mood_skips_stopped_vm(self):
+        w = World()
+        run_cli(w, 'apply')
+        w.vms[9481]['status'] = 'stopped'
+        code, out = run_cli(w, 'mood', '--set', 'ocean')
+        self.assertEqual(code, 0)
+        self.assertIn('skipped', json.dumps(out['workstations']))
+
     def test_unknown_only(self):
         code, out = run_cli(World(), 'status', '--only', 'nope')
         self.assertEqual(code, 2)
@@ -286,7 +334,7 @@ class NoHostChannelTest(unittest.TestCase):
         cfg = replace(cfg, workstations=[cfg.workstation('ws-office')], host_display=None,
                       proxmox=replace(cfg.proxmox, host_channel=None))
         w = World()
-        w.vms[9481] = {'status': 'running', 'config': {'tags': 'workstation', 'vga': 'std'}}
+        w.vms[9481] = {'status': 'running', 'config': {'tags': 'workstation', 'vga': 'std', 'cores': 4, 'memory': 6144}}
         plan = make_plan(cfg, w.pve, None)
         self.assertEqual(plan.problems, [])
         apply(cfg, plan, w.pve, None, w.guest)

@@ -27,6 +27,39 @@ class ContractTest(unittest.TestCase):
         self.assertEqual(set(schema['required']), {'service', 'environment', 'proxmox', 'provisioning', 'defaults', 'workstations'})
 
 
+class ExamplesTest(unittest.TestCase):
+    """Each example configuration is valid and uses only keys the schema describes."""
+
+    EXAMPLES = ('examples/config.json', 'examples/workstation.json', 'examples/tv.json')
+
+    def unknown_keys(self, schema, value, root, where='$'):
+        if '$ref' in schema:
+            schema = root['$defs'][schema['$ref'].rsplit('/', 1)[1]]
+        if isinstance(value, dict):
+            props = schema.get('properties', {})
+            found = [f'{where}.{k}' for k in value if k not in props]
+            for k, v in value.items():
+                if k in props:
+                    found += self.unknown_keys(props[k], v, root, f'{where}.{k}')
+            return found
+        if isinstance(value, list) and 'items' in schema:
+            return [f for i, v in enumerate(value) for f in self.unknown_keys(schema['items'], v, root, f'{where}[{i}]')]
+        return []
+
+    def test_examples_valid_and_described(self):
+        schema = json.loads((ROOT / 'config/schema.json').read_text())
+        for example in self.EXAMPLES:
+            with self.subTest(example=example):
+                p = ContractTest.run_service(self, 'validate', example)
+                self.assertEqual(p.returncode, 0, p.stdout)
+                self.assertEqual(self.unknown_keys(schema, json.loads((ROOT / example).read_text()), schema), [])
+
+    def test_two_profiles_differ_only_in_settings(self):
+        ws, tv = (json.loads((ROOT / f'examples/{n}.json').read_text()) for n in ('workstation', 'tv'))
+        self.assertEqual({k: v for k, v in ws.items() if k not in ('workstations', 'host_display')},
+                         {k: v for k, v in tv.items() if k not in ('workstations', 'host_display')})
+
+
 class HostSetupDocTest(unittest.TestCase):
     def test_install_commands_cover_every_file_the_helper_reads(self):
         import re

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Set up a workstation guest (Ubuntu 26.04). Run as root; reads one JSON document on stdin.
 
-    provision.py apply                 set up users, GPU console, browser sessions, Sunshine, firewall
+    provision.py apply                 set up users, GPU console, browser sessions, Sunshine, firewall,
+                                       software, mood, TV session, USB/IP, ambilight, CEC (as the document says)
+    provision.py mood                  change the mood now (mood document on stdin), in running sessions too
     provision.py health                report what runs (JSON)
     provision.py sunshine-accept NAME       accept the pending Moonlight pairing (PIN on stdin)
     provision.py sunshine-forget NAME       unpair every Sunshine client called NAME
@@ -27,6 +29,10 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bundles  # noqa: E402
+import mood as moodlib  # noqa: E402
 
 ROOT = os.environ.get('WS_GUEST_ROOT', '')
 DRYRUN = os.environ.get('WS_GUEST_DRYRUN') == '1'
@@ -58,6 +64,14 @@ KASM_BASE_DISPLAY, KASM_BASE_PORT = 10, 8443
 SUNSHINE_TCP = (47984, 47989, 48010)
 SUNSHINE_UDP = ('47998-48000', '48002', '48010')
 TLS_DIR = '/etc/workstation/tls'
+LIB = '/usr/local/lib/workstation'
+TV_SESSION = 'workstation-tv'
+TV_APPS = ('jellyfin', 'youtube', 'netflix', 'prime-video', 'crunchyroll', 'spotify', 'dolphin')
+HYPERHDR = {
+    'key_url': 'https://awawa-dev.github.io/hyperhdr.public.apt.gpg.key',
+    'key_sha256': 'b471162d3a23d3ed45c181e0c946f8aa216ca752c22ff7ff421e4afcb89be533',
+    'repo': 'https://awawa-dev.github.io',
+}
 GROUPS = 'render,video,input,ssl-cert'
 
 
@@ -243,19 +257,85 @@ def validate(doc: dict) -> dict:
         for net in doc[part].get('allowed_networks', []):
             ipaddress.ip_network(net, strict=True)
     ipaddress.ip_network(doc['source_network'], strict=True)
+    tz = doc.get('timezone')
+    if tz is not None and not (isinstance(tz, str) and re.fullmatch(r'UTC|[A-Z][A-Za-z_-]{1,30}(/[A-Z][A-Za-z0-9_+-]{1,30}){1,2}', tz)):
+        raise Invalid('timezone: expected an IANA name like Europe/Berlin')
     if not re.fullmatch(r'[0-9]{3,4}x[0-9]{3,4}', str(doc.get('console_resolution', '1920x1080'))):
         raise Invalid('bad console resolution')
     screens = int(doc.get('screens', 1))
     if not 1 <= screens <= 4:
         raise Invalid('screens out of range')
+    if doc.setdefault('session', 'desktop') not in ('desktop', 'tv'):
+        raise Invalid('bad session')
+    if not isinstance(doc.setdefault('bundles', []), list) or not set(doc['bundles']) <= set(bundles.APT):
+        raise Invalid('bad bundles')
+    if doc.get('mood') is not None:
+        doc['mood'] = moodlib.validate(doc['mood'])
+    if doc.setdefault('usb_remote', 'off') not in ('off', 'usbip'):
+        raise Invalid('bad usb_remote')
+    tv = doc.setdefault('tv', None)
+    if tv is not None and (not set(tv.get('apps', [])) <= set(TV_APPS) or (tv.get('jellyfin_url') is not None and not re.fullmatch(
+            r'https?://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9._~/-]*)?', str(tv['jellyfin_url'])))):
+        raise Invalid('bad tv settings')
+    amb = doc.setdefault('ambilight', None)
+    if amb is not None:
+        ipaddress.ip_address(amb['wled'])
+        if not 1 <= int(amb['port']) <= 65535 or not 0 <= float(amb['bottom_gap']) < 0.9 or not all(
+                e['side'] in ('top', 'right', 'bottom', 'left') and 1 <= int(e['count']) <= 1000 and e['direction'] in
+                ('left_to_right', 'right_to_left', 'top_to_bottom', 'bottom_to_top') for e in amb['edges']):
+            raise Invalid('bad ambilight settings')
+    doc['cec'] = bool(doc.get('cec', False))
+    doc['browser'].setdefault('mirror_console', False)
     return doc
 
 
 # --- steps ----------------------------------------------------------------------------
 
-def install_packages() -> None:
+def fetch_checked(url: str, sha256: str, target: str) -> None:
+    if DRYRUN:
+        run(['download', url, target])
+        return
+    with urllib.request.urlopen(url, timeout=120) as resp:  # noqa: S310 (fixed https URL)
+        data = resp.read()
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != sha256:
+        raise RuntimeError(f'{url} has checksum {digest}, expected {sha256}')
+    p(target).parent.mkdir(parents=True, exist_ok=True)
+    p(target).write_bytes(data)
+
+
+def set_timezone(tz: str | None) -> None:
+    """Show the time where the host is (the TV clock, the panel clock)."""
+    if tz is None:
+        return
+    if not DRYRUN and not Path('/usr/share/zoneinfo', tz).is_file():
+        raise Invalid(f'timezone: {tz} is not known to the guest')
+    current = '' if DRYRUN else run(['timedatectl', 'show', '-p', 'Timezone', '--value'], check=False).strip()
+    if current != tz:
+        run(['timedatectl', 'set-timezone', tz])
+
+
+def install_packages(doc: dict | None = None) -> None:
+    doc = doc or {'bundles': [], 'session': 'desktop', 'usb_remote': 'off', 'cec': False, 'ambilight': None}
+    extra, flatpaks = bundles.selection(doc['bundles'], doc['session'], doc['usb_remote'] == 'usbip', doc['cec'])
+    if flatpaks:
+        extra = extra + ['flatpak']
+    if doc.get('ambilight') is not None:
+        fetch_checked(HYPERHDR['key_url'], HYPERHDR['key_sha256'], '/usr/share/keyrings/hyperhdr.asc')
+        codename = 'resolute' if DRYRUN else run(['lsb_release', '-cs']).strip()
+        write('/etc/apt/sources.list.d/hyperhdr.list',
+              f'deb [signed-by=/usr/share/keyrings/hyperhdr.asc] {HYPERHDR["repo"]} {codename} main\n')
+        extra = extra + ['hyperhdr']
     run(['apt-get', 'update', '-q'])
-    run(['apt-get', 'install', '-y', '-q', *PACKAGES])
+    run(['apt-get', 'install', '-y', '-q', *PACKAGES, *extra])
+    if doc['usb_remote'] == 'usbip':
+        kernel = run(['uname', '-r']).strip()
+        if kernel:
+            run(['apt-get', 'install', '-y', '-q', f'linux-tools-{kernel}'])
+    if flatpaks:
+        fetch_checked(bundles.FLATHUB['url'], bundles.FLATHUB['sha256'], '/var/cache/workstation/flathub.flatpakrepo')
+        run(['flatpak', 'remote-add', '--system', '--if-not-exists', 'flathub', '/var/cache/workstation/flathub.flatpakrepo'])
+        run(['flatpak', 'install', '--system', '-y', '--noninteractive', 'flathub', *flatpaks])
     cache = '/var/cache/workstation'
     p(cache).mkdir(parents=True, exist_ok=True)
     for pin in PINS.values():
@@ -338,11 +418,13 @@ def fingerprint(cert_path: str) -> str | None:
 def setup_console(console: dict | None, doc: dict) -> bool:
     """Configure lightdm (and Sunshine for the console user); bring the console up, restarting it on changes."""
     lightdm = '/etc/lightdm/lightdm.conf.d/50-workstation.conf'
+    tv = doc.get('session') == 'tv' and console is not None
+    session = TV_SESSION if tv else 'xfce'
     if console is None:
         changed = write(lightdm, '[Seat:*]\nuser-session=xfce\n')
     else:
-        changed = write(lightdm, f'[Seat:*]\nuser-session=xfce\nautologin-user={console["name"]}\n'
-                                 'autologin-session=xfce\nautologin-user-timeout=0\n')
+        changed = write(lightdm, f'[Seat:*]\nuser-session={session}\nautologin-user={console["name"]}\n'
+                                 f'autologin-session={session}\nautologin-user-timeout=0\n')
     changed |= write('/etc/X11/default-display-manager', '/usr/sbin/lightdm\n')
     run(['systemctl', 'set-default', 'graphical.target'])
     run(['systemctl', 'enable', 'lightdm.service'])
@@ -362,7 +444,9 @@ def setup_console(console: dict | None, doc: dict) -> bool:
                              'Exec=sh -c "systemctl --user import-environment DISPLAY XAUTHORITY && '
                              f'systemctl --user restart {SUNSHINE_UNIT}"\n'
                              'X-GNOME-Autostart-enabled=true\nNoDisplay=true\n', 0o644, owner=name)
-    if console is not None:
+    if tv:
+        changed |= setup_tv_session(console['name'], doc, stream)
+    elif console is not None:
         changed |= setup_console_session(console['name'], doc.get('console_resolution', '1920x1080'), stream)
     # Bring the console up now instead of at the next boot; restart it only when its settings changed.
     run(['systemctl', 'restart' if changed else 'start', 'lightdm.service'])
@@ -415,6 +499,204 @@ def setup_console_session(name: str, resolution: str, streamed: bool) -> bool:
     return changed
 
 
+def install_lib() -> bool:
+    """Copy the session programs the guest runs (launcher, mood, ambilight, CEC) to a root-owned place."""
+    here = Path(__file__).resolve().parent
+    changed = False
+    for name, mode in (('tvhome.py', 0o755), ('mood.py', 0o644), ('moods.json', 0o644), ('ambilight.py', 0o755),
+                       ('tvcec.py', 0o755), ('tvhome/index.html', 0o644)):
+        changed |= write(f'{LIB}/{name}', (here / name).read_text(), mode)
+    changed |= write('/usr/local/bin/ws-rice-session', (here / 'ws-rice-session').read_text(), 0o755)
+    return changed
+
+
+def tv_session_script(doc: dict, stream: bool) -> str:
+    lines = ['#!/bin/sh', '# The TV session (written by the workstation service).',
+             'xset s off -dpms; xset s noblank',
+             f'xrandr -s {doc.get("console_resolution", "1920x1080")} 2>/dev/null',
+             'openbox --config-file "$HOME/.config/openbox/tv-rc.xml" &',
+             'unclutter -idle 2 -root &',
+             f'python3 {LIB}/tvhome.py serve &']
+    units = ([SUNSHINE_UNIT] if stream else []) + (['workstation-ambilight.service'] if doc.get('ambilight') else [])
+    if units:
+        lines.append('systemctl --user import-environment DISPLAY XAUTHORITY')
+        lines += [f'systemctl --user restart {u}' for u in units]
+    if doc.get('ambilight'):
+        lines.append(f'python3 {LIB}/ambilight.py configure >"$HOME/.cache/ambilight.log" 2>&1 &')
+    if doc.get('cec'):
+        lines.append(f'python3 {LIB}/tvcec.py &')
+    lines.append(f'exec python3 {LIB}/tvhome.py browser')
+    return '\n'.join(lines) + '\n'
+
+
+OPENBOX_RC = """<?xml version="1.0" encoding="UTF-8"?>
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <focus><focusNew>yes</focusNew><followMouse>no</followMouse></focus>
+  <desktops><number>1</number></desktops>
+  <keyboard>
+    <keybind key="XF86HomePage"><action name="Execute"><command>python3 {lib}/tvhome.py home</command></action></keybind>
+    <keybind key="W-Escape"><action name="Execute"><command>python3 {lib}/tvhome.py home</command></action></keybind>
+    <keybind key="C-A-h"><action name="Execute"><command>python3 {lib}/tvhome.py home</command></action></keybind>
+  </keyboard>
+  <applications>
+    <application class="*"><decor>no</decor><maximized>yes</maximized><focus>yes</focus></application>
+  </applications>
+</openbox_config>
+"""
+
+AMBILIGHT_UNIT = """[Unit]
+Description=HyperHDR screen-edge light (workstation TV)
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/hyperhdr
+Restart=on-failure
+RestartSec=5
+"""
+
+
+def setup_tv_session(name: str, doc: dict, stream: bool) -> bool:
+    """The TV: an Openbox session with the tv-home launcher; never locks or blanks."""
+    changed = install_lib()
+    changed |= write(f'/usr/share/xsessions/{TV_SESSION}.desktop',
+                     f'[Desktop Entry]\nName=Workstation TV\nExec=/usr/local/bin/{TV_SESSION}-session\nType=Application\n')
+    changed |= write(f'/usr/local/bin/{TV_SESSION}-session', tv_session_script(doc, stream), 0o755)
+    tv = doc.get('tv') or {}
+    changed |= write('/etc/workstation/tv.json', json.dumps({'apps': tv.get('apps', list(TV_APPS)),
+                                                             'jellyfin_url': tv.get('jellyfin_url')}) + '\n')
+    changed |= write(f'{home(name)}/.config/openbox/tv-rc.xml', OPENBOX_RC.format(lib=LIB), 0o644, owner=name)
+    if doc.get('ambilight'):
+        a = doc['ambilight']
+        changed |= write('/etc/workstation/ambilight.json', json.dumps(
+            {'wled': a['wled'], 'port': a['port'], 'edges': a['edges'], 'bottom_gap': a['bottom_gap']}) + '\n')
+        changed |= write(f'{home(name)}/.config/systemd/user/workstation-ambilight.service', AMBILIGHT_UNIT, 0o644, owner=name)
+        run(['systemctl', 'disable', '--now', 'hyperhdr@.service'], check=False)  # the package's system unit is not used
+    return changed
+
+
+def mood_users(users: list[dict], doc: dict) -> list[str]:
+    """Users whose desktop carries the mood: every user of a desktop workstation."""
+    if doc.get('session') == 'tv':
+        return []
+    return [u['name'] for u in users if u.get('console') or (u.get('browser') and doc['browser']['enabled'])]
+
+
+def setup_mood(mood: dict, names: list[str]) -> list[str]:
+    """Write the mood and the files that carry it; return the users whose files changed."""
+    install_lib()
+    write(moodlib.MOOD_FILE, json.dumps(mood, sort_keys=True) + '\n')
+    write('/etc/workstation/mood-users', ''.join(n + '\n' for n in names))
+    changed = []
+    for name in names:
+        files = moodlib.user_files(mood, name)
+        if any([write(path, content, 0o644, owner=name) for path, content in files.items()]):
+            changed.append(name)
+        for old in p(f'{home(name)}/.local/share/workstation').glob('wallpaper*.svg'):
+            if str(old) not in {str(p(f)) for f in files}:
+                old.unlink()
+    return changed
+
+
+def session_envs(name: str) -> list[dict]:
+    """Environment of each running Xfce session of a user (lightdm console or KasmVNC)."""
+    if DRYRUN:
+        return []
+    out = []
+    uid = pwd.getpwnam(name).pw_uid
+    for proc in Path('/proc').glob('[0-9]*'):
+        try:
+            if proc.stat().st_uid != uid or (proc / 'comm').read_text().strip() != 'xfce4-session':
+                continue
+            env = dict(item.split('=', 1) for item in (proc / 'environ').read_bytes().decode(errors='replace').split('\0')
+                       if '=' in item)
+        except OSError:
+            continue
+        out.append({k: env[k] for k in ('DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'XAUTHORITY') if k in env})
+    return out
+
+
+def apply_mood_live(names: list[str]) -> int:
+    """Re-apply the mood in every running session of these users; return how many sessions."""
+    count = 0
+    for name in names:
+        for env in session_envs(name):
+            run(['runuser', '-u', name, '--', 'env', *[f'{k}={v}' for k, v in env.items()], f'HOME={home(name)}',
+                 '/usr/local/bin/ws-rice-session'], check=False)
+            count += 1
+    return count
+
+
+def current_mood(configured: dict) -> dict:
+    """The configured mood, unless it is unchanged since the last apply and was changed live since then."""
+    mark = '/etc/workstation/mood-from-config'
+    if p(mark).exists() and p(mark).read_text().strip() == configured['id'] and p(moodlib.MOOD_FILE).exists():
+        try:
+            return moodlib.validate(json.loads(p(moodlib.MOOD_FILE).read_text()))
+        except (ValueError, moodlib.Invalid):
+            pass
+    write(mark, configured['id'] + '\n')
+    return configured
+
+
+def mood_command(mood: dict) -> dict:
+    mood = moodlib.validate(mood)
+    names = [n for n in (p('/etc/workstation/mood-users').read_text().split() if p('/etc/workstation/mood-users').exists() else [])
+             if USER_RE.fullmatch(n)]
+    setup_mood(mood, names)
+    return {'mood': mood['id'], 'revision': mood['revision'], 'sessions': apply_mood_live(names)}
+
+
+SUDOERS_USB = """# written by the workstation service: USB/IP from the caller's own SSH tunnel only
+ALL ALL=(root) NOPASSWD: /usr/local/sbin/ws-usb-root
+"""
+
+
+SSHD_USB = '/etc/ssh/sshd_config.d/50-workstation-usb.conf'
+
+
+def usb_port(name: str, index: int) -> int:
+    """The tunnel port of a user, as ws-usb computes it (32000 + uid % 1000)."""
+    uid = 1000 + index if DRYRUN else pwd.getpwnam(name).pw_uid
+    return 32000 + uid % 1000
+
+
+def sshd_usb(users: list[dict]) -> str:
+    out = ['# written by the workstation service: each user may log in with their password and open',
+           '# only their own USB/IP tunnel port (ws-usb); nothing else is forwarded']
+    for i, u in enumerate(users):
+        port = usb_port(u['name'], i)
+        out += [f'Match User {u["name"]}', '    PasswordAuthentication yes', '    AllowTcpForwarding remote',
+                f'    PermitListen localhost:{port} 127.0.0.1:{port}', '    X11Forwarding no', '    AllowAgentForwarding no']
+    return '\n'.join(out) + '\nMatch all\n'
+
+
+def setup_usbip(doc: dict) -> None:
+    here = Path(__file__).resolve().parent
+    if doc.get('usb_remote') != 'usbip':
+        removed = False
+        for path in ('/etc/sudoers.d/workstation-usb', '/usr/local/sbin/ws-usb-root', '/usr/local/bin/ws-usb', SSHD_USB):
+            if p(path).exists():
+                p(path).unlink()
+                removed |= path == SSHD_USB
+        if removed:
+            run(['systemctl', 'reload', 'ssh'], check=False)
+        return
+    if write(SSHD_USB, sshd_usb(doc['users']), 0o644):
+        try:
+            run(['sshd', '-t'])
+        except Exception:
+            p(SSHD_USB).unlink()
+            raise
+        run(['systemctl', 'reload', 'ssh'], check=False)
+    write('/usr/local/bin/ws-usb', (here / 'ws-usb').read_text(), 0o755)
+    write('/usr/local/sbin/ws-usb-root', (here / 'ws-usb-root').read_text(), 0o755)
+    write('/etc/modules-load.d/workstation-usbip.conf', 'vhci-hcd\n')
+    write('/etc/sudoers.d/workstation-usb.new', SUDOERS_USB, 0o440)
+    run(['visudo', '-cf', '/etc/sudoers.d/workstation-usb.new'])
+    os.replace(p('/etc/sudoers.d/workstation-usb.new'), p('/etc/sudoers.d/workstation-usb'))
+    run(['modprobe', 'vhci-hcd'], check=False)
+
+
 def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = False) -> list[dict]:
     """Set up a KasmVNC session per browser user; restart a session only when something it uses changed."""
     shared = write('/etc/systemd/system/workstation-kasm@.service', KASM_UNIT) | tls_changed
@@ -424,20 +706,26 @@ def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = F
     run(['systemctl', 'daemon-reload'])
     sessions = []
     browser_users = [u for u in users if u['browser']] if doc['browser']['enabled'] else []
+    console = next((u for u in users if u.get('console')), None)
+    mirror = doc['browser']['enabled'] and doc['browser'].get('mirror_console') and console is not None
+    if mirror and console not in browser_users:
+        browser_users.append(dict(console, mirror=True))
     for i, u in enumerate(browser_users):
         name, display, port = u['name'], KASM_BASE_DISPLAY + i, KASM_BASE_PORT + i
         vnc = f'{home(name)}/.vnc'
         changed = write(f'/etc/workstation/kasm/{name}.env', f'WS_DISPLAY={display}\n')
-        changed |= write(f'{vnc}/kasmvnc.yaml', KASM_YAML.format(port=port, cert=cert, key=f'{TLS_DIR}/key.pem'),
-                         0o644, owner=name)
-        changed |= write(f'{vnc}/xstartup', XSTARTUP, 0o755, owner=name)
+        w, h = doc.get('console_resolution', '1920x1080').split('x')
+        desktop = KASM_MIRROR_DESKTOP.format(w=w, h=h) if u.get('mirror') else KASM_DESKTOP
+        changed |= write(f'{vnc}/kasmvnc.yaml', KASM_YAML.format(port=port, cert=cert, key=f'{TLS_DIR}/key.pem',
+                                                                 desktop=desktop), 0o644, owner=name)
+        changed |= write(f'{vnc}/xstartup', MIRROR_XSTARTUP if u.get('mirror') else XSTARTUP, 0o755, owner=name)
         changed |= write(f'{vnc}/.de-was-selected', '', 0o644, owner=name)
         run(['kasmvncpasswd', '-u', name, '-w', f'{home(name)}/.kasmpasswd'], stdin=f'{u["password"]}\n{u["password"]}\n',
             user=name)
         run(['systemctl', 'enable', f'workstation-kasm@{name}.service'])
         # KasmVNC rereads its password file, so a new password needs no restart.
         run(['systemctl', 'restart' if shared or changed else 'start', f'workstation-kasm@{name}.service'])
-        sessions.append({'user': name, 'port': port, 'display': display})
+        sessions.append({'user': name, 'port': port, 'display': display, **({'mirror': True} if u.get('mirror') else {})})
     keep = {u['name'] for u in browser_users}
     for env in sorted(p('/etc/workstation/kasm').glob('*.env')) if p('/etc/workstation/kasm').exists() else []:
         if env.stem not in keep:
@@ -456,7 +744,11 @@ def rule(nets: list[str], proto: str, ports: str) -> list[str]:
 
 
 def setup_firewall(doc: dict, sessions: list[dict], sunshine: bool) -> None:
-    lines = rule([doc['source_network']], 'tcp', '22')
+    ssh = [doc['source_network']]
+    if doc.get('usb_remote') == 'usbip':  # users open their USB/IP tunnel from where they work
+        nets = doc['browser']['allowed_networks'] + (doc['stream']['allowed_networks'] if sunshine else [])
+        ssh += [n for n in dict.fromkeys(nets) if n not in ssh]
+    lines = rule(ssh, 'tcp', '22')
     if sessions:
         ports = '{ ' + ', '.join(str(s['port']) for s in sessions) + ' }'
         lines += rule(doc['browser']['allowed_networks'], 'tcp', ports)
@@ -482,16 +774,23 @@ def gpu_report() -> dict:
 def apply(doc: dict) -> dict:
     users = doc['users']
     console = next((u for u in users if u.get('console')), None)
-    install_packages()
+    install_packages(doc)
+    set_timezone(doc.get('timezone'))
     create_users(users)
     sunshine_credentials(console, doc)
     set_passwords(users)
     cert, tls_changed = setup_tls(doc)
     sunshine = setup_console(console, doc)
+    if doc.get('mood') is not None:
+        setup_mood(current_mood(doc['mood']), mood_users(users, doc))
     sessions = setup_browser(users, doc, cert, tls_changed)
+    setup_usbip(doc)
     setup_firewall(doc, sessions, sunshine)
+    if doc.get('mood') is not None:
+        apply_mood_live(mood_users(users, doc))
     fp = fingerprint(cert)
-    return {'kasm': [{'user': s['user'], 'port': s['port'], 'fingerprint': fp} for s in sessions],
+    return {'kasm': [{'user': s['user'], 'port': s['port'], 'fingerprint': fp, **({'mirror': True} if s.get('mirror') else {})}
+                     for s in sessions],
             'sunshine': sunshine, **gpu_report()}
 
 
@@ -517,8 +816,21 @@ def health() -> dict:
     for display, name in sorted(sessions):
         port = KASM_BASE_PORT + display - KASM_BASE_DISPLAY
         active = run(['systemctl', 'is-active', f'workstation-kasm@{name}.service'], check=False).strip() == 'active'
-        out['kasm'][name] = {'ok': active and tls_answers(port), 'port': port}
+        xstartup = p(f'{home(name)}/.vnc/xstartup')
+        mirror = xstartup.exists() and 'kasmxproxy' in xstartup.read_text()
+        out['kasm'][name] = {'ok': active and tls_answers(port), 'port': port, **({'mirror': True} if mirror else {})}
     out['console'] = run(['systemctl', 'is-active', 'lightdm.service'], check=False).strip() == 'active'
+    try:
+        out['mood'] = json.loads(p(moodlib.MOOD_FILE).read_text()).get('id')
+    except (OSError, ValueError):
+        out['mood'] = None
+    conf_text = p('/etc/lightdm/lightdm.conf.d/50-workstation.conf').read_text() if p('/etc/lightdm/lightdm.conf.d/50-workstation.conf').exists() else ''
+    if f'autologin-session={TV_SESSION}' in conf_text:
+        try:
+            with urllib.request.urlopen('http://127.0.0.1:8765/state.json', timeout=5) as resp:  # noqa: S310 (local launcher)
+                out['tv_home'] = bool(json.loads(resp.read()).get('apps') is not None)
+        except (OSError, ValueError):
+            out['tv_home'] = False
     conf = p('/etc/lightdm/lightdm.conf.d/50-workstation.conf')
     m = re.search(r'autologin-user=(\S+)', conf.read_text()) if conf.exists() else None
     if m and p(f'{home(m.group(1))}/.config/autostart/workstation-sunshine.desktop').exists():
@@ -630,7 +942,20 @@ KASM_YAML = """network:
     pem_key: {key}
     require_ssl: true
 desktop:
-  allow_resize: true
+{desktop}
+"""
+KASM_DESKTOP = '  allow_resize: true'
+# The mirror has the console's size; the browser scales it (open it with ?resize=scale).
+KASM_MIRROR_DESKTOP = '  resolution:\n    width: {w}\n    height: {h}\n  allow_resize: false'
+
+MIRROR_XSTARTUP = """#!/bin/sh
+# Browser view of the GPU console (KasmVNC): kasmxproxy copies display :0 into this one.
+# The console restarts (login, provisioning); the copy follows it.
+export XAUTHORITY="$HOME/.Xauthority"
+while :; do
+    kasmxproxy -a :0 -v "$DISPLAY" -f 30
+    sleep 2
+done
 """
 
 XSTARTUP = """#!/bin/sh
@@ -671,12 +996,14 @@ def main(argv: list[str]) -> int:
             result = apply(doc)
         elif cmd == 'health':
             result = health()
+        elif cmd == 'mood':
+            result = mood_command(json.loads(sys.stdin.read()))
         elif cmd == 'sunshine-accept' and len(argv) == 3:
             result = sunshine_accept(sys.stdin.readline().strip(), argv[2])  # PIN on stdin: not visible in ps
         elif cmd == 'sunshine-forget' and len(argv) == 3:
             result = sunshine_forget(argv[2])
         else:
-            raise Invalid('usage: provision.py apply|health|sunshine-accept NAME (PIN on stdin)|sunshine-forget NAME')
+            raise Invalid('usage: provision.py apply|mood|health|sunshine-accept NAME (PIN on stdin)|sunshine-forget NAME')
     except (Invalid, KeyError, ValueError, TypeError) as exc:
         print(json.dumps({'error': f'invalid input: {exc}'}))
         return 2

@@ -9,8 +9,9 @@ against a strict pattern before anything runs; every call is logged to the journ
 Verbs:
     prepare
     facts
-    gpu VMID PROFILE HOSTMEM_MIB SCREENS
-    kiosk set ADDRESS CONNECTORS RESOLUTION FPS
+    gpu VMID PROFILE HOSTMEM_MIB SCREENS [spice RESOLUTION]
+    usb VMID none|VID:PID[,VID:PID...]
+    kiosk set ADDRESS CONNECTORS RESOLUTION FPS [direct VMID]
     kiosk off | kiosk status | kiosk pair ADDRESS PIN | kiosk pair-status ADDRESS
 """
 from __future__ import annotations
@@ -27,12 +28,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-VERSION = '0.2.0'
+VERSION = '0.3.2'
 ROOT = os.environ.get('WS_HOST_ROOT', '')
 HERE = Path(__file__).resolve().parent
 
 PACKAGES = ('virgl-server', 'mesa-vulkan-drivers', 'cage', 'seatd', 'libopengl0', 'libva-drm2', 'libva-x11-2',
-            'libva-wayland2', 'mesa-va-drivers', 'squashfs-tools')
+            'libva-wayland2', 'mesa-va-drivers', 'squashfs-tools', 'virt-viewer', 'gstreamer1.0-alsa',
+            'gstreamer1.0-plugins-base', 'gstreamer1.0-plugins-good')
 PINS = {
     'moonlight': {
         'version': '6.2.0',
@@ -52,6 +54,12 @@ VMID_RE = re.compile(r'^[1-9][0-9]{2,8}$')
 CONNECTOR_RE = re.compile(r'^(HDMI-A|DP|eDP|DVI-D)-[0-9]{1,2}$')
 RESOLUTION_RE = re.compile(r'^[0-9]{3,4}x[0-9]{3,4}$')
 PIN_RE = re.compile(r'^[0-9]{4}$')
+USB_ID_RE = re.compile(r'^[0-9a-f]{4}:[0-9a-f]{4}$')
+SPICE_AUDIO = 'device=ich9-intel-hda,driver=spice'
+
+
+def spice_socket(vmid: int) -> str:
+    return f'/run/workstation/spice-{vmid}.sock'
 
 
 class Refused(Exception):
@@ -191,17 +199,56 @@ def venus_args(hostmem: int, screens: int) -> str:
     return args
 
 
-def do_gpu(vmid: int, profile: str, hostmem: int, screens: int) -> dict:
-    conf = vm_config(vmid)
-    tags = re.split(r'[;, ]+', conf.get('tags', ''))
-    if 'workstation' not in tags:
-        raise Refused(f'VM {vmid} is not tagged workstation')
+def spice_args(vmid: int, profile: str, hostmem: int, screens: int, resolution: str) -> str:
+    """Export the GPU console on a local SPICE socket with GL, for the kiosk on this host's display."""
+    render = gpu_card()
+    if render is None:
+        raise Failed('no GPU render node for the direct display')
+    width, height = resolution.split('x')
+    device = 'virtio-vga-gl,id=vga,bus=pcie.0,addr=0x1'
     if profile == 'venus':
-        run(['qm', 'set', str(vmid), '--vga', 'none', '--args', venus_args(hostmem, screens), '--hookscript', HOOKSCRIPT])
+        device += f',blob=on,hostmem={hostmem}M,venus=on'
+    device += f',xres={width},yres={height}' + (f',max_outputs={screens}' if screens > 1 else '')
+    return (f'-device {device} -spice unix=on,addr={spice_socket(vmid)},disable-ticketing=on,gl=on,'
+            f'rendernode=/dev/dri/{render.name}')
+
+
+def tagged(vmid: int) -> dict[str, str]:
+    conf = vm_config(vmid)
+    if 'workstation' not in re.split(r'[;, ]+', conf.get('tags', '')):
+        raise Refused(f'VM {vmid} is not tagged workstation')
+    return conf
+
+
+def do_gpu(vmid: int, profile: str, hostmem: int, screens: int, resolution: str | None = None) -> dict:
+    tagged(vmid)
+    if resolution is not None:  # direct display: the socket has no network port; audio goes the same way
+        run(['qm', 'set', str(vmid), '--vga', 'none', '--args', spice_args(vmid, profile, hostmem, screens, resolution),
+             '--audio0', SPICE_AUDIO, '--hookscript', HOOKSCRIPT])
+    elif profile == 'venus':
+        run(['qm', 'set', str(vmid), '--vga', 'none', '--args', venus_args(hostmem, screens), '--hookscript', HOOKSCRIPT,
+             '--delete', 'audio0'])
     else:
         vga = 'virtio-gl,memory=256' + (f',max_outputs={screens}' if screens > 1 else '')
-        run(['qm', 'set', str(vmid), '--vga', vga, '--hookscript', HOOKSCRIPT, '--delete', 'args'])
-    return {'vmid': vmid, 'profile': profile}
+        run(['qm', 'set', str(vmid), '--vga', vga, '--hookscript', HOOKSCRIPT, '--delete', 'args,audio0'])
+    return {'vmid': vmid, 'profile': profile, 'display': 'spice' if resolution else 'headless'}
+
+
+def do_usb(vmid: int, spec: str) -> dict:
+    """Pass host USB devices (by vendor:product) to the VM in slots usb0..usb3; free the other slots."""
+    ids = [] if spec == 'none' else spec.split(',')
+    if len(ids) > 4 or len(set(ids)) != len(ids) or not all(USB_ID_RE.fullmatch(i) for i in ids):
+        raise Refused('USB devices must be none or 1-4 distinct vendor:product ids like 248a:8208')
+    conf = tagged(vmid)
+    cmd = ['qm', 'set', str(vmid)]
+    for slot, dev in enumerate(ids):
+        cmd += [f'--usb{slot}', f'host={dev}']
+    stale = [f'usb{slot}' for slot in range(len(ids), 4) if f'usb{slot}' in conf]
+    if stale:
+        cmd += ['--delete', ','.join(stale)]
+    if len(cmd) > 3:
+        run(cmd)
+    return {'vmid': vmid, 'usb': ids}
 
 
 def load_pins() -> dict:
@@ -285,15 +332,22 @@ def do_kiosk(args: list[str]) -> dict:
         raise Refused('kiosk needs a sub-verb')
     sub, rest = args[0], args[1:]
     env_file = path(KIOSK_ENV)
-    if sub == 'set' and len(rest) == 4:
+    if sub == 'set' and len(rest) in (4, 6):
         address = address_arg(rest[0])
         connectors = connectors_arg(rest[1])
         if not RESOLUTION_RE.fullmatch(rest[2]):
             raise Refused('RESOLUTION must look like 1920x1080')
         fps = number(rest[3], 30, 144, 'FPS')
+        direct = ''
+        if len(rest) == 6:
+            if rest[4] != 'direct':
+                raise Refused('the kiosk mode must be direct (or left out for Moonlight)')
+            vmid = vmid_arg(rest[5])
+            tagged(vmid)
+            direct = f'WS_MODE=direct\nWS_VMID={vmid}\nWS_SOCKET={spice_socket(vmid)}\n'
         env_file.parent.mkdir(parents=True, exist_ok=True)
         env_file.write_text(f'WS_ADDRESS={address}\nWLR_DRM_CONNECTORS={",".join(connectors)}\n'
-                            f'WS_RESOLUTION={rest[2]}\nWS_FPS={fps}\n')
+                            f'WS_RESOLUTION={rest[2]}\nWS_FPS={fps}\n' + direct)
         env_file.chmod(0o644)
         run(['systemctl', 'enable', KIOSK_UNIT])
         run(['systemctl', 'restart', KIOSK_UNIT])
@@ -306,7 +360,8 @@ def do_kiosk(args: list[str]) -> dict:
         env = read_env(env_file)
         return {'active': active == 'active', 'address': env.get('WS_ADDRESS'),
                 'connectors': [c for c in env.get('WLR_DRM_CONNECTORS', '').split(',') if c],
-                'resolution': env.get('WS_RESOLUTION'), 'fps': int(env['WS_FPS']) if 'WS_FPS' in env else None}
+                'resolution': env.get('WS_RESOLUTION'), 'fps': int(env['WS_FPS']) if 'WS_FPS' in env else None,
+                'mode': env.get('WS_MODE', 'stream'), 'vmid': int(env['WS_VMID']) if 'WS_VMID' in env else None}
     if sub == 'pair' and len(rest) == 2:
         address = address_arg(rest[0])
         if not PIN_RE.fullmatch(rest[1]):
@@ -395,14 +450,21 @@ def dispatch(argv: list[str]) -> dict:
         return facts()
     if verb == 'prepare' and not rest:
         return do_prepare()
-    if verb == 'gpu' and len(rest) == 4:
+    if verb == 'gpu' and len(rest) in (4, 6):
         vmid = vmid_arg(rest[0])
         profile = rest[1]
         if profile not in ('venus', 'virgl'):
             raise Refused('PROFILE must be venus or virgl')
         hostmem = number(rest[2], 512, 32768, 'HOSTMEM_MIB') if profile == 'venus' else number(rest[2], 0, 0, 'HOSTMEM_MIB')
         screens = number(rest[3], 1, 4, 'SCREENS')
-        return do_gpu(vmid, profile, hostmem, screens)
+        resolution = None
+        if len(rest) == 6:
+            if rest[4] != 'spice' or not RESOLUTION_RE.fullmatch(rest[5]):
+                raise Refused('the display must be spice with a RESOLUTION like 3840x2160')
+            resolution = rest[5]
+        return do_gpu(vmid, profile, hostmem, screens, resolution)
+    if verb == 'usb' and len(rest) == 2:
+        return do_usb(vmid_arg(rest[0]), rest[1])
     if verb == 'kiosk':
         return do_kiosk(rest)
     raise Refused('unknown command')

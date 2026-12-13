@@ -113,3 +113,70 @@ storage, as host setup requires.
   streamed only the first, and the lab host has one monitor. `validate` now refuses
   `screens` > 1.
 - The `virgl` profile without a host channel.
+
+---
+
+# 2026-12-13: workstation and TV profiles
+
+**Host:** the same Proxmox VE 9.2.2 node (AMD Ryzen AI MAX+ 395, Radeon 8060S, 121 GiB
+RAM; other lab VMs and GPU containers were running). An LG TV on HDMI-A-1 at 3840x2160.
+
+**Configurations:** the two example files with lab addresses, one host:
+
+| | Workstation `ws-main` (VMID 9485) | TV `ws-tv` (VMID 9486) |
+| --- | --- | --- |
+| Settings | 8 cores, `reserved_cores` 2, 24 GiB, `memory_min_mib` 8192, `venus` 8 GiB, bundles `dev`, `creative`, `gaming`, mood `cyber`, `usb.remote: usbip`, browser + stream | 4 cores, 2 reserved, 8 GiB / 4 GiB, `venus` 2 GiB, `session: tv`, all seven apps, `usb.host_devices` `248a:8208`, `4842:0001`, `ambilight`, `browser.mirror_console`, `host_display` direct 3840x2160 |
+| Proxmox result | `cores: 8`, `cpuunits: 2000`, `memory: 24576`, `balloon: 8192` | `cores: 4`, `cpuunits: 2000`, `memory: 8192`, `balloon: 4096`, `usb0/usb1: host=…`, `vga: none`, SPICE GL args, `audio0: …,driver=spice` |
+
+The earlier lab VMs 9485 (`ws-games`) and 9486 (`ws-office`) were removed with
+`bin/service destroy`. `bin/service` ran unchanged against the Proxmox API with the token
+from host setup; the TV user's password was read from OpenBao (a dev OpenBao container
+with KV v2 mount `opstend`, AppRole limited to `opstend/apps/workstation/*`, TLS against
+its CA).
+
+## Results
+
+| Check | Result |
+| --- | --- |
+| Workstation `apply` from nothing | passed first time; `health` healthy: OpenGL virgl (radeonsi), Vulkan Venus (RADV GFX1151), Sunshine, browser session |
+| TV `apply` from nothing | passed after fix 1; `health` healthy, kiosk `direct` on HDMI-A-1 |
+| Both configurations on one host | `plan` of each lists only its own guest step; applying the workstation leaves the TV on the HDMI port (fix 2) |
+| TV on the HDMI port | host screenshot (grim): the launcher at 3840x2160 with clock, mood and seven tiles |
+| TV in the browser | KasmVNC as `tv` with the OpenBao password: the same screen, scaled (`?resize=scale`, fix 7) |
+| Host USB in the TV | `lsusb` in the guest shows `248a:8208` and `4842:0001` |
+| Remote USB (USB/IP in SSH) | from another Linux machine on the lab network (the TV guest acting as client): `usbipd`, `ssh -R 32002:localhost:3240 ben@ws-main` with password, `ws-usb list`, `ws-usb attach 9-2`: the device appeared in `ws-main`'s `lsusb`; a forward to another port was refused (`PermitListen`); detached |
+| Sound of the TV | while a video played, the guest's HDA stream ran and the host's HDMI 1 PCM (the LG TV's ELD) ran at 48 kHz S16 stereo (fix 6); nobody listened |
+| Apps on the TV | launched from the launcher: YouTube's TV interface played a video as guest; Crunchyroll and Netflix pages at twice the size (fix 8); Jellyfin Desktop showed its server dialog, Spotify its login, Dolphin its window (fix 9); Firefox downloaded the Widevine CDM 4.10.3112.0 and a DRM test page detected Widevine |
+| Ambilight | HyperHDR sent DDP (240 pixels, 720 bytes) to a stand-in WLED receiver on the lab bridge; the average colour followed the screen (launcher teal → sunset brown → video green) (fix 3) |
+| Mood | `bin/service mood --set sunset` changed the TV launcher; `--set it_nerd` and back to `cyber` changed `ben`'s browser desktop (wallpaper, colours, desktop labels) without a new login (fixes 4, 5) |
+| Time zone | guests use the host's time zone (Europe/Berlin) (fix 10) |
+| Creative apps | Blender 5.0.1 rendered the default scene with EEVEE in 4.6 s on the console; Kdenlive 25.12.3, GIMP, Krita, Inkscape, OBS, Audacity installed; VS Code and Prism Launcher from Flathub |
+
+## Fixes found by this run
+
+1. apt ignored HyperHDR's armored key stored as `.gpg`; it is stored as `.asc`.
+2. A configuration without `host_display` turned off any kiosk; now only one showing its own workstation.
+3. HyperHDR 22 refuses `authorize` on its HTTP JSON-RPC; `ambilight.py` uses the TCP JSON server, where the login holds for the connection.
+4. Xfce kept the old wallpaper because the path did not change; the file is named by mood.
+5. Desktop icon labels were dark on dark wallpapers; xfdesktop's own label colours follow the mood.
+6. remote-viewer had no GStreamer audio elements and ALSA's default was not the TV; helper 0.3.2 installs `gstreamer1.0-plugins-base`/`-good`, and the kiosk picks the HDMI PCM with a monitor.
+7. The browser mirror stopped when the console restarted and showed a cropped corner of the 4K screen; it restarts with the console, keeps the console's size and opens scaled.
+8. Web apps were tiny at 4K; Firefox profiles get `layout.css.devPixelsPerPx` from the screen width.
+9. Flathub renamed Jellyfin Media Player to `org.jellyfin.JellyfinDesktop`; native apps get the TV's scale.
+10. The TV clock showed UTC; guests take `defaults.timezone` or the Proxmox node's time zone.
+11. USB/IP users could not log in over SSH (only the provisioning network, no passwords); with `usb.remote: usbip` SSH is open to the browser and stream networks with password login and one forwarding port per user.
+
+## Not tested
+
+- Netflix, Prime Video, Crunchyroll, Spotify and Jellyfin playback with accounts or a
+  server (no accounts or Jellyfin server in the lab); the quality each reaches. The
+  YouTube resolution chosen was not measured.
+- Minecraft (needs an account), Minecraft shaders, games in Dolphin (no games).
+- A real WLED controller: the owner's controller is not reachable from the lab host.
+- HDMI-CEC: cn-0001's HDMI port has no CEC device; a USB-CEC adapter is not available.
+- The TV's remote and keyboard receiver were passed to the VM but no key was pressed.
+- USB/IP from Windows (`usbipd-win`); USB/IP for the console user.
+- The workstation's Moonlight stream with a client after this change; several browser
+  screens were tested in the 0.1.0 run, not again.
+- The owner's real OpenBao (OpsTend); only a dev OpenBao with the same layout.
+- A reboot of the host with both VMs.

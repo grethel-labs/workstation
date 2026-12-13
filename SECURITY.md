@@ -7,8 +7,10 @@ credentials in an issue.
 
 ## How it handles secrets and access
 
-- Secrets (Proxmox API token, user passwords) are given only as `env:` or `file:`
-  references and resolved at runtime. They are not written to cloud-init, the VM
+- Secrets (Proxmox API token, user passwords) are given only as `env:`, `file:` or
+  `openbao:MOUNT/PATH#FIELD` references and resolved at runtime. OpenBao is read with a
+  token or an AppRole whose own credentials are `env:`/`file:` references, over TLS checked
+  against a CA file or a pinned fingerprint; errors name the reference, never a value. They are not written to cloud-init, the VM
   configuration, logs or output; passwords reach the guest over SSH standard input.
 - Kiosk pairing: the PIN reaches the guest on standard input; the guest accepts a pairing
   only when exactly one is waiting, so a guest user's own pairing attempt is never taken
@@ -24,7 +26,21 @@ credentials in an issue.
   (`browser.allowed_networks`, `stream.allowed_networks`). Sunshine's web interface port
   (47990) is not opened; the service reaches it only over SSH inside the guest.
 
+- Direct host display (`host_display.mode: direct`): the VM's screen is a SPICE socket
+  without a password under `/run/workstation` (directory `0750`, socket `0660`, group
+  `ws-kiosk`); only root and the kiosk user can open it. It is never on the network.
+- Host USB devices (`usb.host_devices`) are taken from the host while the VM runs.
+- Remote USB (`usb.remote: usbip`): users log in over SSH with their password from the
+  browser and stream networks; each may open only their own reverse tunnel port
+  (`PermitListen`), and `ws-usb` attaches only through that port with a fixed sudo rule.
+- The TV launcher listens on `127.0.0.1:8765` inside the guest; launching needs a custom
+  header, so web pages in the guest's browser cannot trigger it.
+
 ## Trade-offs you should know
+
+- The TV session (`session: tv`) logs its user in automatically and never locks: whoever
+  is in front of the TV, or opens the mirrored browser session with that user's password,
+  uses it. Do not keep personal data in the TV user's account beyond the streaming logins.
 
 - The GPU console logs one user in automatically. While it is streamed it never locks or
   blanks: a lock switches the console to a greeter on another VT and the stream turns black,

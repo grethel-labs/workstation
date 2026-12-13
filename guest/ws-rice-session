@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Apply the mood inside a running Xfce session (run as the session's user).
+
+Started at login (autostart) and by `provision.py mood` in every running session of the
+user. Reads ~/.local/share/workstation/rice.json, written by the provisioner.
+"""
+import json
+import os
+import subprocess
+import time
+import sys
+from pathlib import Path
+
+
+def q(channel, prop, value, create=True):
+    kind = 'bool' if isinstance(value, bool) else 'int' if isinstance(value, int) else 'string'
+    val = ('true' if value else 'false') if isinstance(value, bool) else str(value)
+    subprocess.run(['xfconf-query', '-c', channel, '-p', prop, *(['--create'] if create else []), '-t', kind, '-s', val],
+                   capture_output=True)
+
+
+def main():
+    path = Path.home() / '.local/share/workstation/rice.json'
+    if not path.exists():
+        return 0
+    s = json.loads(path.read_text())
+    if os.environ.get('DISPLAY'):
+        # running GTK programs read gtk.css again only when the theme changes
+        q('xsettings', '/Net/ThemeName', 'Default')
+        time.sleep(0.5)
+    for prop, value in s['xsettings'].items():
+        q('xsettings', prop, value)
+    for prop, value in s['xfwm4'].items():
+        q('xfwm4', prop, value)
+    listed = subprocess.run(['xfconf-query', '-c', 'xfce4-desktop', '-l'], capture_output=True, text=True).stdout.split()
+    images = [p for p in listed if p.endswith('/last-image')]
+    if not images:  # a new session: name the monitors X knows
+        mons = subprocess.run(['xrandr', '--listmonitors'], capture_output=True, text=True).stdout.splitlines()[1:]
+        images = [f'/backdrop/screen0/monitor{m.split()[-1]}/workspace0/last-image' for m in mons if m.split()]
+    for prop in images:
+        q('xfce4-desktop', prop, s['wallpaper'])
+        q('xfce4-desktop', prop.replace('/last-image', '/image-style'), 5)
+    panels = [p for p in subprocess.run(['xfconf-query', '-c', 'xfce4-panel', '-l'], capture_output=True,
+                                        text=True).stdout.split() if p.count('/') == 2 and p.startswith('/panels/panel-')]
+    for panel in sorted(set('/'.join(p.split('/')[:3]) for p in panels)) or ['/panels/panel-1']:
+        q('xfce4-panel', f'{panel}/background-style', 1)
+        rgba = []
+        for v in s['panel_rgba']:
+            rgba += ['-t', 'double', '-s', str(v)]
+        subprocess.run(['xfconf-query', '-c', 'xfce4-panel', '-p', f'{panel}/background-rgba', '--create', '-a', *rgba],
+                       capture_output=True)
+    for key, prop in (('label_rgba', 'label-text-color'), ('label_bg_rgba', 'label-background-color')):
+        if key in s:
+            q('xfce4-desktop', f'/desktop-icons/use-custom-{prop}', True)
+            subprocess.run(['xfconf-query', '-c', 'xfce4-desktop', '-p', f'/desktop-icons/{prop}', '--create', '-a',
+                            *[a for v in s[key] for a in ('-t', 'double', '-s', str(v))]], capture_output=True)
+    q('xfce4-keyboard-shortcuts', '/commands/custom/<Super>space', s['launcher'])
+    if os.environ.get('DISPLAY'):
+        subprocess.run(['xfdesktop', '--reload'], capture_output=True, timeout=20)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

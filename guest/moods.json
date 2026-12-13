@@ -1,0 +1,655 @@
+{
+ "version": 1,
+ "source": "palette of the owner (system_mood_palette, schema 1)",
+ "custom": {
+  "color_format": "hex_rgb",
+  "default_color": "#83B9B0",
+  "motion": {
+   "minimum": 0,
+   "maximum": 100,
+   "default": 35
+  }
+ },
+ "moods": {
+  "calm": {
+   "labels": {
+    "en": "Calm",
+    "de": "Ruhe"
+   },
+   "colors": {
+    "background": "#0E1517",
+    "primary": "#83B9B0",
+    "accent": "#A5D7CB",
+    "highlight": "#E5F5F0",
+    "foreground": "#EFF9F5"
+   },
+   "motion": {
+    "intensity": 15
+   }
+  },
+  "forest": {
+   "labels": {
+    "en": "Forest",
+    "de": "Wald"
+   },
+   "colors": {
+    "background": "#10170E",
+    "primary": "#78AC68",
+    "accent": "#A7D78D",
+    "highlight": "#E7F6D8",
+    "foreground": "#F1F9EA"
+   },
+   "motion": {
+    "intensity": 30
+   }
+  },
+  "ocean": {
+   "labels": {
+    "en": "Ocean",
+    "de": "Ozean"
+   },
+   "colors": {
+    "background": "#0C151B",
+    "primary": "#59B4CB",
+    "accent": "#88D1E0",
+    "highlight": "#D6F3F7",
+    "foreground": "#EFFBFC"
+   },
+   "motion": {
+    "intensity": 40
+   }
+  },
+  "sunset": {
+   "labels": {
+    "en": "Sunset",
+    "de": "Sonnenuntergang"
+   },
+   "colors": {
+    "background": "#1B120E",
+    "primary": "#DF9462",
+    "accent": "#F0BC80",
+    "highlight": "#FFE2B5",
+    "foreground": "#FFF6ED"
+   },
+   "motion": {
+    "intensity": 25
+   }
+  },
+  "focus": {
+   "labels": {
+    "en": "Focus",
+    "de": "Fokus"
+   },
+   "colors": {
+    "background": "#13171C",
+    "primary": "#A9B4BB",
+    "accent": "#C9D3D9",
+    "highlight": "#F0F4F5",
+    "foreground": "#FAFCFC"
+   },
+   "motion": {
+    "intensity": 20
+   }
+  },
+  "lively": {
+   "labels": {
+    "en": "Lively",
+    "de": "Lebhaft"
+   },
+   "colors": {
+    "background": "#1A0D18",
+    "primary": "#D77BAC",
+    "accent": "#F5A6C7",
+    "highlight": "#FFD8E8",
+    "foreground": "#FFF4F8"
+   },
+   "motion": {
+    "intensity": 80
+   }
+  },
+  "warm": {
+   "labels": {
+    "en": "Warm",
+    "de": "Warm"
+   },
+   "colors": {
+    "background": "#1B100A",
+    "primary": "#D98A4C",
+    "accent": "#F2B46D",
+    "highlight": "#FFE0A8",
+    "foreground": "#FFF7EC"
+   },
+   "motion": {
+    "intensity": 45
+   }
+  },
+  "cold": {
+   "labels": {
+    "en": "Cold",
+    "de": "Kalt"
+   },
+   "colors": {
+    "background": "#0A141E",
+    "primary": "#72B6E1",
+    "accent": "#9BD4F0",
+    "highlight": "#DDF5FF",
+    "foreground": "#F2FBFF"
+   },
+   "motion": {
+    "intensity": 30
+   }
+  },
+  "summer": {
+   "labels": {
+    "en": "Summer",
+    "de": "Sommer"
+   },
+   "colors": {
+    "background": "#0D1A12",
+    "primary": "#8ABD58",
+    "accent": "#B7E176",
+    "highlight": "#E1F6AE",
+    "foreground": "#F6FDEB"
+   },
+   "motion": {
+    "intensity": 65
+   }
+  },
+  "autumn": {
+   "labels": {
+    "en": "Autumn",
+    "de": "Herbst"
+   },
+   "colors": {
+    "background": "#1B1209",
+    "primary": "#C77B36",
+    "accent": "#E5A95A",
+    "highlight": "#FFD99A",
+    "foreground": "#FFF5E7"
+   },
+   "motion": {
+    "intensity": 35
+   }
+  },
+  "spring": {
+   "labels": {
+    "en": "Spring",
+    "de": "Frühling"
+   },
+   "colors": {
+    "background": "#0E1A13",
+    "primary": "#7BCB94",
+    "accent": "#AEE5B1",
+    "highlight": "#E2F8CF",
+    "foreground": "#F7FDEE"
+   },
+   "motion": {
+    "intensity": 55
+   }
+  },
+  "winter": {
+   "labels": {
+    "en": "Winter",
+    "de": "Winter"
+   },
+   "colors": {
+    "background": "#101A24",
+    "primary": "#A4C6D9",
+    "accent": "#CCE4EF",
+    "highlight": "#EDF8FC",
+    "foreground": "#FAFDFF"
+   },
+   "motion": {
+    "intensity": 20
+   }
+  },
+  "mystic": {
+   "labels": {
+    "en": "Mystic",
+    "de": "Mystisch"
+   },
+   "colors": {
+    "background": "#150E1E",
+    "primary": "#A477C9",
+    "accent": "#C9A3E5",
+    "highlight": "#F0DFFC",
+    "foreground": "#FCF7FF"
+   },
+   "motion": {
+    "intensity": 40
+   }
+  },
+  "date_night": {
+   "labels": {
+    "en": "Date Night",
+    "de": "Date-Night"
+   },
+   "colors": {
+    "background": "#190F0D",
+    "primary": "#C18A4A",
+    "accent": "#C99A92",
+    "highlight": "#EED3B4",
+    "foreground": "#FFF3E8"
+   },
+   "motion": {
+    "intensity": 12
+   }
+  },
+  "nostalgic": {
+   "labels": {
+    "en": "Nostalgic",
+    "de": "Nostalgisch"
+   },
+   "colors": {
+    "background": "#1C1710",
+    "primary": "#B49B6A",
+    "accent": "#C9AE4D",
+    "highlight": "#E8D9B4",
+    "foreground": "#F7F0DF"
+   },
+   "motion": {
+    "intensity": 20
+   }
+  },
+  "happy": {
+   "labels": {
+    "en": "Happy",
+    "de": "Fröhlich"
+   },
+   "colors": {
+    "background": "#111A21",
+    "primary": "#F2CE55",
+    "accent": "#8BCEF3",
+    "highlight": "#FFF0AC",
+    "foreground": "#FAFCF4"
+   },
+   "motion": {
+    "intensity": 75
+   }
+  },
+  "melancholic": {
+   "labels": {
+    "en": "Sad / Melancholic",
+    "de": "Melancholisch"
+   },
+   "colors": {
+    "background": "#0B1220",
+    "primary": "#667FA8",
+    "accent": "#A8B3C3",
+    "highlight": "#D7E0EA",
+    "foreground": "#F0F3F8"
+   },
+   "motion": {
+    "intensity": 10
+   }
+  },
+  "cosmic": {
+   "labels": {
+    "en": "Cosmic / Deep Space",
+    "de": "Kosmisch / Weltraum"
+   },
+   "colors": {
+    "background": "#0C0B1C",
+    "primary": "#9162BD",
+    "accent": "#6674CE",
+    "highlight": "#CEC6F2",
+    "foreground": "#F4F0FF"
+   },
+   "motion": {
+    "intensity": 20
+   }
+  },
+  "zen": {
+   "labels": {
+    "en": "Zen / Minimal",
+    "de": "Zen / Minimal"
+   },
+   "colors": {
+    "background": "#121915",
+    "primary": "#9BB59B",
+    "accent": "#D3C4A8",
+    "highlight": "#E2E6D5",
+    "foreground": "#F5F5EB"
+   },
+   "motion": {
+    "intensity": 5
+   }
+  },
+  "cyber": {
+   "labels": {
+    "en": "Cyber / Neon",
+    "de": "Cyber / Neon"
+   },
+   "colors": {
+    "background": "#070F19",
+    "primary": "#32DBE8",
+    "accent": "#EC59CB",
+    "highlight": "#B9F7FF",
+    "foreground": "#F3FAFF"
+   },
+   "motion": {
+    "intensity": 65
+   }
+  },
+  "dawn": {
+   "labels": {
+    "en": "Dawn",
+    "de": "Morgendämmerung"
+   },
+   "colors": {
+    "background": "#19131A",
+    "primary": "#E6B278",
+    "accent": "#CDA1AD",
+    "highlight": "#F8DEC0",
+    "foreground": "#FFF5ED"
+   },
+   "motion": {
+    "intensity": 18
+   }
+  },
+  "morning": {
+   "labels": {
+    "en": "Morning",
+    "de": "Morgen"
+   },
+   "colors": {
+    "background": "#171B15",
+    "primary": "#E2C576",
+    "accent": "#A8C0A1",
+    "highlight": "#F5E9C6",
+    "foreground": "#FCFAF0"
+   },
+   "motion": {
+    "intensity": 45
+   }
+  },
+  "daytime": {
+   "labels": {
+    "en": "Daytime",
+    "de": "Tagsüber"
+   },
+   "colors": {
+    "background": "#141C20",
+    "primary": "#BFD9E4",
+    "accent": "#E3CE92",
+    "highlight": "#EAF3F5",
+    "foreground": "#FAFCF8"
+   },
+   "motion": {
+    "intensity": 40
+   }
+  },
+  "evening": {
+   "labels": {
+    "en": "Evening",
+    "de": "Abend"
+   },
+   "colors": {
+    "background": "#19121A",
+    "primary": "#C39272",
+    "accent": "#B694A6",
+    "highlight": "#EBD4BE",
+    "foreground": "#F9F1EA"
+   },
+   "motion": {
+    "intensity": 20
+   }
+  },
+  "night": {
+   "labels": {
+    "en": "Night",
+    "de": "Nacht"
+   },
+   "colors": {
+    "background": "#090E19",
+    "primary": "#6C82AE",
+    "accent": "#8891B9",
+    "highlight": "#BECBE0",
+    "foreground": "#E6ECF7"
+   },
+   "motion": {
+    "intensity": 5
+   }
+  },
+  "sunny": {
+   "labels": {
+    "en": "Sunny",
+    "de": "Sonnig"
+   },
+   "colors": {
+    "background": "#1D180D",
+    "primary": "#E7C45A",
+    "accent": "#EBA474",
+    "highlight": "#FAE8B0",
+    "foreground": "#FFF9E9"
+   },
+   "motion": {
+    "intensity": 65
+   }
+  },
+  "cloudy": {
+   "labels": {
+    "en": "Cloudy",
+    "de": "Bewölkt"
+   },
+   "colors": {
+    "background": "#161B20",
+    "primary": "#9FAEBB",
+    "accent": "#BBC5CC",
+    "highlight": "#E0E6E8",
+    "foreground": "#F3F6F5"
+   },
+   "motion": {
+    "intensity": 15
+   }
+  },
+  "rainy": {
+   "labels": {
+    "en": "Rainy",
+    "de": "Regen"
+   },
+   "colors": {
+    "background": "#0E191F",
+    "primary": "#7FA8B2",
+    "accent": "#ABB8CD",
+    "highlight": "#D6E5E7",
+    "foreground": "#F0F7F8"
+   },
+   "motion": {
+    "intensity": 18
+   }
+  },
+  "foggy": {
+   "labels": {
+    "en": "Foggy",
+    "de": "Nebel"
+   },
+   "colors": {
+    "background": "#171D1C",
+    "primary": "#A6B4AF",
+    "accent": "#C5CDC6",
+    "highlight": "#E0E7E1",
+    "foreground": "#F3F7F2"
+   },
+   "motion": {
+    "intensity": 8
+   }
+  },
+  "stormy": {
+   "labels": {
+    "en": "Stormy",
+    "de": "Gewitter"
+   },
+   "colors": {
+    "background": "#0D1220",
+    "primary": "#6879A5",
+    "accent": "#9295AF",
+    "highlight": "#CAD2E5",
+    "foreground": "#EFF2FA"
+   },
+   "motion": {
+    "intensity": 35
+   }
+  },
+  "snowy": {
+   "labels": {
+    "en": "Snowy",
+    "de": "Schneefall"
+   },
+   "colors": {
+    "background": "#111C24",
+    "primary": "#A6C8D6",
+    "accent": "#D9E6E9",
+    "highlight": "#EFF4F7",
+    "foreground": "#FAFCFF"
+   },
+   "motion": {
+    "intensity": 12
+   }
+  },
+  "party": {
+   "labels": {
+    "en": "Party",
+    "de": "Party"
+   },
+   "colors": {
+    "background": "#1A101B",
+    "primary": "#E064B3",
+    "accent": "#50CFD2",
+    "highlight": "#F4D56D",
+    "foreground": "#FFF3FA"
+   },
+   "motion": {
+    "intensity": 90
+   }
+  },
+  "anime_nerd": {
+   "labels": {
+    "en": "Anime Nerd",
+    "de": "Anime-Nerd"
+   },
+   "colors": {
+    "background": "#1A0E1E",
+    "primary": "#E066A7",
+    "accent": "#45C3D3",
+    "highlight": "#F3A34D",
+    "foreground": "#FFF5FC"
+   },
+   "motion": {
+    "intensity": 70
+   }
+  },
+  "it_nerd": {
+   "labels": {
+    "en": "IT Nerd",
+    "de": "IT-Nerd"
+   },
+   "colors": {
+    "background": "#0B1518",
+    "primary": "#32B7D0",
+    "accent": "#7DCB7B",
+    "highlight": "#E0A95A",
+    "foreground": "#F1FBFC"
+   },
+   "motion": {
+    "intensity": 45
+   }
+  },
+  "art_nerd": {
+   "labels": {
+    "en": "Art Nerd",
+    "de": "Kunst-Nerd"
+   },
+   "colors": {
+    "background": "#17151F",
+    "primary": "#3E9FC0",
+    "accent": "#D9A14D",
+    "highlight": "#E8D3A8",
+    "foreground": "#FFF9F0"
+   },
+   "motion": {
+    "intensity": 50
+   }
+  },
+  "science_nerd": {
+   "labels": {
+    "en": "Science Nerd",
+    "de": "Wissenschafts-Nerd"
+   },
+   "colors": {
+    "background": "#0C1720",
+    "primary": "#5EB9D3",
+    "accent": "#BF68A8",
+    "highlight": "#E8F3F5",
+    "foreground": "#F6FEFF"
+   },
+   "motion": {
+    "intensity": 40
+   }
+  },
+  "flower_nerd": {
+   "labels": {
+    "en": "Flower Nerd",
+    "de": "Blumen-Nerd"
+   },
+   "colors": {
+    "background": "#160D18",
+    "primary": "#A85BBA",
+    "accent": "#627E5A",
+    "highlight": "#E5B6E8",
+    "foreground": "#FFF4FF"
+   },
+   "motion": {
+    "intensity": 35
+   }
+  },
+  "history_nerd": {
+   "labels": {
+    "en": "History Nerd",
+    "de": "Geschichts-Nerd"
+   },
+   "colors": {
+    "background": "#1A120D",
+    "primary": "#B78650",
+    "accent": "#7B9385",
+    "highlight": "#E5D1A4",
+    "foreground": "#FFF7E9"
+   },
+   "motion": {
+    "intensity": 22
+   }
+  },
+  "fantasy_nerd": {
+   "labels": {
+    "en": "Fantasy Nerd",
+    "de": "Fantasy-Nerd"
+   },
+   "colors": {
+    "background": "#0D1917",
+    "primary": "#728B68",
+    "accent": "#8194A8",
+    "highlight": "#D4C58C",
+    "foreground": "#F4F5ED"
+   },
+   "motion": {
+    "intensity": 38
+   }
+  },
+  "dnd_nerd": {
+   "labels": {
+    "en": "D&D Nerd",
+    "de": "D&D-Nerd"
+   },
+   "colors": {
+    "background": "#140E0C",
+    "primary": "#B27A4B",
+    "accent": "#496C70",
+    "highlight": "#E1BE78",
+    "foreground": "#FFF5E5"
+   },
+   "motion": {
+    "intensity": 48
+   }
+  }
+ }
+}
