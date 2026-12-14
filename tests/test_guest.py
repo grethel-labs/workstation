@@ -532,10 +532,24 @@ class GuestClientTest(unittest.TestCase):
         Guest(runner).provision(self.cfg.workstations[0], self.cfg.provisioning)
         runner.copy.assert_called_once()
         cmd, = [c for c in runner.run.call_args_list if 'provision.py' in ' '.join(c[0][0])]
-        self.assertEqual(cmd[0][0], ['sudo', 'python3', '/var/lib/workstation/guest/provision.py', 'apply'])
+        self.assertEqual(cmd[0][0], ['sudo', 'python3', '-B', '/var/lib/workstation/guest/provision.py', 'apply'])
         self.assertIn('pw-anna-123', cmd[1]['stdin'])
         for call in runner.run.call_args_list:
             self.assertFalse(any('pw-' in a for a in call[0][0]))
+
+    def test_upload_replaces_code_that_root_left_behind(self):
+        """The guest code runs as root. Bytecode written then belongs to root, so the next
+        upload could not remove the old copy as wsadmin and every second apply failed."""
+        runner = mock.create_autospec(SshRunner, instance=True)
+        runner.run.return_value = '{"kasm": [], "sunshine": true}\n'
+        guest = Guest(runner)
+        guest.provision(self.cfg.workstations[0], self.cfg.provisioning)
+        guest.health()
+        commands = [c[0][0] for c in runner.run.call_args_list]
+        self.assertIn(['sudo', 'rm', '-rf', '/var/lib/workstation/guest'], commands)
+        for command in commands:
+            if 'python3' in command:
+                self.assertEqual(command[:3], ['sudo', 'python3', '-B'])
 
 
 if __name__ == '__main__':
