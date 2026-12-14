@@ -80,7 +80,8 @@ class Guest:
 
     def _upload(self) -> None:
         self.runner.run(['sudo', 'install', '-d', '-o', 'wsadmin', '-m', '0755', REMOTE_DIR])
-        self.runner.run(['rm', '-rf', f'{REMOTE_DIR}/guest'])
+        # sudo: an older guest may hold bytecode that root wrote (before -B below).
+        self.runner.run(['sudo', 'rm', '-rf', f'{REMOTE_DIR}/guest'])
         self.runner.copy(GUEST_DIR, f'{REMOTE_DIR}/guest')
 
     def provision(self, ws: Workstation, prov: Provisioning, console_resolution: str = '1920x1080',
@@ -88,7 +89,7 @@ class Guest:
         self._upload()
         doc = json.dumps(guest_document(ws, prov, console_resolution, timezone))
         try:
-            out = self.runner.run(['sudo', 'python3', f'{REMOTE_DIR}/guest/provision.py', 'apply'], stdin=doc, timeout=3600)
+            out = self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', 'apply'], stdin=doc, timeout=3600)
         except RemoteError as exc:
             try:
                 detail = _json(exc.stdout).get('error')
@@ -100,16 +101,16 @@ class Guest:
     def set_mood(self, doc: dict) -> dict:
         """Change the mood now; the guest applies it to running sessions (needs a provisioned guest)."""
         self._upload()
-        return _json(self.runner.run(['sudo', 'python3', f'{REMOTE_DIR}/guest/provision.py', 'mood'],
+        return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', 'mood'],
                                      stdin=json.dumps(doc), timeout=300))
 
     def health(self) -> dict:
-        return _json(self.runner.run(['sudo', 'python3', f'{REMOTE_DIR}/guest/provision.py', 'health'], timeout=120))
+        return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', 'health'], timeout=120))
 
     def sunshine_forget(self, name: str) -> dict:
-        return _json(self.runner.run(['sudo', 'python3', f'{REMOTE_DIR}/guest/provision.py', 'sunshine-forget', name],
+        return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', 'sunshine-forget', name],
                                      timeout=150))
 
     def sunshine_accept(self, pin: str, name: str) -> dict:
-        return _json(self.runner.run(['sudo', 'python3', f'{REMOTE_DIR}/guest/provision.py', 'sunshine-accept', name],
+        return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', 'sunshine-accept', name],
                                      stdin=pin + '\n', timeout=150))
