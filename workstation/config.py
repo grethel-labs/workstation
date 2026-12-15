@@ -128,6 +128,9 @@ class Access:
     tls_cert: SecretRef | None = None
     tls_key: SecretRef | None = None
     mirror_console: bool = False
+    # A sign-in in front (such as a published name) checks the person: the browser sessions ask
+    # for no password of their own, so only the sign-in's own addresses may reach them.
+    behind_sign_in: bool = False
 
 
 @dataclass(frozen=True)
@@ -366,7 +369,8 @@ def _proxmox(value: Any) -> Proxmox:
 
 
 def _access(value: Any, where: str, tls: bool) -> Access:
-    optional = {'allowed_networks', 'tls_cert', 'tls_key', 'mirror_console'} if tls else {'allowed_networks'}
+    optional = ({'allowed_networks', 'tls_cert', 'tls_key', 'mirror_console', 'behind_sign_in'} if tls
+                else {'allowed_networks'})
     d = _obj(value, where, {'enabled'}, optional)
     enabled = _bool(d['enabled'], f'{where}.enabled')
     nets = [_cidr(n, f'{where}.allowed_networks') for n in _list(d.get('allowed_networks', []), f'{where}.allowed_networks')]
@@ -377,7 +381,11 @@ def _access(value: Any, where: str, tls: bool) -> Access:
     if (cert is None) != (key is None):
         raise ConfigError(f'{where}: tls_cert and tls_key go together')
     mirror = _bool(d.get('mirror_console', False), f'{where}.mirror_console')
-    return Access(enabled, nets, cert, key, mirror)
+    behind = _bool(d.get('behind_sign_in', False), f'{where}.behind_sign_in')
+    if behind and any(ipaddress.ip_network(n).num_addresses != 1 for n in nets):
+        raise ConfigError(f'{where}.allowed_networks: with behind_sign_in, name only the addresses the sign-in '
+                          'connects from (/32 or /128): the sessions ask for no password of their own')
+    return Access(enabled, nets, cert, key, mirror, behind)
 
 
 def _ip_interface(value: Any, where: str) -> str:

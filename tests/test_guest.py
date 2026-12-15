@@ -406,6 +406,26 @@ class ProvisionDryRun(unittest.TestCase):
         self.assertIn('ip saddr 192.168.5.0/24 udp dport { 47998-48000, 48002, 48010 } accept', nft)
         self.assertNotIn('47990', nft)
 
+    def test_browser_behind_sign_in(self):
+        browser = {'enabled': True, 'allowed_networks': ['10.0.0.1/32'], 'tls_cert': None, 'tls_key': None,
+                   'behind_sign_in': True}
+        self.run_provision(document(browser=browser))
+        # the sign-in in front checks the person: the session asks for no password of its own,
+        # and only the sign-in's address may open it
+        self.assertEqual(self.read('/etc/workstation/kasm/ben.env'), 'WS_DISPLAY=10\nWS_KASM_ARGS=-DisableBasicAuth\n')
+        self.assertIn('$WS_KASM_ARGS', self.read('/etc/systemd/system/workstation-kasm@.service'))
+        nft = self.read('/etc/nftables.conf')
+        self.assertIn('ip saddr 10.0.0.1/32 tcp dport { 8443, 8444 } accept', nft)
+        self.assertNotIn('10.0.0.0/24 tcp dport { 8443', nft)
+
+    def test_behind_sign_in_needs_single_addresses(self):
+        env = dict(os.environ, WS_GUEST_ROOT=str(self.root), WS_GUEST_DRYRUN='1', WS_GUEST_CMDLOG=str(self.log))
+        browser = {'enabled': True, 'allowed_networks': ['10.0.0.0/24'], 'tls_cert': None, 'tls_key': None,
+                   'behind_sign_in': True}
+        p = subprocess.run([sys.executable, str(PROVISION)], input=json.dumps(document(browser=browser)),
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 2, p.stdout)
+
     def test_single_interface_has_no_reverse_path_check(self):
         for doc in (document(), document(reverse_path_filter=False)):
             self.run_provision(doc)
@@ -516,6 +536,7 @@ class GuestClientTest(unittest.TestCase):
         self.assertEqual(doc['users'][0], {'name': 'anna', 'password': 'pw-anna-123', 'console': True, 'browser': False})
         self.assertEqual(doc['source_network'], '10.0.0.0/24')
         self.assertIsNone(doc['browser']['tls_cert'])
+        self.assertFalse(doc['browser']['behind_sign_in'])
         self.assertEqual(doc['console_resolution'], '1920x1080')
         self.assertEqual(guest_document(ws, self.cfg.provisioning, '2560x1440')['console_resolution'], '2560x1440')
 

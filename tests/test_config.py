@@ -211,6 +211,16 @@ class ProfilesConfigTest(unittest.TestCase):
                 with self.assertRaises(ConfigError):
                     load_dict(data)
 
+    def test_browser_behind_sign_in(self):
+        d = copy.deepcopy(EXAMPLE)
+        self.assertFalse(load_dict(d).workstations[0].browser.behind_sign_in)
+        d['workstations'][0]['browser'].update(behind_sign_in=True, allowed_networks=['10.94.0.1/32'])
+        self.assertTrue(load_dict(d).workstations[0].browser.behind_sign_in)
+        # without its own password, a session may be reached only from the sign-in's own address
+        d['workstations'][0]['browser']['allowed_networks'] = ['10.94.0.0/24']
+        with self.assertRaises(ConfigError):
+            load_dict(d)
+
     def test_openbao_reference(self):
         d = tv_config()
         d['openbao'] = {'url': 'https://bao.example:8200', 'tls_ca': '/etc/ca.pem', 'token': {'ref': 'file:/run/bao-token'}}

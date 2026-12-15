@@ -257,6 +257,10 @@ def validate(doc: dict) -> dict:
         for net in doc[part].get('allowed_networks', []):
             ipaddress.ip_network(net, strict=True)
     ipaddress.ip_network(doc['source_network'], strict=True)
+    # Without a password of its own, a session must be reachable only from the sign-in in front.
+    if doc['browser'].get('behind_sign_in') and any(
+            ipaddress.ip_network(n).num_addresses != 1 for n in doc['browser'].get('allowed_networks', [])):
+        raise Invalid('browser.behind_sign_in: allowed_networks must be single addresses')
     tz = doc.get('timezone')
     if tz is not None and not (isinstance(tz, str) and re.fullmatch(r'UTC|[A-Z][A-Za-z_-]{1,30}(/[A-Z][A-Za-z0-9_+-]{1,30}){1,2}', tz)):
         raise Invalid('timezone: expected an IANA name like Europe/Berlin')
@@ -715,7 +719,10 @@ def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = F
     for i, u in enumerate(browser_users):
         name, display, port = u['name'], KASM_BASE_DISPLAY + i, KASM_BASE_PORT + i
         vnc = f'{home(name)}/.vnc'
-        changed = write(f'/etc/workstation/kasm/{name}.env', f'WS_DISPLAY={display}\n')
+        # Behind a sign-in, the sign-in checks the person; KasmVNC's own password prompt would come
+        # second (and iOS Safari offers that empty answer as a download instead of asking).
+        extra = 'WS_KASM_ARGS=-DisableBasicAuth\n' if doc['browser'].get('behind_sign_in') else ''
+        changed = write(f'/etc/workstation/kasm/{name}.env', f'WS_DISPLAY={display}\n{extra}')
         w, h = doc.get('console_resolution', '1920x1080').split('x')
         desktop = KASM_MIRROR_DESKTOP.format(w=w, h=h) if u.get('mirror') else KASM_DESKTOP
         changed |= write(f'{vnc}/kasmvnc.yaml', KASM_YAML.format(port=port, cert=cert, key=f'{TLS_DIR}/key.pem',
@@ -943,7 +950,7 @@ Type=forking
 User=%i
 EnvironmentFile=/etc/workstation/kasm/%i.env
 ExecStartPre=-/usr/bin/vncserver -kill :${WS_DISPLAY}
-ExecStart=/usr/bin/vncserver :${WS_DISPLAY} -hw3d -drinode /dev/dri/renderD128
+ExecStart=/usr/bin/vncserver :${WS_DISPLAY} -hw3d -drinode /dev/dri/renderD128 $WS_KASM_ARGS
 ExecStop=/usr/bin/vncserver -kill :${WS_DISPLAY}
 Restart=always
 RestartSec=5

@@ -21,6 +21,14 @@ credentials in an issue.
   all nodes, so the key works on every node; install the helper on every node.
 - Browser sessions use TLS with a certificate generated in the guest; `status` prints its
   SHA-256 fingerprint so you can check it out of band. Plain HTTP is not served.
+- Each browser session asks for its user's password (KasmVNC Basic auth) unless
+  `browser.behind_sign_in` is set. Set it only when a sign-in in front checks the person, such
+  as an OpsTend publication with sign-in required: the sessions then ask for no password of
+  their own, and `browser.allowed_networks` must name only the single addresses that sign-in
+  connects from (`/32` or `/128`; anything wider is refused). Everything able to send from
+  that address reaches the desktop without a password: when the proxy's traffic arrives
+  masqueraded by the Proxmox host (its bridge address), that includes everything the host
+  forwards that way, such as VPN clients, and the host itself.
 - The guest firewall (nftables) drops incoming traffic except SSH from the provisioning
   network and the browser and streaming ports from the networks you configure
   (`browser.allowed_networks`, `stream.allowed_networks`). Sunshine's web interface port

@@ -30,7 +30,7 @@ def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str 
         'browser': {'enabled': ws.browser.enabled, 'allowed_networks': ws.browser.allowed_networks,
                     'tls_cert': ws.browser.tls_cert.resolve() if ws.browser.tls_cert else None,
                     'tls_key': ws.browser.tls_key.resolve() if ws.browser.tls_key else None,
-                    'mirror_console': ws.browser.mirror_console},
+                    'mirror_console': ws.browser.mirror_console, 'behind_sign_in': ws.browser.behind_sign_in},
         'session': ws.session,
         'bundles': ws.bundles,
         'mood': mood_document(ws.mood) if ws.mood else None,
