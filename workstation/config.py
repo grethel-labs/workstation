@@ -9,6 +9,7 @@ import ipaddress
 import json
 import os
 import re
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -122,15 +123,23 @@ class Gpu:
 
 
 @dataclass(frozen=True)
+class SignIn:
+    """A sign-in in front of the browser sessions (such as authentik's forward auth behind an
+    OpsTend publication). The guest asks `check` about every request, with the request's
+    cookies; a 2xx answer names the person in `user_header`, who gets the session of the
+    guest user with that name."""
+    check: str
+    user_header: str = 'X-Authentik-Username'
+
+
+@dataclass(frozen=True)
 class Access:
     enabled: bool
     allowed_networks: list[str]
     tls_cert: SecretRef | None = None
     tls_key: SecretRef | None = None
     mirror_console: bool = False
-    # A sign-in in front (such as a published name) checks the person: the browser sessions ask
-    # for no password of their own, so only the sign-in's own addresses may reach them.
-    behind_sign_in: bool = False
+    sign_in: SignIn | None = None
 
 
 @dataclass(frozen=True)
@@ -369,7 +378,7 @@ def _proxmox(value: Any) -> Proxmox:
 
 
 def _access(value: Any, where: str, tls: bool) -> Access:
-    optional = ({'allowed_networks', 'tls_cert', 'tls_key', 'mirror_console', 'behind_sign_in'} if tls
+    optional = ({'allowed_networks', 'tls_cert', 'tls_key', 'mirror_console', 'sign_in'} if tls
                 else {'allowed_networks'})
     d = _obj(value, where, {'enabled'}, optional)
     enabled = _bool(d['enabled'], f'{where}.enabled')
@@ -381,11 +390,26 @@ def _access(value: Any, where: str, tls: bool) -> Access:
     if (cert is None) != (key is None):
         raise ConfigError(f'{where}: tls_cert and tls_key go together')
     mirror = _bool(d.get('mirror_console', False), f'{where}.mirror_console')
-    behind = _bool(d.get('behind_sign_in', False), f'{where}.behind_sign_in')
-    if behind and any(ipaddress.ip_network(n).num_addresses != 1 for n in nets):
-        raise ConfigError(f'{where}.allowed_networks: with behind_sign_in, name only the addresses the sign-in '
-                          'connects from (/32 or /128): the sessions ask for no password of their own')
-    return Access(enabled, nets, cert, key, mirror, behind)
+    sign_in = _sign_in(d['sign_in'], f'{where}.sign_in') if d.get('sign_in') is not None else None
+    return Access(enabled, nets, cert, key, mirror, sign_in)
+
+
+SIGN_IN_PATH_RE = re.compile(r'/[A-Za-z0-9._~/-]{0,200}')
+SIGN_IN_HOST_RE = re.compile(r'[A-Za-z0-9.-]{1,253}')
+SIGN_IN_HEADER_RE = re.compile(r'X-[A-Za-z0-9-]{1,60}')
+
+
+def _sign_in(value: Any, where: str) -> SignIn:
+    d = _obj(value, where, {'check'}, {'user_header'})
+    check = _str(d['check'], f'{where}.check')
+    url = urllib.parse.urlsplit(check)
+    if (url.scheme != 'https' or not SIGN_IN_HOST_RE.fullmatch(url.hostname or '') or url.username or url.query
+            or url.fragment or not SIGN_IN_PATH_RE.fullmatch(url.path)):
+        raise ConfigError(f'{where}.check: expected https://host[:port]/path')
+    header = _str(d.get('user_header', 'X-Authentik-Username'), f'{where}.user_header')
+    if not SIGN_IN_HEADER_RE.fullmatch(header):
+        raise ConfigError(f'{where}.user_header: expected a header X-...')
+    return SignIn(check, header)
 
 
 def _ip_interface(value: Any, where: str) -> str:

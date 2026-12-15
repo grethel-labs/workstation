@@ -43,7 +43,7 @@ The same code builds very different machines; only the configuration differs
 | --- | --- | --- |
 | CPU, memory | 8 cores, 2 of them weighted first (`reserved_cores`), 24 GiB, at least 8 GiB (`memory_min_mib`) | 4 cores (2 reserved), 8 GiB, at least 4 GiB |
 | GPU | `venus`, 8 GiB GPU memory | `venus`, 2 GiB |
-| Screen | browser sessions (several screens each) and the streamed console | the VM's own screen on the host's HDMI at 4K over local SPICE GL (`host_display.mode: direct`), and the same screen in the browser (`browser.mirror_console`); behind a sign-in such as a published name, sessions without a second password (`browser.behind_sign_in`, see SECURITY.md) |
+| Screen | browser sessions (several screens each) and the streamed console | the VM's own screen on the host's HDMI at 4K over local SPICE GL (`host_display.mode: direct`), and the same screen in the browser (`browser.mirror_console`); behind a sign-in such as authentik, each person gets their own session without a second password (`browser.sign_in`, see SECURITY.md) |
 | Software | `bundles`: `dev` (VS Code, toolchains), `creative` (Blender, Kdenlive, GIMP, Krita, Inkscape, OBS, Audacity), `gaming` (Prism Launcher for Minecraft, Java, MangoHud) | `session: tv`: a full-screen launcher for Jellyfin, YouTube (TV interface), Netflix, Prime Video, Crunchyroll, Spotify, Dolphin |
 | USB | the user's own devices over USB/IP inside SSH (`usb.remote: usbip`, `ws-usb`) | host USB devices (keyboard receiver, remote) passed to the VM (`usb.host_devices`) |
 | Network | `interfaces`: management (static, used by the service) on one bridge, the LAN by DHCP on another | the same |

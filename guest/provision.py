@@ -27,6 +27,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -64,6 +65,10 @@ KASM_BASE_DISPLAY, KASM_BASE_PORT = 10, 8443
 SUNSHINE_TCP = (47984, 47989, 48010)
 SUNSHINE_UDP = ('47998-48000', '48002', '48010')
 TLS_DIR = '/etc/workstation/tls'
+GATE_CONF = '/etc/workstation/gate/Caddyfile'
+SIGN_IN_PATH_RE = re.compile(r'/[A-Za-z0-9._~/-]{0,200}')
+SIGN_IN_HOST_RE = re.compile(r'[A-Za-z0-9.-]{1,253}')
+SIGN_IN_HEADER_RE = re.compile(r'X-[A-Za-z0-9-]{1,60}')
 LIB = '/usr/local/lib/workstation'
 TV_SESSION = 'workstation-tv'
 TV_APPS = ('jellyfin', 'youtube', 'netflix', 'prime-video', 'crunchyroll', 'spotify', 'dolphin')
@@ -257,10 +262,14 @@ def validate(doc: dict) -> dict:
         for net in doc[part].get('allowed_networks', []):
             ipaddress.ip_network(net, strict=True)
     ipaddress.ip_network(doc['source_network'], strict=True)
-    # Without a password of its own, a session must be reachable only from the sign-in in front.
-    if doc['browser'].get('behind_sign_in') and any(
-            ipaddress.ip_network(n).num_addresses != 1 for n in doc['browser'].get('allowed_networks', [])):
-        raise Invalid('browser.behind_sign_in: allowed_networks must be single addresses')
+    sign_in = doc['browser'].setdefault('sign_in', None)
+    if sign_in is not None:
+        url = urllib.parse.urlsplit(str(sign_in.get('check', '')))
+        if (url.scheme != 'https' or not SIGN_IN_HOST_RE.fullmatch(url.hostname or '') or url.username or url.query
+                or url.fragment or not SIGN_IN_PATH_RE.fullmatch(url.path)):
+            raise Invalid('browser.sign_in.check: expected https://host[:port]/path')
+        if not SIGN_IN_HEADER_RE.fullmatch(str(sign_in.get('user_header', ''))):
+            raise Invalid('browser.sign_in.user_header: expected a header X-...')
     tz = doc.get('timezone')
     if tz is not None and not (isinstance(tz, str) and re.fullmatch(r'UTC|[A-Z][A-Za-z_-]{1,30}(/[A-Z][A-Za-z0-9_+-]{1,30}){1,2}', tz)):
         raise Invalid('timezone: expected an IANA name like Europe/Berlin')
@@ -332,6 +341,8 @@ def install_packages(doc: dict | None = None) -> None:
         write('/etc/apt/sources.list.d/hyperhdr.list',
               f'deb [signed-by=/usr/share/keyrings/hyperhdr.asc] {HYPERHDR["repo"]} {codename} main\n')
         extra = extra + ['hyperhdr']
+    if (doc.get('browser') or {}).get('sign_in'):
+        extra = extra + ['caddy']
     run(['apt-get', 'update', '-q'])
     run(['apt-get', 'install', '-y', '-q', *PACKAGES, *extra])
     if doc['usb_remote'] == 'usbip':
@@ -716,17 +727,20 @@ def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = F
     mirror = doc['browser']['enabled'] and doc['browser'].get('mirror_console') and console is not None
     if mirror and console not in browser_users:
         browser_users.append(dict(console, mirror=True))
+    # Behind a sign-in, the gate takes the browser port and checks the person; each session then
+    # listens inside the guest only and asks for no password of its own.
+    gated = bool(doc['browser'].get('sign_in'))
     for i, u in enumerate(browser_users):
-        name, display, port = u['name'], KASM_BASE_DISPLAY + i, KASM_BASE_PORT + i
+        name, display = u['name'], KASM_BASE_DISPLAY + i
+        port = KASM_BASE_PORT + i + (1 if gated else 0)
         vnc = f'{home(name)}/.vnc'
-        # Behind a sign-in, the sign-in checks the person; KasmVNC's own password prompt would come
-        # second (and iOS Safari offers that empty answer as a download instead of asking).
-        extra = 'WS_KASM_ARGS=-DisableBasicAuth\n' if doc['browser'].get('behind_sign_in') else ''
+        extra = 'WS_KASM_ARGS=-DisableBasicAuth\n' if gated else ''
         changed = write(f'/etc/workstation/kasm/{name}.env', f'WS_DISPLAY={display}\n{extra}')
         w, h = doc.get('console_resolution', '1920x1080').split('x')
         desktop = KASM_MIRROR_DESKTOP.format(w=w, h=h) if u.get('mirror') else KASM_DESKTOP
-        changed |= write(f'{vnc}/kasmvnc.yaml', KASM_YAML.format(port=port, cert=cert, key=f'{TLS_DIR}/key.pem',
-                                                                 desktop=desktop), 0o644, owner=name)
+        changed |= write(f'{vnc}/kasmvnc.yaml', KASM_YAML.format(
+            port=port, cert=cert, key=f'{TLS_DIR}/key.pem', desktop=desktop,
+            interface='  interface: 127.0.0.1\n' if gated else '', ssl='false' if gated else 'true'), 0o644, owner=name)
         changed |= write(f'{vnc}/xstartup', MIRROR_XSTARTUP if u.get('mirror') else XSTARTUP, 0o755, owner=name)
         changed |= write(f'{vnc}/.de-was-selected', '', 0o644, owner=name)
         run(['kasmvncpasswd', '-u', name, '-w', f'{home(name)}/.kasmpasswd'], stdin=f'{u["password"]}\n{u["password"]}\n',
@@ -734,7 +748,8 @@ def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = F
         run(['systemctl', 'enable', f'workstation-kasm@{name}.service'])
         # KasmVNC rereads its password file, so a new password needs no restart.
         run(['systemctl', 'restart' if shared or changed else 'start', f'workstation-kasm@{name}.service'])
-        sessions.append({'user': name, 'port': port, 'display': display, **({'mirror': True} if u.get('mirror') else {})})
+        sessions.append({'user': name, 'port': KASM_BASE_PORT if gated else port, 'local_port': port, 'display': display,
+                         **({'mirror': True} if u.get('mirror') else {})})
     keep = {u['name'] for u in browser_users}
     for env in sorted(p('/etc/workstation/kasm').glob('*.env')) if p('/etc/workstation/kasm').exists() else []:
         if env.stem not in keep:
@@ -742,6 +757,31 @@ def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = F
             if not DRYRUN:
                 env.unlink()
     return sessions
+
+
+def setup_gate(doc: dict, sessions: list[dict], cert: str, tls_changed: bool = False) -> None:
+    """Behind a sign-in: Caddy on the browser port asks the sign-in about every request (with the
+    request's cookies) and opens the session of the guest user the answer names; else no gate."""
+    sign_in = doc['browser'].get('sign_in')
+    unit = '/etc/systemd/system/workstation-gate.service'
+    if not sign_in or not sessions:
+        if p(unit).exists():
+            run(['systemctl', 'disable', '--now', 'workstation-gate.service'], check=False)
+            p(unit).unlink()
+            p(GATE_CONF).unlink(missing_ok=True)
+        return
+    url = urllib.parse.urlsplit(sign_in['check'])
+    header = sign_in['user_header']
+    users = '\n'.join(f'\t\t\t{s["user"]} {s["local_port"]}' for s in sessions)
+    conf = (GATE_CADDYFILE.replace('@PORT@', str(KASM_BASE_PORT)).replace('@CERT@', cert)
+            .replace('@KEY@', f'{TLS_DIR}/key.pem').replace('@HEADER@', header)
+            .replace('@ORIGIN@', f'https://{url.netloc}').replace('@HOST@', url.hostname or '')
+            .replace('@PATH@', url.path).replace('@USERS@', users))
+    changed = write(GATE_CONF, conf) | write(unit, GATE_UNIT) | tls_changed
+    run(['systemctl', 'disable', '--now', 'caddy.service'], check=False)  # the package's own site on :80
+    run(['systemctl', 'daemon-reload'])
+    run(['systemctl', 'enable', 'workstation-gate.service'])
+    run(['systemctl', 'restart' if changed else 'start', 'workstation-gate.service'])
 
 
 def rule(nets: list[str], proto: str, ports: str) -> list[str]:
@@ -759,7 +799,7 @@ def setup_firewall(doc: dict, sessions: list[dict], sunshine: bool) -> None:
         ssh += [n for n in dict.fromkeys(nets) if n not in ssh]
     lines = rule(ssh, 'tcp', '22')
     if sessions:
-        ports = '{ ' + ', '.join(str(s['port']) for s in sessions) + ' }'
+        ports = '{ ' + ', '.join(str(n) for n in sorted({s['port'] for s in sessions})) + ' }'
         lines += rule(doc['browser']['allowed_networks'], 'tcp', ports)
     if sunshine:
         lines += rule(doc['stream']['allowed_networks'], 'tcp', '{ ' + ', '.join(map(str, SUNSHINE_TCP)) + ' }')
@@ -794,6 +834,7 @@ def apply(doc: dict) -> dict:
     if doc.get('mood') is not None:
         setup_mood(current_mood(doc['mood']), mood_users(users, doc))
     sessions = setup_browser(users, doc, cert, tls_changed)
+    setup_gate(doc, sessions, cert, tls_changed)
     setup_usbip(doc)
     setup_firewall(doc, sessions, sunshine)
     if doc.get('mood') is not None:
@@ -802,6 +843,14 @@ def apply(doc: dict) -> dict:
     return {'kasm': [{'user': s['user'], 'port': s['port'], 'fingerprint': fp, **({'mirror': True} if s.get('mirror') else {})}
                      for s in sessions],
             'sunshine': sunshine, **gpu_report()}
+
+
+def tcp_answers(port: int) -> bool:
+    try:
+        with socket.create_connection(('127.0.0.1', port), timeout=5):
+            return True
+    except OSError:
+        return False
 
 
 def tls_answers(port: int) -> bool:
@@ -835,14 +884,20 @@ def health() -> dict:
     kasm_dir = p('/etc/workstation/kasm')
     sessions = []
     for env in kasm_dir.glob('*.env') if kasm_dir.exists() else []:
-        m = re.search(r'WS_DISPLAY=([0-9]+)', env.read_text())
+        text = env.read_text()
+        m = re.search(r'WS_DISPLAY=([0-9]+)', text)
         if m:
-            sessions.append((int(m.group(1)), env.stem))
-    for display, name in sorted(sessions):
+            sessions.append((int(m.group(1)), env.stem, '-DisableBasicAuth' in text))
+    for display, name, gated in sorted(sessions):
         port = KASM_BASE_PORT + display - KASM_BASE_DISPLAY
         active = run(['systemctl', 'is-active', f'workstation-kasm@{name}.service'], check=False).strip() == 'active'
         xstartup = p(f'{home(name)}/.vnc/xstartup')
         mirror = xstartup.exists() and 'kasmxproxy' in xstartup.read_text()
+        if gated:  # behind the sign-in gate: the gate's port outside, the session inside
+            local = port + 1
+            ok = active and tcp_answers(local) and tls_answers(KASM_BASE_PORT)
+            out['kasm'][name] = {'ok': ok, 'port': KASM_BASE_PORT, 'local_port': local, **({'mirror': True} if mirror else {})}
+            continue
         out['kasm'][name] = {'ok': active and tls_answers(port), 'port': port, **({'mirror': True} if mirror else {})}
     out['console'] = run(['systemctl', 'is-active', 'lightdm.service'], check=False).strip() == 'active'
     try:
@@ -961,14 +1016,62 @@ WantedBy=multi-user.target
 
 KASM_YAML = """network:
   protocol: http
-  websocket_port: {port}
+{interface}  websocket_port: {port}
   ssl:
     pem_certificate: {cert}
     pem_key: {key}
-    require_ssl: true
+    require_ssl: {ssl}
 desktop:
 {desktop}
 """
+# The header naming the person is removed first, so only the sign-in's answer can set it; a person
+# the sign-in lets in who has no session here gets 403.
+GATE_CADDYFILE = """{
+\tadmin off
+\tauto_https off
+}
+
+:@PORT@ {
+\ttls @CERT@ @KEY@
+\troute {
+\t\trequest_header -@HEADER@
+\t\tforward_auth @ORIGIN@ {
+\t\t\turi @PATH@
+\t\t\theader_up Host @HOST@
+\t\t\tcopy_headers @HEADER@
+\t\t}
+\t\tmap {http.request.header.@HEADER@} {ws_port} {
+@USERS@
+\t\t\tdefault 0
+\t\t}
+\t\t@nobody expression `{ws_port} == "0"`
+\t\trespond @nobody "No desktop for this account on this workstation." 403
+\t\treverse_proxy 127.0.0.1:{ws_port}
+\t}
+}
+"""
+GATE_UNIT = """[Unit]
+Description=Sign-in gate in front of the browser sessions (workstation)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=caddy
+Group=caddy
+SupplementaryGroups=ssl-cert
+ExecStart=/usr/bin/caddy run --config /etc/workstation/gate/Caddyfile --adapter caddyfile
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/caddy
+
+[Install]
+WantedBy=multi-user.target
+"""
+
 KASM_DESKTOP = '  allow_resize: true'
 # The mirror has the console's size; the browser scales it (open it with ?resize=scale).
 KASM_MIRROR_DESKTOP = '  resolution:\n    width: {w}\n    height: {h}\n  allow_resize: false'

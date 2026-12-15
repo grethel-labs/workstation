@@ -211,15 +211,18 @@ class ProfilesConfigTest(unittest.TestCase):
                 with self.assertRaises(ConfigError):
                     load_dict(data)
 
-    def test_browser_behind_sign_in(self):
+    def test_browser_sign_in(self):
         d = copy.deepcopy(EXAMPLE)
-        self.assertFalse(load_dict(d).workstations[0].browser.behind_sign_in)
-        d['workstations'][0]['browser'].update(behind_sign_in=True, allowed_networks=['10.94.0.1/32'])
-        self.assertTrue(load_dict(d).workstations[0].browser.behind_sign_in)
-        # without its own password, a session may be reached only from the sign-in's own address
-        d['workstations'][0]['browser']['allowed_networks'] = ['10.94.0.0/24']
-        with self.assertRaises(ConfigError):
-            load_dict(d)
+        self.assertIsNone(load_dict(d).workstations[0].browser.sign_in)
+        d['workstations'][0]['browser']['sign_in'] = {'check': 'https://ws.example.org/outpost.goauthentik.io/auth/caddy'}
+        found = load_dict(d).workstations[0].browser.sign_in
+        self.assertEqual(found.check, 'https://ws.example.org/outpost.goauthentik.io/auth/caddy')
+        self.assertEqual(found.user_header, 'X-Authentik-Username')
+        for bad in ({'check': 'http://ws.example.org/check'}, {'check': 'https://ws.example.org/check', 'user_header': 'Cookie'},
+                    {'check': 'https://ws.example.org/check', 'other': 1}):
+            d['workstations'][0]['browser']['sign_in'] = bad
+            with self.subTest(bad), self.assertRaises(ConfigError):
+                load_dict(d)
 
     def test_openbao_reference(self):
         d = tv_config()

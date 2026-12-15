@@ -406,25 +406,67 @@ class ProvisionDryRun(unittest.TestCase):
         self.assertIn('ip saddr 192.168.5.0/24 udp dport { 47998-48000, 48002, 48010 } accept', nft)
         self.assertNotIn('47990', nft)
 
+    def sign_in_document(self, **over):
+        browser = {'enabled': True, 'allowed_networks': ['10.0.0.0/24'], 'tls_cert': None, 'tls_key': None,
+                   'sign_in': {'check': 'https://ws.example.org/outpost.goauthentik.io/auth/caddy',
+                               'user_header': 'X-Authentik-Username'}}
+        browser.update(over)
+        return document(browser=browser)
+
     def test_browser_behind_sign_in(self):
-        browser = {'enabled': True, 'allowed_networks': ['10.0.0.1/32'], 'tls_cert': None, 'tls_key': None,
-                   'behind_sign_in': True}
-        self.run_provision(document(browser=browser))
-        # the sign-in in front checks the person: the session asks for no password of its own,
-        # and only the sign-in's address may open it
+        result = self.run_provision(self.sign_in_document())
+        # the gate asks the sign-in about every request and opens the signed-in person's own session
+        gate = self.read('/etc/workstation/gate/Caddyfile')
+        self.assertIn(':8443 {', gate)
+        self.assertIn('tls /etc/workstation/tls/cert.pem /etc/workstation/tls/key.pem', gate)
+        self.assertIn('request_header -X-Authentik-Username', gate)  # a client cannot bring its own
+        self.assertLess(gate.index('request_header -X-Authentik-Username'), gate.index('forward_auth'))
+        self.assertIn('forward_auth https://ws.example.org {', gate)
+        self.assertIn('uri /outpost.goauthentik.io/auth/caddy', gate)
+        self.assertIn('header_up Host ws.example.org', gate)
+        self.assertIn('copy_headers X-Authentik-Username', gate)
+        self.assertIn('ben 8444', gate)
+        self.assertIn('carl 8445', gate)
+        self.assertIn('respond @nobody', gate)
+        self.assertIn('reverse_proxy 127.0.0.1:{ws_port}', gate)
+        unit = self.read('/etc/systemd/system/workstation-gate.service')
+        self.assertIn('User=caddy', unit)
+        self.assertIn('SupplementaryGroups=ssl-cert', unit)
+        argv = [c['argv'] for c in self.commands()]
+        self.assertIn(['systemctl', 'enable', 'workstation-gate.service'], argv)
+        self.assertIn(['systemctl', 'disable', '--now', 'caddy.service'], argv)
+        self.assertIn('caddy', next(a for a in argv if a[:2] == ['apt-get', 'install'] and 'xfce4' in a))
+        # the sessions listen inside the guest only and ask for no password of their own
+        ben = self.read('/home/ben/.vnc/kasmvnc.yaml')
+        self.assertIn('interface: 127.0.0.1', ben)
+        self.assertIn('websocket_port: 8444', ben)
+        self.assertIn('require_ssl: false', ben)
         self.assertEqual(self.read('/etc/workstation/kasm/ben.env'), 'WS_DISPLAY=10\nWS_KASM_ARGS=-DisableBasicAuth\n')
         self.assertIn('$WS_KASM_ARGS', self.read('/etc/systemd/system/workstation-kasm@.service'))
+        # only the gate is open to the browser networks
         nft = self.read('/etc/nftables.conf')
-        self.assertIn('ip saddr 10.0.0.1/32 tcp dport { 8443, 8444 } accept', nft)
-        self.assertNotIn('10.0.0.0/24 tcp dport { 8443', nft)
+        self.assertIn('ip saddr 10.0.0.0/24 tcp dport { 8443 } accept', nft)
+        self.assertNotIn('8444', nft)
+        self.assertEqual({k['port'] for k in result['kasm']}, {8443})
 
-    def test_behind_sign_in_needs_single_addresses(self):
+    def test_without_sign_in_the_gate_goes(self):
+        self.run_provision(self.sign_in_document())
+        self.log.unlink()
+        self.run_provision(document())
+        self.assertFalse(self.exists('/etc/workstation/gate/Caddyfile'))
+        argv = [c['argv'] for c in self.commands()]
+        self.assertIn(['systemctl', 'disable', '--now', 'workstation-gate.service'], argv)
+        self.assertNotIn('interface: 127.0.0.1', self.read('/home/ben/.vnc/kasmvnc.yaml'))
+        self.assertEqual(self.read('/etc/workstation/kasm/ben.env'), 'WS_DISPLAY=10\n')
+
+    def test_bad_sign_in(self):
         env = dict(os.environ, WS_GUEST_ROOT=str(self.root), WS_GUEST_DRYRUN='1', WS_GUEST_CMDLOG=str(self.log))
-        browser = {'enabled': True, 'allowed_networks': ['10.0.0.0/24'], 'tls_cert': None, 'tls_key': None,
-                   'behind_sign_in': True}
-        p = subprocess.run([sys.executable, str(PROVISION)], input=json.dumps(document(browser=browser)),
-                           capture_output=True, text=True, env=env)
-        self.assertEqual(p.returncode, 2, p.stdout)
+        for sign_in in ({'check': 'http://ws.example.org/x', 'user_header': 'X-Authentik-Username'},
+                        {'check': 'https://ws.example.org/x', 'user_header': 'Cookie'},
+                        {'check': 'https://ws.example.org/x}\nrespond 200', 'user_header': 'X-Authentik-Username'}):
+            p = subprocess.run([sys.executable, str(PROVISION)], input=json.dumps(self.sign_in_document(sign_in=sign_in)),
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(p.returncode, 2, sign_in)
 
     def test_single_interface_has_no_reverse_path_check(self):
         for doc in (document(), document(reverse_path_filter=False)):
@@ -507,6 +549,14 @@ class ProvisionDryRun(unittest.TestCase):
         self.run_provision(document())
         self.assertEqual(first, self.snapshot())
 
+    def test_health_behind_sign_in(self):
+        kasm = self.root / 'etc/workstation/kasm'
+        kasm.mkdir(parents=True)
+        (kasm / 'ben.env').write_text('WS_DISPLAY=10\nWS_KASM_ARGS=-DisableBasicAuth\n')
+        result = self.run_provision({}, 'health')
+        # the person opens the gate's port; the session itself listens inside on the next one
+        self.assertEqual(result['kasm'], {'ben': {'ok': False, 'port': 8443, 'local_port': 8444}})
+
     def test_health_ports_follow_display(self):
         kasm = self.root / 'etc/workstation/kasm'
         kasm.mkdir(parents=True)
@@ -536,7 +586,7 @@ class GuestClientTest(unittest.TestCase):
         self.assertEqual(doc['users'][0], {'name': 'anna', 'password': 'pw-anna-123', 'console': True, 'browser': False})
         self.assertEqual(doc['source_network'], '10.0.0.0/24')
         self.assertIsNone(doc['browser']['tls_cert'])
-        self.assertFalse(doc['browser']['behind_sign_in'])
+        self.assertIsNone(doc['browser']['sign_in'])
         self.assertEqual(doc['console_resolution'], '1920x1080')
         self.assertEqual(guest_document(ws, self.cfg.provisioning, '2560x1440')['console_resolution'], '2560x1440')
 
