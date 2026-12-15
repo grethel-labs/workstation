@@ -211,6 +211,19 @@ class ProfilesConfigTest(unittest.TestCase):
                 with self.assertRaises(ConfigError):
                     load_dict(data)
 
+    def test_browser_sign_in(self):
+        d = copy.deepcopy(EXAMPLE)
+        self.assertIsNone(load_dict(d).workstations[0].browser.sign_in)
+        d['workstations'][0]['browser']['sign_in'] = {'check': 'https://ws.example.org/outpost.goauthentik.io/auth/caddy'}
+        found = load_dict(d).workstations[0].browser.sign_in
+        self.assertEqual(found.check, 'https://ws.example.org/outpost.goauthentik.io/auth/caddy')
+        self.assertEqual(found.user_header, 'X-Authentik-Username')
+        for bad in ({'check': 'http://ws.example.org/check'}, {'check': 'https://ws.example.org/check', 'user_header': 'Cookie'},
+                    {'check': 'https://ws.example.org/check', 'other': 1}):
+            d['workstations'][0]['browser']['sign_in'] = bad
+            with self.subTest(bad), self.assertRaises(ConfigError):
+                load_dict(d)
+
     def test_openbao_reference(self):
         d = tv_config()
         d['openbao'] = {'url': 'https://bao.example:8200', 'tls_ca': '/etc/ca.pem', 'token': {'ref': 'file:/run/bao-token'}}

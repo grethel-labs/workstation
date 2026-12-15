@@ -21,6 +21,15 @@ credentials in an issue.
   all nodes, so the key works on every node; install the helper on every node.
 - Browser sessions use TLS with a certificate generated in the guest; `status` prints its
   SHA-256 fingerprint so you can check it out of band. Plain HTTP is not served.
+- Each browser session asks for its user's password (KasmVNC Basic auth), unless
+  `browser.sign_in` is set. Then a gate (Caddy, `workstation-gate.service`, as user `caddy`)
+  takes the browser port and asks the sign-in (`sign_in.check`, such as authentik's forward
+  auth URL under the published name) about every request, with that request's cookies. Only
+  a 2xx answer lets it through, and only to the session of the guest user whose name the
+  answer gives in `sign_in.user_header`; anyone else the sign-in lets in gets 403. The gate
+  removes that header from the request first, so a client cannot bring its own. The
+  sessions then listen on 127.0.0.1 only and ask for no password of their own. So it does
+  not matter where a request comes from: without a valid sign-in there is no desktop.
 - The guest firewall (nftables) drops incoming traffic except SSH from the provisioning
   network and the browser and streaming ports from the networks you configure
   (`browser.allowed_networks`, `stream.allowed_networks`). Sunshine's web interface port
