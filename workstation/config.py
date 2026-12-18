@@ -5,6 +5,7 @@ operation needs them, never while loading.
 """
 from __future__ import annotations
 
+import importlib.util
 import ipaddress
 import json
 import os
@@ -49,6 +50,16 @@ DEFAULT_EDGES = [
     {'side': 'bottom', 'count': 39, 'direction': 'right_to_left'},
 ]
 PALETTE_PATH = Path(__file__).resolve().parents[1] / 'guest' / 'moods.json'
+APPS_PATH = Path(__file__).resolve().parents[1] / 'guest' / 'apps.py'
+SOURCE_RE = re.compile(r'^[a-z][a-z0-9-]{1,40}$')
+
+
+def guest_apps():
+    """The guest's app catalog and validation (guest/apps.py), loaded as a module of its own."""
+    spec = importlib.util.spec_from_file_location('ws_guest_apps', APPS_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def palette() -> dict:
@@ -150,6 +161,15 @@ class Usb:
 
 
 @dataclass(frozen=True)
+class BookmarkSource:
+    """A read-only list of web apps from OpsTend (its publications), read on the host, never in a guest."""
+    url: str
+    tls_fingerprint: str
+    username: str
+    password: 'SecretRef'
+
+
+@dataclass(frozen=True)
 class Tv:
     apps: list[str]
     jellyfin_url: str | None = None
@@ -187,6 +207,7 @@ class Workstation:
     cec: bool = False
     console_users: list[str] = field(default_factory=list)  # who else may hold the GPU console
     follow_console: bool = False  # the console follows the person who starts a Moonlight desktop
+    apps: list[dict] = field(default_factory=list)
 
     @property
     def network(self) -> Interface:
@@ -251,6 +272,7 @@ class Config:
     gtt_margin_mib: int = 4096
     mem_margin_mib: int = 4096
     openbao: OpenBao | None = None
+    bookmark_sources: dict[str, BookmarkSource] = field(default_factory=dict)
     path: str = field(default='', compare=False)
 
     def workstation(self, name: str) -> Workstation:
@@ -487,7 +509,7 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
     w = f'workstations[{i}]'
     d = _obj(value, w, {'name', 'vmid', 'cores', 'memory_mib', 'disk_gib', 'gpu', 'users', 'browser', 'stream'},
              {'network', 'interfaces', 'screens', 'reserved_cores', 'memory_min_mib', 'session', 'bundles', 'mood', 'usb',
-              'tv', 'ambilight', 'cec', 'console_users', 'follow_console'})
+              'tv', 'ambilight', 'cec', 'console_users', 'follow_console', 'apps'})
     if ('network' in d) == ('interfaces' in d):
         raise ConfigError(f'{w}: set network or interfaces, not both' if 'network' in d else f'{w}: set network or interfaces')
     if 'network' in d:
@@ -570,6 +592,11 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
         raise ConfigError(f'{w}.console_users: not with session tv (the TV console has one holder)')
     if follow and len(holders) < 2:
         raise ConfigError(f'{w}.follow_console: needs at least two users who may hold the console')
+    apps = _list(d.get('apps', []), f'{w}.apps', 0, 32)
+    try:
+        guest_apps().validate(apps, [u.name for u in users])
+    except ValueError as exc:
+        raise ConfigError(f'{w}.{exc}' if str(exc).startswith('apps') else f'{w}.apps: {exc}') from None
     return Workstation(
         name=_str(d['name'], f'{w}.name', NAME_RE),
         vmid=_int(d['vmid'], f'{w}.vmid', 100, 999999999),
@@ -593,7 +620,30 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
         cec=cec,
         console_users=console_users,
         follow_console=follow,
+        apps=apps,
     )
+
+
+USER_RE_SOURCE = re.compile(r'^[A-Za-z0-9._@-]{1,64}$')
+
+
+def chrome_sources(app: dict) -> list[str]:
+    """Dynamic bookmark lists an app entry refers to: in its managed bookmarks and in its sets."""
+    opts = app.get('options') or {}
+    out = _sources_of(opts.get('bookmarks', []))
+    for one in opts.get('sets', []) if isinstance(opts.get('sets'), list) else []:
+        out += _sources_of(one.get('bookmarks') if isinstance(one, dict) else [])
+    return out
+
+
+def _sources_of(items: Any) -> list[str]:
+    out: list[str] = []
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, dict):
+            if 'source' in item:
+                out.append(item['source'])
+            out += _sources_of(item.get('children'))
+    return out
 
 
 def _usb(value: Any, where: str) -> Usb:
@@ -652,7 +702,7 @@ def _openbao(value: Any) -> OpenBao:
 
 def parse_config(data: Any, path: str = '') -> Config:
     d = _obj(data, 'configuration', {'service', 'environment', 'proxmox', 'provisioning', 'defaults', 'workstations'},
-             {'host_display', 'gtt_margin_mib', 'mem_margin_mib', 'openbao'})
+             {'host_display', 'gtt_margin_mib', 'mem_margin_mib', 'openbao', 'bookmark_sources'})
     if d['service'] != 'workstation':
         raise ConfigError('service: expected "workstation"')
     _BAO[0] = None
@@ -677,6 +727,27 @@ def _parse(d: dict, bao: OpenBao | None, path: str) -> Config:
                         _str(df['timezone'], 'defaults.timezone', TIMEZONE_RE) if 'timezone' in df else None)
     workstations = [_workstation(w, i, defaults.bridge, prov.source_network)
                     for i, w in enumerate(_list(d['workstations'], 'workstations', 1, 64))]
+    sources = {}
+    raw_sources = d.get('bookmark_sources', {})
+    if not isinstance(raw_sources, dict):
+        raise ConfigError('bookmark_sources: expected an object')
+    for name, value in raw_sources.items():
+        sw = f'bookmark_sources.{name}'
+        if not SOURCE_RE.fullmatch(name):
+            raise ConfigError(f'{sw}: name like "opstend-apps"')
+        o = _obj(value, sw, {'kind', 'url', 'tls_fingerprint', 'username', 'password'})
+        if o['kind'] != 'opstend-publications':
+            raise ConfigError(f'{sw}.kind: expected "opstend-publications"')
+        url = _str(o['url'], f'{sw}.url')
+        if not re.fullmatch(r'https://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?', url):
+            raise ConfigError(f'{sw}.url: expected https://host[:port]')
+        sources[name] = BookmarkSource(url, _str(o['tls_fingerprint'], f'{sw}.tls_fingerprint', FINGERPRINT_RE).upper(),
+                                       _str(o['username'], f'{sw}.username', USER_RE_SOURCE), _secret(o['password'], f'{sw}.password'))
+    for w in workstations:
+        for app in w.apps:
+            for ref in chrome_sources(app):
+                if ref not in sources:
+                    raise ConfigError(f'{w.name}.apps[{app["id"]}]: bookmark source {ref} is not in bookmark_sources')
     macs = [i.mac for w in workstations for i in w.interfaces if i.mac]
     if len(set(macs)) != len(macs):
         raise ConfigError('workstations: MAC addresses must be unique')
@@ -718,6 +789,7 @@ def _parse(d: dict, bao: OpenBao | None, path: str) -> Config:
         gtt_margin_mib=_int(d.get('gtt_margin_mib', 4096), 'gtt_margin_mib', 0, 65536),
         mem_margin_mib=_int(d.get('mem_margin_mib', 4096), 'mem_margin_mib', 0, 65536),
         openbao=bao,
+        bookmark_sources=sources,
         path=path,
     )
 

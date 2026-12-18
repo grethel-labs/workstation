@@ -36,6 +36,7 @@ def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str 
                                 if ws.browser.sign_in else None)},
         'session': ws.session,
         'bundles': ws.bundles,
+        'apps': ws.apps,
         'mood': mood_document(ws.mood) if ws.mood else None,
         'usb_remote': ws.usb.remote,
         'tv': {'apps': ws.tv.apps, 'jellyfin_url': ws.tv.jellyfin_url} if ws.tv else None,
@@ -113,6 +114,12 @@ class Guest:
         """Give the GPU console to USER now (the guest ends the current console session)."""
         self._upload()
         return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', 'console', user], timeout=120))
+
+    def set_dynamic(self, name: str, items: list[dict]) -> dict:
+        """Store a dynamic bookmark list in the guest (Chrome's policy is rendered again)."""
+        self._upload()
+        return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', 'dynamic', name],
+                                     stdin=json.dumps(items), timeout=120))
 
     def health(self) -> dict:
         return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', 'health'], timeout=120))

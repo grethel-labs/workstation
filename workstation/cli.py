@@ -16,7 +16,7 @@ from .proxmox import ProxmoxClient, PveError
 from .ssh import HostHelper, RemoteError, SshRunner
 
 NAME = 'workstation'
-OPERATIONS = ('validate', 'plan', 'apply', 'status', 'health', 'mood', 'console', 'backup', 'restore', 'upgrade', 'destroy')
+OPERATIONS = ('validate', 'plan', 'apply', 'status', 'health', 'mood', 'console', 'bookmarks', 'backup', 'restore', 'upgrade', 'destroy')
 OK, FAILED, INVALID, NOT_IMPLEMENTED, UNSUPPORTED = 0, 1, 2, 3, 4
 
 
@@ -35,6 +35,11 @@ def emit(result: dict, fmt: str) -> None:
             print(f'    browser {b["user"]}: {b["url"]} (certificate SHA-256 {b.get("fingerprint")})')
     if result.get('kiosk'):
         print(f"  kiosk: {result['kiosk']}")
+
+
+def _sources(app: dict) -> list[str]:
+    from .config import chrome_sources
+    return chrome_sources(app)
 
 
 def state_dir(cfg) -> Path:
@@ -141,6 +146,20 @@ def main(argv: list[str] | None = None, factories=None) -> int:
                 changed[ws.name] = guest(ws).set_console(args.set) if st and st.get('status') == 'running' \
                     else {'skipped': 'VM is not running'}
             emit({**base, 'result': 'applied', 'console': args.set, 'workstations': changed}, args.format)
+            return OK
+        if args.operation == 'bookmarks':
+            from .opstend import apps_list
+            out: dict = {}
+            for ws in cfg.workstations:
+                names = sorted({s for a in ws.apps for s in _sources(a)})
+                st = pve.vm(ws.vmid)
+                if not names:
+                    continue
+                if not (st and st.get('status') == 'running'):
+                    out[ws.name] = {'skipped': 'VM is not running'}
+                    continue
+                out[ws.name] = {n: guest(ws).set_dynamic(n, apps_list(cfg.bookmark_sources[n])) for n in names}
+            emit({**base, 'result': 'applied', 'workstations': out}, args.format)
             return OK
         if args.operation == 'destroy':
             gone = ops.destroy(cfg, pve, host, kiosk_in_scope)

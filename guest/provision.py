@@ -4,6 +4,7 @@
     provision.py apply                 set up users, GPU console, browser sessions, Sunshine, firewall,
                                        software, mood, TV session, USB/IP, ambilight, CEC (as the document says)
     provision.py mood                  change the mood now (mood document on stdin), in running sessions too
+    provision.py dynamic NAME          store a dynamic bookmark list (JSON on stdin) and render Chrome's policy
     provision.py health                report what runs (JSON)
     provision.py sunshine-accept NAME       accept the pending Moonlight pairing (PIN on stdin)
     provision.py sunshine-forget NAME       unpair every Sunshine client called NAME
@@ -32,6 +33,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import apps as appslib  # noqa: E402
 import bundles  # noqa: E402
 import mood as moodlib  # noqa: E402
 
@@ -222,6 +224,24 @@ def _write_owned(path: str, content: str, mode: int, owner: str) -> bool:
         os.close(fd)
 
 
+def read_owned(path: str, owner: str) -> str | None:
+    """Read a file in a user's home without following links; None when it does not exist."""
+    fd, name = _open_parent(path, owner, create=False)
+    if fd is None:
+        return None
+    try:
+        try:
+            ofd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise RuntimeError(f'refusing to read {path}: it is a symbolic link') from exc
+        with os.fdopen(ofd) as f:
+            return f.read(4_000_000)
+    finally:
+        os.close(fd)
+
+
 def remove_owned(path: str, owner: str, only_if: str | None = None) -> bool:
     """Remove a file this service wrote in a user's home (only when it still reads only_if, if given)."""
     fd, name = _open_parent(path, owner, create=False)
@@ -299,6 +319,10 @@ def validate(doc: dict) -> dict:
         raise Invalid('bad session')
     if not isinstance(doc.setdefault('bundles', []), list) or not set(doc['bundles']) <= set(bundles.APT):
         raise Invalid('bad bundles')
+    try:
+        doc['apps'] = appslib.validate(doc.get('apps', []), [u['name'] for u in users])
+    except appslib.Invalid as exc:
+        raise Invalid(str(exc)) from None
     if doc.get('mood') is not None:
         doc['mood'] = moodlib.validate(doc['mood'])
     if doc.setdefault('usb_remote', 'off') not in ('off', 'usbip'):
@@ -377,6 +401,20 @@ def install_packages(doc: dict | None = None) -> None:
         extra = extra + ['caddy']
     if (doc.get('browser') or {}).get('quality', 'wan') != 'off':
         extra = extra + list(H264_PACKAGES)
+    app_specs = doc.get('apps') or []
+    for spec in app_specs:
+        repo = spec['apt_repo']
+        if repo:
+            key = f'/usr/share/keyrings/ws-{repo["name"]}.asc'
+            fetch_checked(repo['key_url'], repo['key_sha256'], key)
+            arch = f'arch={repo["arch"]} ' if repo.get('arch') else ''
+            write(f'/etc/apt/sources.list.d/ws-{repo["name"]}.list',
+                  f'deb [{arch}signed-by={key}] {repo["uri"]} {repo["suite"]} {repo["components"]}\n')
+        extra = extra + spec['apt']
+        flatpaks = flatpaks + spec['flatpak']
+    if flatpaks and 'flatpak' not in extra:
+        extra = extra + ['flatpak']
+    flatpaks = list(dict.fromkeys(flatpaks))
     run(['apt-get', 'update', '-q'])
     run(['apt-get', 'install', '-y', '-q', *PACKAGES, *extra])
     if (doc.get('browser') or {}).get('quality', 'wan') != 'off' and not DRYRUN:
@@ -391,6 +429,13 @@ def install_packages(doc: dict | None = None) -> None:
         run(['flatpak', 'install', '--system', '-y', '--noninteractive', 'flathub', *flatpaks])
     cache = '/var/cache/workstation'
     p(cache).mkdir(parents=True, exist_ok=True)
+    for spec in app_specs:
+        if spec['deb']:
+            deb = spec['deb']
+            installed = '' if DRYRUN else run(['dpkg-query', '-W', '-f', '${Status}', deb['package']], check=False)
+            if 'install ok installed' not in installed:
+                fetch_checked(deb['url'], deb['sha256'], f'{cache}/{deb["package"]}.deb')
+                run(['apt-get', 'install', '-y', '-q', f'{cache}/{deb["package"]}.deb'])
     for pin in PINS.values():
         installed = '' if DRYRUN else run(['dpkg-query', '-W', '-f', '${Version}', pin['package']], check=False)
         if installed.startswith(pin['version']):
@@ -407,6 +452,173 @@ def install_packages(doc: dict | None = None) -> None:
             p(deb).write_bytes(data)
         run(['apt-get', 'install', '-y', '-q', deb])
     run(['systemctl', 'enable', '--now', 'qemu-guest-agent.service'])
+
+
+APPS_STATE = '/var/lib/workstation/apps'
+APPS_LOG = '/var/log/workstation/apps'
+APP_HOOKS_DIR = '/etc/workstation/apps'
+
+
+def ini_set(text: str, section: str, updates: dict[str, str]) -> str:
+    """Set keys in one section of an INI text (Prism's config), keeping everything else."""
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.strip() == f'[{section}]'), None)
+    if start is None:
+        lines += ([''] if lines else []) + [f'[{section}]']
+        start = len(lines) - 1
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith('[')), len(lines))
+    for key, value in updates.items():
+        row = f'{key}={value}'
+        at = next((i for i in range(start + 1, end) if lines[i].partition('=')[0].strip() == key), None)
+        if at is None:
+            lines.insert(end, row)
+            end += 1
+        else:
+            lines[at] = row
+    return '\n'.join(lines) + '\n'
+
+
+def dynamic_lists() -> dict[str, list[dict]]:
+    out = {}
+    folder = p(appslib.DYNAMIC_DIR)
+    for f in sorted(folder.glob('*.json')) if folder.exists() else []:
+        try:
+            out[f.stem] = appslib.validate_dynamic(json.loads(f.read_text()))
+        except (ValueError, OSError):
+            continue  # a broken list is ignored; the next refresh replaces it
+    return out
+
+
+def render_chrome(options: dict) -> bool:
+    policy = appslib.chrome_policy(options, dynamic_lists())
+    return write(appslib.CHROME_POLICY, json.dumps(policy, indent=2, sort_keys=True) + '\n')
+
+
+def chrome_running(user: str) -> bool:
+    """True while this user has a Chrome process; a profile is only written while Chrome is closed."""
+    if DRYRUN:
+        return os.environ.get('WS_GUEST_CHROME_RUNNING', '').split(',').count(user) > 0
+    return subprocess.run(['pgrep', '-u', user, '-f', '/opt/google/chrome/chrome'], capture_output=True).returncode == 0
+
+
+def group_members(options: dict) -> dict[str, list[str]]:
+    """Members of the groups named by the sets: the guest's own groups plus the explicit `groups` option."""
+    import grp
+    out: dict[str, list[str]] = {g: list(m) for g, m in options.get('groups', {}).items()}
+    for one in options.get('sets', []):
+        for g in one['groups']:
+            if not DRYRUN:
+                try:
+                    out[g] = sorted(set(out.get(g, [])) | set(grp.getgrnam(g).gr_mem))
+                except KeyError:
+                    pass
+    return out
+
+
+def render_profiles(spec: dict) -> dict[str, str]:
+    """Bookmark sets into each user's Chrome profile, while Chrome is closed. Returns user -> state."""
+    options, state = spec['options'], {}
+    users = spec['users']  # also users without a set: folders of a removed set are taken out again
+    members, dynamic = group_members(options), dynamic_lists()
+    for user in users:
+        wanted = appslib.sets_for_user(options, user, members)
+        path = f'{home(user)}/{appslib.PROFILE_BOOKMARKS}'
+        existing = read_owned(path, user)
+        try:
+            old = json.loads(existing) if existing else None
+        except ValueError:
+            old = None
+        if existing and old is None:
+            state[user] = 'skipped: the profile bookmarks file is not valid JSON'
+            continue
+        merged = appslib.merge_profile_bookmarks(old, wanted, dynamic)
+        if merged is None:
+            state[user] = 'unchanged'
+        elif chrome_running(user):
+            state[user] = 'pending: Chrome is open'
+        else:
+            write(path, json.dumps(merged, indent=3) + '\n', 0o600, owner=user)
+            state[user] = 'written'
+    return state
+
+
+def app_log(app_id: str, text: str) -> None:
+    if DRYRUN:
+        return
+    log = p(f'{APPS_LOG}/{app_id}.log')
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, 'a') as f:
+        f.write(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {text}\n')
+
+
+def run_step(spec: dict, index: int, step: dict, user: str | None) -> None:
+    argv = step['run']
+    env = dict(os.environ, WS_APP=spec['id'], WS_USER=user or '', WS_USERS=' '.join(spec['users']),
+               DEBIAN_FRONTEND='noninteractive')
+    if user is not None:
+        argv = ['runuser', '-u', user, '--', 'env', f'HOME={home(user)}', f'WS_APP={spec["id"]}', f'WS_USER={user}'] + argv
+    if DRYRUN:
+        run(argv)
+        return
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=step['timeout'],
+                              cwd=home(user) if user else '/')
+        code, out = proc.returncode, proc.stdout + proc.stderr
+    except subprocess.TimeoutExpired:
+        code, out = -1, f'timed out after {step["timeout"]} s'
+    except OSError as exc:
+        code, out = -1, str(exc)
+    app_log(spec['id'], f'step {index} {"as " + user if user else "as root"}: {argv[0]} -> {code}\n{out[-2000:]}')
+    if code != 0:
+        raise RuntimeError(f'app {spec["id"]}: setup step {index} failed ({code}): {out.strip()[-300:]}; '
+                           f'log {APPS_LOG}/{spec["id"]}.log')
+
+
+def setup_apps(doc: dict) -> None:
+    """After the installs: each app's hook, then its setup steps, in the order of the document.
+
+    A step with when=change runs again only when the app's definition (packages, steps, users, options)
+    changed since its last success; when=always runs on every apply. Nothing runs after a failure."""
+    for spec in doc.get('apps') or []:
+        digest = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
+        marker = f'{APPS_STATE}/{spec["id"]}.sha256'
+        unchanged = p(marker).exists() and p(marker).read_text().strip() == digest
+        if spec['hook'] == 'chrome':
+            write(f'{APP_HOOKS_DIR}/{spec["id"]}.json', json.dumps({'users': spec['users'], 'options': spec['options']}, sort_keys=True) + '\n')
+            render_chrome(spec['options'])
+            for user, st in render_profiles(spec).items():
+                app_log(spec['id'], f'bookmark sets for {user}: {st}')
+        elif spec['hook'] == 'minecraft':
+            updates = appslib.prism_config_updates(spec['options'])
+            for user in spec['users']:
+                cfg = f'{home(user)}/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher/prismlauncher.cfg'
+                old = p(cfg).read_text() if p(cfg).exists() else ''
+                write(cfg, ini_set(old, 'General', updates), 0o644, owner=user)
+        for i, step in enumerate(spec['setup']):
+            if unchanged and step['when'] == 'change':
+                continue
+            for user in spec['users'] if step['as'] == 'user' else [None]:
+                run_step(spec, i, step, user)
+        write(marker, digest + '\n')
+
+
+def refresh_dynamic(name: str, items: object) -> dict:
+    """Store a dynamic bookmark list (pushed from the host) and render Chrome's policy again."""
+    if not appslib.DYNAMIC_ID_RE.fullmatch(name):
+        raise Invalid('bad list name')
+    try:
+        clean = appslib.validate_dynamic(items)
+    except appslib.Invalid as exc:
+        raise Invalid(str(exc)) from None
+    changed = write(f'{appslib.DYNAMIC_DIR}/{name}.json', json.dumps(clean, sort_keys=True) + '\n')
+    cfg = p(f'{APP_HOOKS_DIR}/google-chrome.json')
+    if cfg.exists():
+        spec = json.loads(cfg.read_text())
+        if 'options' not in spec:  # stored by an older version: options only, no users
+            spec = {'users': [], 'options': spec}
+        changed |= render_chrome(spec['options'])
+        profiles = render_profiles(spec)
+    return {'list': name, 'entries': len(clean), 'changed': changed, **({'profiles': profiles} if cfg.exists() else {})}
 
 
 def create_users(users: list[dict]) -> None:
@@ -925,6 +1137,7 @@ def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = F
         port = KASM_BASE_PORT + i + (1 if gated else 0)
         vnc = f'{home(name)}/.vnc'
         extra = 'WS_KASM_ARGS=-DisableBasicAuth\n' if gated else ''
+        run(['loginctl', 'enable-linger', name])
         changed = write(f'/etc/workstation/kasm/{name}.env', f'WS_DISPLAY={display}\n{extra}')
         w, h = doc.get('console_resolution', '1920x1080').split('x')
         desktop = KASM_MIRROR_DESKTOP.format(w=w, h=h) if u.get('mirror') else KASM_DESKTOP
@@ -1024,6 +1237,7 @@ def apply(doc: dict) -> dict:
     sunshine = setup_console(console, doc)
     if doc.get('mood') is not None:
         setup_mood(current_mood(doc['mood']), mood_users(users, doc))
+    setup_apps(doc)
     sessions = setup_browser(users, doc, cert, tls_changed)
     setup_gate(doc, sessions, cert, tls_changed)
     setup_usbip(doc)
@@ -1282,6 +1496,8 @@ XSTARTUP = """#!/bin/sh
 # Browser session (KasmVNC). Vulkan programs render on the GPU; the finished frame is
 # copied, because KasmVNC's X server cannot take GPU buffers directly.
 export MESA_VK_WSI_DEBUG=sw
+# Flatpak apps (VS Code, Discord, Prism) need the user's runtime directory; lingering creates it.
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 unset SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS
 exec dbus-launch --exit-with-session startxfce4
 """
@@ -1337,12 +1553,14 @@ def main(argv: list[str]) -> int:
             result, code = switch_console(argv[2], launch=len(argv) == 4)
             print(json.dumps(result))
             return code
+        elif cmd == 'dynamic' and len(argv) == 3:
+            result = refresh_dynamic(argv[2], json.loads(sys.stdin.read()))
         elif cmd == 'sunshine-accept' and len(argv) == 3:
             result = sunshine_accept(sys.stdin.readline().strip(), argv[2])  # PIN on stdin: not visible in ps
         elif cmd == 'sunshine-forget' and len(argv) == 3:
             result = sunshine_forget(argv[2])
         else:
-            raise Invalid('usage: provision.py apply|mood|console USER|health|sunshine-accept NAME (PIN on stdin)|sunshine-forget NAME')
+            raise Invalid('usage: provision.py apply|mood|console USER|health|dynamic NAME (list on stdin)|sunshine-accept NAME (PIN on stdin)|sunshine-forget NAME')
     except (Invalid, KeyError, ValueError, TypeError) as exc:
         print(json.dumps({'error': f'invalid input: {exc}'}))
         return 2
