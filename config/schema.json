@@ -386,6 +386,11 @@
                 "type": "boolean",
                 "default": false,
                 "description": "also show the console screen in the browser (kasmxproxy), for TV sessions"
+              },
+              "quality": {
+                "enum": ["off", "lan", "wan", "mobile"],
+                "default": "wan",
+                "description": "browser stream profile: H.264 frame rate and quality for the network (off keeps KasmVNC's defaults)"
               }
             }
           },
@@ -531,6 +536,17 @@
                 "default": 0.07
               }
             }
+          },
+          "console_users": {
+            "type": "array",
+            "items": {"type": "string"},
+            "uniqueItems": true,
+            "description": "users besides the console user who may hold the GPU console, one at a time (bin/service console --set USER); needs an enabled stream"
+          },
+          "follow_console": {
+            "type": "boolean",
+            "default": false,
+            "description": "Moonlight lists one desktop per holder; starting another person's entry hands the console over (that launch fails once, connect again)"
           },
           "cec": {
             "type": "object",

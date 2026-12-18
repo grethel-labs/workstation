@@ -67,6 +67,18 @@ Settings are Chrome policies in `/etc/opt/chrome/policies/managed/workstation.js
 * `bookmarks` are machine-wide (Chrome policy): every user of the workstation sees them. Put only what is for
   everyone there. Per-person and per-group folders are `sets`, below.
 
+### Bitwarden extension (password manager)
+
+`options.bitwarden_server` (an https URL, for example the Vaultwarden of OpsTend) installs the Bitwarden browser
+extension in every user's Chrome by policy (`ExtensionInstallForcelist`, update URL of the Chrome Web Store) and sets
+its managed storage to that server (`3rdparty.extensions.<id>.environment.base`), so people only sign in (with
+single sign-on, when the server uses it). Other extensions and policies you set stay. Without the option
+nothing is installed. The apps for iPhone, Mac, Windows and Android take the same server address by hand.
+
+```json
+"options": {"bitwarden_server": "https://vault.example.org"}
+```
+
 ### Bookmark sets per person or group
 
 `options.sets` are folders for some people only. Each set is `{name, title?, bookmarks, users?, groups?}`;

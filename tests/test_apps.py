@@ -337,6 +337,37 @@ class BookmarkSets(unittest.TestCase):
         return out
 
 
+class BitwardenExtension(unittest.TestCase):
+    def policy(self, **options):
+        spec = appslib.normalize({'id': 'google-chrome', 'options': options}, USERS)
+        return appslib.chrome_policy(spec['options'], {})
+
+    def test_forced_with_the_server_preset(self):
+        policy = self.policy(bitwarden_server='https://vault.example.org/')
+        self.assertEqual(policy['ExtensionInstallForcelist'],
+                         [f'{appslib.BITWARDEN_ID};https://clients2.google.com/service/update2/crx'])
+        self.assertEqual(policy['3rdparty']['extensions'][appslib.BITWARDEN_ID],
+                         {'environment': {'base': 'https://vault.example.org'}})
+
+    def test_keeps_other_extensions_and_third_party_policies(self):
+        policy = self.policy(bitwarden_server='https://vault.example.org', policies={
+            'ExtensionInstallForcelist': ['abc;https://example.org/u'], '3rdparty': {'extensions': {'xyz': {'a': 1}}}})
+        self.assertEqual(policy['ExtensionInstallForcelist'][0], 'abc;https://example.org/u')
+        self.assertEqual(len(policy['ExtensionInstallForcelist']), 2)
+        self.assertEqual(policy['3rdparty']['extensions']['xyz'], {'a': 1})
+        self.assertIn(appslib.BITWARDEN_ID, policy['3rdparty']['extensions'])
+
+    def test_without_the_option_nothing_is_forced(self):
+        policy = self.policy()
+        self.assertNotIn('ExtensionInstallForcelist', policy)
+        self.assertNotIn('3rdparty', policy)
+
+    def test_server_must_be_https(self):
+        for bad in ('http://vault.example.org', 'vault.example.org', 'https://u:p@vault.example.org', 5):
+            with self.subTest(bad), self.assertRaises(appslib.Invalid):
+                self.policy(bitwarden_server=bad)
+
+
 class BookmarkSetsOnTheGuest(test_guest.ProvisionDryRun):
     def doc(self):
         return document(apps=[WITH_SETS])
@@ -395,6 +426,7 @@ class AppsConfig(unittest.TestCase):
     def test_apps_and_sources_load(self):
         data = self.config(sources=self.SOURCE)
         data['workstations'][0]['users'] = [{'name': 'anna', 'password': {'ref': 'file:/tmp/p'}, 'console': True}]
+        data['workstations'][0]['console_users'] = []
         cfg = load_dict(data)
         self.assertEqual(cfg.workstations[0].apps[0]['id'], 'google-chrome')
         self.assertEqual(cfg.bookmark_sources['opstend-apps'].username, 'reader')

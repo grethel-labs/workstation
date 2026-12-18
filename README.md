@@ -17,7 +17,7 @@ Moonlight kiosk. `bin/service` plans and applies all of it from one JSON configu
 [acceptance run](docs/operations/acceptance.md), including what was not tested. First
 release: 0.1.0.
 
-[Service contract](docs/contract.md) · [Host setup](docs/operations/host-setup.md) · [Acceptance run](docs/operations/acceptance.md) · [Design](docs/superpowers/specs/2026-12-12-gpu-workstation-design.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+[Remote access (German)](docs/operations/fernzugriff.md) · [Service contract](docs/contract.md) · [Host setup](docs/operations/host-setup.md) · [Acceptance run](docs/operations/acceptance.md) · [Design](docs/superpowers/specs/2026-12-12-gpu-workstation-design.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
 ## What it is for
 
@@ -56,6 +56,12 @@ the one with `host_display` owns the host's monitor. What was tested, and what n
 [acceptance run 2026-12-13](docs/operations/acceptance.md#2026-12-13-workstation-and-tv-profiles).
 Streaming quality is limited by the services' DRM on Linux (Netflix 720p, Prime Video
 SD to 720p, Widevine L3); see the [design](docs/superpowers/specs/2026-12-13-workstation-and-tv-profiles-design.md#tv-services-and-their-quality).
+
+`console_users` lets several users hold the GPU console one at a time (`bin/service console --set USER`); `follow_console` gives each a "Desktop (NAME)" entry in Moonlight that hands the console over ([guide, German](docs/operations/fernzugriff.md)).
+
+`browser.quality` (`off`, `lan`, `wan` default, `mobile`) sets the browser stream's frame rate and
+H.264 quality and installs the FFmpeg libraries KasmVNC needs for H.264; measured: 4 to 26 fps on a
+weak link ([guide, German](docs/operations/fernzugriff.md)).
 
 A workstation has one or more network `interfaces` (up to 8): each on a bridge, optionally
 with a VLAN tag and a fixed MAC, by DHCP or with a static address, and at most one with the

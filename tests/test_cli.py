@@ -33,6 +33,7 @@ class World:
         self.prepared = False
         self.console_resolution = {}
         self.moods = {}
+        self.consoles = {}
         self.timezone = {}
         world = self
 
@@ -153,6 +154,10 @@ class World:
             def sunshine_accept(self, pin, name):
                 world.calls.append(('sunshine_accept', self.ws.name, len(pin)))
                 return {'paired': name}
+
+            def set_console(self, user):
+                world.consoles[self.ws.name] = user
+                return {'console': user, 'changed': True}
 
             def set_mood(self, doc):
                 world.moods[self.ws.name] = doc
@@ -295,6 +300,18 @@ class CliTest(unittest.TestCase):
         w.moods.clear()
         code, out = run_cli(w, 'mood', '--set', 'cyber', '--only', 'ws-office')
         self.assertEqual((code, list(w.moods)), (0, ['ws-office']))
+
+    def test_console_switch(self):
+        w = World()
+        run_cli(w, 'apply')
+        code, out = run_cli(w, 'console', '--set', 'ben')
+        self.assertEqual((code, w.consoles), (0, {'ws-games': 'ben'}))  # only the workstation that lists ben
+        code, out = run_cli(w, 'console', '--only', 'ws-games')
+        self.assertEqual(code, 2)  # --set USER is required
+        code, out = run_cli(w, 'console', '--set', 'x y')
+        self.assertEqual(code, 2)
+        code, out = run_cli(w, 'console', '--set', 'carla')
+        self.assertEqual(code, 2)  # no workstation lets carla hold the console
 
     def test_mirror_url_scales(self):
         from workstation.apply import browser_entries
