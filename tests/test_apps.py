@@ -177,7 +177,7 @@ class AppsOnTheGuest(test_guest.ProvisionDryRun):
         self.run_provision(self.doc())
         items = [{'name': 'Identity', 'url': 'https://auth.grethel.org'}, {'name': 'OpsTend', 'url': 'https://opstend.grethel.org'}]
         out = self.run_provision(items, 'dynamic', 'opstend-apps')
-        self.assertEqual(out, {'list': 'opstend-apps', 'entries': 2, 'changed': True})
+        self.assertEqual({k: out[k] for k in ('list', 'entries', 'changed')}, {'list': 'opstend-apps', 'entries': 2, 'changed': True})
         policy = json.loads(self.read('/etc/opt/chrome/policies/managed/workstation.json'))
         self.assertEqual(policy['ManagedBookmarks'][2]['children'], items)
         self.assertFalse(self.run_provision(items, 'dynamic', 'opstend-apps')['changed'])
@@ -262,6 +262,123 @@ class Dock(test_guest.ProvisionDryRun):
         self.assertIn('gnome-software', next(a for a in argv if a[:2] == ['apt-get', 'install'] and 'xfce4' in a))
         self.assertIn(['flatpak', 'remote-add', '--system', '--if-not-exists', 'flathub', '/var/cache/workstation/flathub.flatpakrepo'], argv)
         self.assertTrue(self.exists('/usr/local/lib/workstation/dock.py'))
+
+
+POTABO = {'name': 'potabo', 'title': 'Potabo', 'users': ['carl'], 'bookmarks': [
+    {'name': 'Wiki', 'url': 'https://wiki.potabo.de/'}, {'name': 'GitLab', 'children': [{'name': 'Boards', 'url': 'https://g.potabo.de/b'}]}]}
+TEAM = {'name': 'team', 'groups': ['crew'], 'bookmarks': [{'name': 'Docs', 'url': 'https://docs.example.org'}]}
+WITH_SETS = {'id': 'google-chrome', 'options': {'toplevel_name': 'Grethel', 'bookmarks': [{'name': 'GitHub', 'url': 'https://github.com'}],
+                                               'sets': [POTABO, TEAM], 'groups': {'crew': ['anna', 'ben']}}}
+
+
+class BookmarkSets(unittest.TestCase):
+    def test_validation(self):
+        spec = appslib.normalize(WITH_SETS, USERS)
+        self.assertEqual([s['name'] for s in spec['options']['sets']], ['potabo', 'team'])
+        self.assertEqual(spec['options']['sets'][0]['title'], 'Potabo')
+        self.assertEqual(spec['options']['sets'][1]['title'], 'Team')
+        bad = {
+            'set for nobody': {'sets': [{'name': 'x-set', 'bookmarks': []}]},
+            'unknown user': {'sets': [{**POTABO, 'users': ['mallory']}]},
+            'script url': {'sets': [{**POTABO, 'bookmarks': [{'name': 'x', 'url': 'javascript:1'}]}]},
+            'duplicate name': {'sets': [POTABO, POTABO]},
+            'bad key': {'sets': [{**POTABO, 'shell': 'x'}]},
+            'bad group': {'sets': [{**POTABO, 'groups': ['a b']}]},
+            'groups not lists': {'groups': {'crew': 'anna'}},
+        }
+        for name, options in bad.items():
+            with self.subTest(name), self.assertRaises(appslib.Invalid):
+                appslib.normalize({'id': 'google-chrome', 'options': options}, USERS)
+
+    def test_sets_for_user_by_name_and_group(self):
+        opts = appslib.normalize(WITH_SETS, USERS)['options']
+        members = {'crew': ['anna', 'ben']}
+        self.assertEqual([s['name'] for s in appslib.sets_for_user(opts, 'carl', members)], ['potabo'])
+        self.assertEqual([s['name'] for s in appslib.sets_for_user(opts, 'anna', members)], ['team'])
+        self.assertEqual(appslib.sets_for_user(opts, 'ben', {}), [])
+
+    def test_sets_are_not_in_the_machine_wide_policy(self):
+        policy = appslib.chrome_policy(appslib.normalize(WITH_SETS, USERS)['options'], {})
+        self.assertNotIn('Potabo', json.dumps(policy))
+        self.assertNotIn('docs.example.org', json.dumps(policy))
+
+    def test_merge_creates_replaces_and_keeps_the_rest(self):
+        opts = appslib.normalize(WITH_SETS, USERS)['options']
+        wanted = [opts['sets'][0]]
+        fresh = appslib.merge_profile_bookmarks(None, wanted, {})
+        bar = fresh['roots']['bookmark_bar']['children']
+        self.assertEqual([c['name'] for c in bar], ['Potabo'])
+        self.assertEqual(bar[0]['meta_info'], {'ws_set': 'potabo'})
+        self.assertEqual(bar[0]['children'][1]['children'][0]['url'], 'https://g.potabo.de/b')
+        ids = [int(n['id']) for n in self._all(fresh)]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertIsNone(appslib.merge_profile_bookmarks(fresh, wanted, {}))  # nothing changed, nothing to write
+        # the user's own bookmarks stay; a changed set replaces only the marked folder
+        fresh['checksum'] = 'abc'
+        fresh['roots']['bookmark_bar']['children'].append({'id': '999', 'name': 'Mine', 'type': 'url', 'url': 'https://mine.example'})
+        changed = appslib.merge_profile_bookmarks(fresh, [{**wanted[0], 'bookmarks': [{'name': 'Wiki', 'url': 'https://w.example'}]}], {})
+        names = [c['name'] for c in changed['roots']['bookmark_bar']['children']]
+        self.assertEqual(sorted(names), ['Mine', 'Potabo'])
+        self.assertNotIn('checksum', changed)
+        self.assertEqual(len(self._all(changed)), len({n['id'] for n in self._all(changed)}))
+        # a removed set takes its folder along, the user's bookmarks stay
+        gone = appslib.merge_profile_bookmarks(changed, [], {})
+        self.assertEqual([c['name'] for c in gone['roots']['bookmark_bar']['children']], ['Mine'])
+        self.assertIsNone(appslib.merge_profile_bookmarks(gone, [], {}))
+
+    def _all(self, doc):
+        out = []
+        def walk(n):
+            out.append(n)
+            for c in n.get('children', []):
+                walk(c)
+        for r in doc['roots'].values():
+            walk(r)
+        return out
+
+
+class BookmarkSetsOnTheGuest(test_guest.ProvisionDryRun):
+    def doc(self):
+        return document(apps=[WITH_SETS])
+
+    def bookmarks(self, user):
+        path = self.root / 'home' / user / '.config/google-chrome/Default/Bookmarks'
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def folders(self, user):
+        doc = self.bookmarks(user)
+        return sorted(c['name'] for c in doc['roots']['bookmark_bar']['children']) if doc else None
+
+    def test_each_user_gets_only_their_sets(self):
+        self.run_provision(self.doc())
+        self.assertEqual(self.folders('carl'), ['Potabo'])
+        self.assertEqual(self.folders('anna'), ['Team'])
+        self.assertEqual(self.folders('ben'), ['Team'])
+        policy = json.loads(self.read('/etc/opt/chrome/policies/managed/workstation.json'))
+        self.assertNotIn('Potabo', json.dumps(policy))
+        mode = (self.root / 'home/carl/.config/google-chrome/Default/Bookmarks').stat().st_mode & 0o777
+        self.assertEqual(mode, 0o600)
+
+    def test_open_chrome_is_not_touched_until_closed(self):
+        import os
+        os.environ['WS_GUEST_CHROME_RUNNING'] = 'carl'
+        try:
+            self.run_provision(self.doc())
+        finally:
+            del os.environ['WS_GUEST_CHROME_RUNNING']
+        self.assertIsNone(self.bookmarks('carl'))
+        self.assertEqual(self.folders('anna'), ['Team'])
+        self.run_provision(self.doc())  # Chrome closed: the next run (or refresh) writes it
+        self.assertEqual(self.folders('carl'), ['Potabo'])
+
+    def test_refresh_fills_a_dynamic_folder_inside_a_set(self):
+        dyn = {'id': 'google-chrome', 'options': {'sets': [{'name': 'apps', 'users': ['carl'], 'bookmarks': [
+            {'name': 'Apps', 'source': 'opstend-apps'}]}]}}
+        self.run_provision(document(apps=[dyn]))
+        out = self.run_provision([{'name': 'Id', 'url': 'https://auth.grethel.org'}], 'dynamic', 'opstend-apps')
+        self.assertEqual(out['profiles']['carl'], 'written')
+        bar = self.bookmarks('carl')['roots']['bookmark_bar']['children'][0]
+        self.assertEqual(bar['children'][0]['children'][0]['url'], 'https://auth.grethel.org')
 
 
 class AppsConfig(unittest.TestCase):

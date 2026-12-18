@@ -207,6 +207,24 @@ def _write_owned(path: str, content: str, mode: int, owner: str) -> bool:
         os.close(fd)
 
 
+def read_owned(path: str, owner: str) -> str | None:
+    """Read a file in a user's home without following links; None when it does not exist."""
+    fd, name = _open_parent(path, owner, create=False)
+    if fd is None:
+        return None
+    try:
+        try:
+            ofd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise RuntimeError(f'refusing to read {path}: it is a symbolic link') from exc
+        with os.fdopen(ofd) as f:
+            return f.read(4_000_000)
+    finally:
+        os.close(fd)
+
+
 def remove_owned(path: str, owner: str, only_if: str | None = None) -> bool:
     """Remove a file this service wrote in a user's home (only when it still reads only_if, if given)."""
     fd, name = _open_parent(path, owner, create=False)
@@ -441,6 +459,54 @@ def render_chrome(options: dict) -> bool:
     return write(appslib.CHROME_POLICY, json.dumps(policy, indent=2, sort_keys=True) + '\n')
 
 
+def chrome_running(user: str) -> bool:
+    """True while this user has a Chrome process; a profile is only written while Chrome is closed."""
+    if DRYRUN:
+        return os.environ.get('WS_GUEST_CHROME_RUNNING', '').split(',').count(user) > 0
+    return subprocess.run(['pgrep', '-u', user, '-f', '/opt/google/chrome/chrome'], capture_output=True).returncode == 0
+
+
+def group_members(options: dict) -> dict[str, list[str]]:
+    """Members of the groups named by the sets: the guest's own groups plus the explicit `groups` option."""
+    import grp
+    out: dict[str, list[str]] = {g: list(m) for g, m in options.get('groups', {}).items()}
+    for one in options.get('sets', []):
+        for g in one['groups']:
+            if not DRYRUN:
+                try:
+                    out[g] = sorted(set(out.get(g, [])) | set(grp.getgrnam(g).gr_mem))
+                except KeyError:
+                    pass
+    return out
+
+
+def render_profiles(spec: dict) -> dict[str, str]:
+    """Bookmark sets into each user's Chrome profile, while Chrome is closed. Returns user -> state."""
+    options, state = spec['options'], {}
+    users = spec['users']  # also users without a set: folders of a removed set are taken out again
+    members, dynamic = group_members(options), dynamic_lists()
+    for user in users:
+        wanted = appslib.sets_for_user(options, user, members)
+        path = f'{home(user)}/{appslib.PROFILE_BOOKMARKS}'
+        existing = read_owned(path, user)
+        try:
+            old = json.loads(existing) if existing else None
+        except ValueError:
+            old = None
+        if existing and old is None:
+            state[user] = 'skipped: the profile bookmarks file is not valid JSON'
+            continue
+        merged = appslib.merge_profile_bookmarks(old, wanted, dynamic)
+        if merged is None:
+            state[user] = 'unchanged'
+        elif chrome_running(user):
+            state[user] = 'pending: Chrome is open'
+        else:
+            write(path, json.dumps(merged, indent=3) + '\n', 0o600, owner=user)
+            state[user] = 'written'
+    return state
+
+
 def app_log(app_id: str, text: str) -> None:
     if DRYRUN:
         return
@@ -483,8 +549,10 @@ def setup_apps(doc: dict) -> None:
         marker = f'{APPS_STATE}/{spec["id"]}.sha256'
         unchanged = p(marker).exists() and p(marker).read_text().strip() == digest
         if spec['hook'] == 'chrome':
-            write(f'{APP_HOOKS_DIR}/{spec["id"]}.json', json.dumps(spec['options'], sort_keys=True) + '\n')
+            write(f'{APP_HOOKS_DIR}/{spec["id"]}.json', json.dumps({'users': spec['users'], 'options': spec['options']}, sort_keys=True) + '\n')
             render_chrome(spec['options'])
+            for user, st in render_profiles(spec).items():
+                app_log(spec['id'], f'bookmark sets for {user}: {st}')
         elif spec['hook'] == 'minecraft':
             updates = appslib.prism_config_updates(spec['options'])
             for user in spec['users']:
@@ -565,8 +633,12 @@ def refresh_dynamic(name: str, items: object) -> dict:
     changed = write(f'{appslib.DYNAMIC_DIR}/{name}.json', json.dumps(clean, sort_keys=True) + '\n')
     cfg = p(f'{APP_HOOKS_DIR}/google-chrome.json')
     if cfg.exists():
-        changed |= render_chrome(json.loads(cfg.read_text()))
-    return {'list': name, 'entries': len(clean), 'changed': changed}
+        spec = json.loads(cfg.read_text())
+        if 'options' not in spec:  # stored by an older version: options only, no users
+            spec = {'users': [], 'options': spec}
+        changed |= render_chrome(spec['options'])
+        profiles = render_profiles(spec)
+    return {'list': name, 'entries': len(clean), 'changed': changed, **({'profiles': profiles} if cfg.exists() else {})}
 
 
 def create_users(users: list[dict]) -> None:
