@@ -5,13 +5,28 @@ import secrets
 import time
 from dataclasses import replace
 
-from .config import TIMEZONE_RE, Config, Workstation
+from .config import TIMEZONE_RE, Config, ConfigError, Workstation
 from .proxmox import PveError
+from .ssh import RemoteError
 from .plan import Plan, Step, make_plan, virgl_vga
 
 
 class ApplyError(RuntimeError):
     pass
+
+
+def refresh_bookmarks(cfg, ws, guest) -> dict:
+    """Fill the dynamic bookmark folders once after provisioning; a failure is reported, not fatal."""
+    from .config import _sources_of
+    from .opstend import apps_list
+    names = sorted({s for a in ws.apps for s in _sources_of((a.get('options') or {}).get('bookmarks', []))})
+    out = {}
+    for name in names:
+        try:
+            out[name] = guest.set_dynamic(name, apps_list(cfg.bookmark_sources[name]))
+        except (ConfigError, RemoteError) as exc:
+            out[name] = {'error': str(exc)}
+    return out
 
 
 def scoped(cfg: Config, only: str | None) -> tuple[Config, bool]:
@@ -103,6 +118,7 @@ def _run_step(cfg: Config, step: Step, pve, host, guest_factory, results: dict, 
         r = guest.provision(ws, cfg.provisioning, resolution, timezone=host_timezone(cfg, pve))
         results[ws.name] = {'browser': browser_entries(ws, r.get('kasm', [])), 'sunshine': r.get('sunshine'),
                             'renderer': r.get('renderer'), 'vulkan': r.get('vulkan')}
+        results[ws.name]['bookmarks'] = refresh_bookmarks(cfg, ws, guest)
     elif step.kind == 'kiosk_pair':
         ws = cfg.workstation(d['workstation'])
         pin = f'{secrets.randbelow(10000):04d}'
