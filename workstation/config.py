@@ -604,6 +604,15 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
 USER_RE_SOURCE = re.compile(r'^[A-Za-z0-9._@-]{1,64}$')
 
 
+def chrome_sources(app: dict) -> list[str]:
+    """Dynamic bookmark lists an app entry refers to: in its managed bookmarks and in its sets."""
+    opts = app.get('options') or {}
+    out = _sources_of(opts.get('bookmarks', []))
+    for one in opts.get('sets', []) if isinstance(opts.get('sets'), list) else []:
+        out += _sources_of(one.get('bookmarks') if isinstance(one, dict) else [])
+    return out
+
+
 def _sources_of(items: Any) -> list[str]:
     out: list[str] = []
     for item in items if isinstance(items, list) else []:
@@ -713,7 +722,7 @@ def _parse(d: dict, bao: OpenBao | None, path: str) -> Config:
                                        _str(o['username'], f'{sw}.username', USER_RE_SOURCE), _secret(o['password'], f'{sw}.password'))
     for w in workstations:
         for app in w.apps:
-            for ref in _sources_of((app.get('options') or {}).get('bookmarks', [])):
+            for ref in chrome_sources(app):
                 if ref not in sources:
                     raise ConfigError(f'{w.name}.apps[{app["id"]}]: bookmark source {ref} is not in bookmark_sources')
     macs = [i.mac for w in workstations for i in w.interfaces if i.mac]

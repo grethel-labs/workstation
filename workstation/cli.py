@@ -36,8 +36,8 @@ def emit(result: dict, fmt: str) -> None:
 
 
 def _sources(app: dict) -> list[str]:
-    from .config import _sources_of
-    return _sources_of((app.get('options') or {}).get('bookmarks', []))
+    from .config import chrome_sources
+    return chrome_sources(app)
 
 
 def state_dir(cfg) -> Path:

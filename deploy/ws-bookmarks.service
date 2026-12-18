@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh the OpsTend Apps bookmark folder of the workstations
+
+[Service]
+Type=oneshot
+# Adjust the paths to your checkout and config. The log is appended, one line of JSON per run.
+WorkingDirectory=%h/workstation
+ExecStart=/bin/sh -c 'exec ./bin/service bookmarks --config "$WS_CONFIG" --format json >> "$WS_LOG" 2>&1'
+Environment=WS_CONFIG=%h/workstation.json
+Environment=WS_LOG=%h/ws-bookmarks.log

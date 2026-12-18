@@ -64,7 +64,44 @@ Settings are Chrome policies in `/etc/opt/chrome/policies/managed/workstation.js
   `{name, source: "<list>"}`. `toplevel_name` names the single folder Chrome shows for managed bookmarks on
   the bookmark bar (Chrome allows one). The bookmark bar is switched on.
 * `policies`: further Chrome policies (name: value), e.g. `{"BrowserSignin": 0}`.
-* Policies are machine-wide: every user of the workstation sees the same managed bookmarks.
+* `bookmarks` are machine-wide (Chrome policy): every user of the workstation sees them. Put only what is for
+  everyone there. Per-person and per-group folders are `sets`, below.
+
+### Bookmark sets per person or group
+
+`options.sets` are folders for some people only. Each set is `{name, title?, bookmarks, users?, groups?}`;
+`users` are users of this workstation, `groups` are group names (a Directory group, or any group of the guest).
+Group members come from the guest's own groups plus the explicit `options.groups` map (`{"crew": ["anna", "ben"]}`).
+
+```json
+"options": {"toplevel_name": "Grethel", "bookmarks": [{"name": "OpsTend", "url": "https://opstend.example"}],
+  "groups": {"potabo": ["tgrethel"]},
+  "sets": [{"name": "potabo", "title": "Potabo", "users": ["tgrethel"], "bookmarks": [
+    {"name": "Wiki", "url": "https://wiki.potabo.de/"}]}]}
+```
+
+A set is not a policy: it is written as an ordinary folder on the bookmark bar into each member's Chrome profile
+(`~/.config/google-chrome/Default/Bookmarks`), so the user can see it, use it and sync it. The folder is marked
+(`meta_info.ws_set`); an update replaces only marked folders, the user's own bookmarks stay, and a removed set
+takes its folder away again. The file is written only while the user's Chrome is closed (a running Chrome
+would overwrite it on exit): an open Chrome is reported as `pending` and the next `apply` or `bookmarks`
+refresh writes it. Dynamic folders (`source`) work inside sets too.
+
+### Refreshing "OpsTend Apps" from a timer
+
+`deploy/ws-bookmarks.service` and `deploy/ws-bookmarks.timer` run `bin/service bookmarks` every 15 minutes
+(systemd user units; copy to `~/.config/systemd/user/`, adjust the paths, `systemctl --user enable --now ws-bookmarks.timer`).
+
+### Bookmarks and tabs on the other devices
+
+* **Floccus** (browser extension for Chrome, Firefox, Edge, Brave; the apps for iPhone/iPadOS are in Floccus's
+  own project) syncs bookmark folders over a self-hosted WebDAV (for example Nextcloud) or a Git repository, without a Google
+  account. Put the Floccus extension on the workstation (a `ExtensionInstallForcelist` policy or by hand), create
+  an account with your server and the folder to sync. Marked set folders are ordinary bookmarks, so Floccus carries them to the
+  Mac, iPhone and Windows too. Floccus syncs bookmarks, not open tabs.
+* **Tab groups** are synced by Chrome only through a Google account (Chrome sync). This is the one option for them
+  and it is not self-hosted: sign in to Chrome on each device and switch on "Tab groups" in sync settings. Without it,
+  tab groups stay on the device.
 
 ### Dynamic folder from OpsTend
 
