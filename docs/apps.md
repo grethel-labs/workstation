@@ -124,3 +124,28 @@ Prism Launcher (Flathub). The Flatpak cannot see the guest's Java, so Prism down
 needs (`AutomaticJavaDownload`); `options.memory_mib` (default 6144) is Prism's default maximum memory per
 instance, each instance may override it. Fabric, Quilt and NeoForge are installed from Prism per instance.
 Starting the game needs a Microsoft account with Minecraft: sign in once in Prism (Accounts, device code).
+
+### Minecraft instances
+
+`options.instances` creates Prism instances (once; an existing instance keeps its own settings, only missing
+files are added):
+
+```json
+{"id": "minecraft", "users": ["tgrethel"], "options": {"memory_mib": 8192, "instances": [
+  {"name": "EternityCraft", "minecraft": "26.4", "loader": "fabric", "loader_version": "0.20.1",
+   "server": "eternitycraft.de", "memory_mib": 8192,
+   "mods": [{"url": "https://cdn.modrinth.com/.../fabric-api.jar", "sha256": "..."},
+            {"path": "/usr/local/share/workstation/files/club.jar", "sha256": "..."}],
+   "shaderpacks": [{"url": "https://cdn.modrinth.com/.../Pack.zip", "sha256": "..."}],
+   "shader": "Pack.zip"}]}}
+```
+
+Mods and shader packs always carry a SHA-256 and come from an https `url` or a `path` under
+`/usr/local/share/workstation/files/` (for files without a stable link). `server` makes the game join on start.
+`shader` is written to Iris' settings. Prism installs the game, Java and the loader at the first start.
+
+## Dock and app store
+
+Each app can put a launcher into the bottom dock of the Xfce panel (`dock`: the catalog sets it for Chrome,
+VS Code, Discord, Prism and the store; `"dock": false` turns it off, `"dock": "x.desktop"` sets another).
+`app-store` installs GNOME Software with the Flathub source, so users can install Flathub apps themselves.
