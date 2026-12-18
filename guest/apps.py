@@ -7,7 +7,9 @@ validation; provision.py runs it (install first, then each app's hook and setup 
 from __future__ import annotations
 
 import re
+import time
 import urllib.parse
+import uuid
 
 ID_RE = re.compile(r'^[a-z][a-z0-9-]{1,40}$')
 USER_RE = re.compile(r'^[a-z_][a-z0-9_-]{0,30}$')
@@ -27,6 +29,10 @@ CHROME_POLICY = f'{CHROME_POLICY_DIR}/workstation.json'
 DYNAMIC_DIR = '/var/lib/workstation/dynamic'
 DYNAMIC_ID_RE = re.compile(r'^[a-z][a-z0-9-]{1,40}$')
 BOOKMARK_DEPTH, BOOKMARK_MAX = 5, 300
+PROFILE_BOOKMARKS = '.config/google-chrome/Default/Bookmarks'
+SET_MARK = 'ws_set'  # meta_info key that marks a folder this service wrote into a profile
+SET_NAME_RE = re.compile(r'^[a-z][a-z0-9-]{1,40}$')
+GROUP_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 
 CATALOG: dict[str, dict] = {
     # Google's own apt repository; the key is pinned by checksum. Works in a KasmVNC session on the
@@ -145,6 +151,10 @@ def normalize(entry: object, user_names: list[str]) -> dict:
     if options and not spec['hook']:
         raise Invalid(f'apps[{app_id}].options: this app has no options')
     spec['options'] = HOOKS[spec['hook']][0](options, f'apps[{app_id}].options') if spec['hook'] else {}
+    for one in spec['options'].get('sets', []):
+        if not set(one['users']) <= set(user_names):
+            raise Invalid(f'apps[{app_id}].options.sets[{one["name"]}]: {sorted(set(one["users"]) - set(user_names))} '
+                          'are not users of this workstation')
     return spec
 
 
@@ -187,8 +197,8 @@ def _bookmark(item: object, where: str, depth: int, count: list[int]) -> dict:
 
 
 def _chrome_options(options: dict, where: str) -> dict:
-    if not set(options) <= {'toplevel_name', 'bookmarks', 'policies'}:
-        raise Invalid(f'{where}: allowed keys toplevel_name, bookmarks, policies')
+    if not set(options) <= {'toplevel_name', 'bookmarks', 'policies', 'sets', 'groups'}:
+        raise Invalid(f'{where}: allowed keys toplevel_name, bookmarks, policies, sets, groups')
     top = options.get('toplevel_name', 'Workstation')
     if not isinstance(top, str) or not 1 <= len(top) <= 40:
         raise Invalid(f'{where}.toplevel_name: expected a short text')
@@ -200,8 +210,36 @@ def _chrome_options(options: dict, where: str) -> dict:
     if not isinstance(policies, dict) or {'ManagedBookmarks', 'BookmarkBarEnabled'} & set(policies) or not all(
             re.fullmatch(r'[A-Za-z][A-Za-z0-9]{2,80}', k) for k in policies):
         raise Invalid(f'{where}.policies: expected Chrome policy names to values (bookmarks are set by bookmarks)')
+    groups = options.get('groups', {})
+    if not isinstance(groups, dict) or len(groups) > 64 or not all(
+            GROUP_RE.fullmatch(g) and isinstance(m, list) and len(m) <= 64 and all(isinstance(u, str) and USER_RE.fullmatch(u) for u in m)
+            for g, m in groups.items()):
+        raise Invalid(f'{where}.groups: expected group names to lists of user names')
+    sets = options.get('sets', [])
+    if not isinstance(sets, list) or len(sets) > 32:
+        raise Invalid(f'{where}.sets: expected a list of at most 32 sets')
+    clean_sets = [_set(x, f'{where}.sets[{i}]', count) for i, x in enumerate(sets)]
+    if len({x['name'] for x in clean_sets}) != len(clean_sets):
+        raise Invalid(f'{where}.sets: names must be unique')
     return {'toplevel_name': top, 'bookmarks': [_bookmark(b, f'{where}.bookmarks[{i}]', 1, count) for i, b in enumerate(items)],
-            'policies': policies}
+            'policies': policies, 'sets': clean_sets, 'groups': {g: list(dict.fromkeys(m)) for g, m in groups.items()}}
+
+
+def _set(item: object, where: str, count: list[int]) -> dict:
+    """A bookmark set for persons and/or groups: {name, title?, bookmarks, users?, groups?}; written into profiles."""
+    if not isinstance(item, dict) or not {'name', 'bookmarks'} <= set(item) <= {'name', 'title', 'bookmarks', 'users', 'groups'} \
+            or not isinstance(item['name'], str) or not SET_NAME_RE.fullmatch(item['name']) \
+            or not isinstance(item['bookmarks'], list):
+        raise Invalid(f'{where}: expected {{name (like "potabo"), bookmarks, users?, groups?}}')
+    users = _list(item.get('users', []), f'{where}.users', USER_RE, 16)
+    groups = _list(item.get('groups', []), f'{where}.groups', GROUP_RE, 16)
+    if not users and not groups:
+        raise Invalid(f'{where}: a set needs users or groups (a set for everyone is a plain managed bookmark)')
+    title = item.get('title', item['name'].replace('-', ' ').title())
+    if not isinstance(title, str) or not 1 <= len(title) <= 80 or any(ord(c) < 32 for c in title):
+        raise Invalid(f'{where}.title: expected a short text')
+    return {'name': item['name'], 'title': title, 'users': users, 'groups': groups,
+            'bookmarks': [_bookmark(b, f'{where}.bookmarks[{i}]', 1, count) for i, b in enumerate(item['bookmarks'])]}
 
 
 def validate_dynamic(items: object) -> list[dict]:
@@ -232,6 +270,79 @@ def chrome_policy(options: dict, dynamic: dict[str, list[dict]]) -> dict:
     managed = [{'toplevel_name': options['toplevel_name']}] + _managed(options['bookmarks'], dynamic)
     return {'DefaultBrowserSettingEnabled': False, **options['policies'], 'BookmarkBarEnabled': True,
             'ManagedBookmarks': managed}
+
+
+# --- Bookmark sets in a user's Chrome profile -----------------------------------------------------------
+
+def sets_for_user(options: dict, user: str, members: dict[str, list[str]]) -> list[dict]:
+    """The sets of one user: named directly, or through a group (members: group -> user names)."""
+    out = []
+    for one in options.get('sets', []):
+        if user in one['users'] or any(user in members.get(g, []) for g in one['groups']):
+            out.append(one)
+    return out
+
+
+def _chrome_time() -> str:
+    return str(int((time.time() + 11644473600) * 1000000))
+
+
+def _node(item: dict, ids: list[int], dynamic: dict[str, list[dict]], now: str) -> dict:
+    ids[0] += 1
+    base = {'date_added': now, 'guid': str(uuid.uuid4()), 'id': str(ids[0])}
+    if 'url' in item:
+        return {**base, 'name': item['name'], 'type': 'url', 'url': item['url']}
+    children = item['children'] if 'children' in item else dynamic.get(item['source'], [])
+    return {**base, 'children': [_node(c, ids, dynamic, now) for c in children], 'date_modified': now, 'name': item['name'],
+            'type': 'folder'}
+
+
+def _max_id(node: object) -> int:
+    if not isinstance(node, dict):
+        return 0
+    kids = list(node.get('children', [])) + list(node.get('roots', {}).values())
+    return max([int(node['id']) if str(node.get('id', '')).isdigit() else 0] + [_max_id(k) for k in kids])
+
+
+def merge_profile_bookmarks(existing: dict | None, wanted: list[dict], dynamic: dict[str, list[dict]]) -> dict | None:
+    """Bookmarks file of a Chrome profile with the wanted sets as folders on the bookmark bar.
+
+    Folders this service wrote earlier are marked (meta_info ws_set) and are replaced; everything else is kept.
+    Returns None when nothing has to change. wanted: [{name, title, bookmarks}]."""
+    doc = existing if isinstance(existing, dict) and isinstance(existing.get('roots'), dict) else None
+    now = _chrome_time()
+    if doc is None:
+        doc = {'roots': {'bookmark_bar': {'children': [], 'date_added': now, 'date_modified': now, 'id': '1',
+                                          'name': 'Bookmarks bar', 'type': 'folder'},
+                         'other': {'children': [], 'date_added': now, 'date_modified': now, 'id': '2',
+                                   'name': 'Other bookmarks', 'type': 'folder'},
+                         'synced': {'children': [], 'date_added': now, 'date_modified': now, 'id': '3',
+                                    'name': 'Mobile bookmarks', 'type': 'folder'}}, 'version': 1}
+    bar = doc['roots'].setdefault('bookmark_bar', {'children': [], 'id': '1', 'name': 'Bookmarks bar', 'type': 'folder',
+                                                  'date_added': now, 'date_modified': now})
+    kept = [c for c in bar.get('children', []) if not (isinstance(c, dict) and SET_MARK in (c.get('meta_info') or {}))]
+    ids = [_max_id(doc)]
+    mine = []
+    for one in wanted:
+        node = _node({'name': one['title'], 'children': one['bookmarks']}, ids, dynamic, now)
+        node['meta_info'] = {SET_MARK: one['name']}
+        mine.append(node)
+    old_mine = [c for c in bar.get('children', []) if isinstance(c, dict) and SET_MARK in (c.get('meta_info') or {})]
+
+    def shape(nodes: list[dict]) -> str:
+        return repr([_strip(n) for n in nodes])
+    if shape(old_mine) == shape(mine):
+        return None
+    bar['children'] = kept + mine
+    bar['date_modified'] = now
+    doc.pop('checksum', None)  # Chrome computes it again on its next save
+    return doc
+
+
+def _strip(node: dict) -> tuple:
+    """A node without ids, guids and dates, to tell whether two folders hold the same bookmarks."""
+    return (node.get('name'), node.get('type'), node.get('url'), tuple(_strip(c) for c in node.get('children', [])),
+            tuple(sorted((node.get('meta_info') or {}).items())))
 
 
 # --- Minecraft: Prism Launcher defaults --------------------------------------------------------------

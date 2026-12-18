@@ -17,9 +17,9 @@ class ApplyError(RuntimeError):
 
 def refresh_bookmarks(cfg, ws, guest) -> dict:
     """Fill the dynamic bookmark folders once after provisioning; a failure is reported, not fatal."""
-    from .config import _sources_of
+    from .config import chrome_sources
     from .opstend import apps_list
-    names = sorted({s for a in ws.apps for s in _sources_of((a.get('options') or {}).get('bookmarks', []))})
+    names = sorted({s for a in ws.apps for s in chrome_sources(a)})
     out = {}
     for name in names:
         try:
