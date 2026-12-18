@@ -21,7 +21,9 @@ STEP_WHEN = ('change', 'always')
 MAX_STEPS, MAX_ARGV, MAX_ARG = 16, 32, 512
 SETUP_KEYS = {'run', 'as', 'when', 'timeout'}
 CUSTOM_KEYS = {'apt', 'apt_repo', 'flatpak', 'deb'}
-ENTRY_KEYS = {'id', 'users', 'options', 'setup'}
+ENTRY_KEYS = {'id', 'users', 'options', 'setup', 'dock'}
+DESKTOP_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.desktop$')
+FILE_DIR = '/usr/local/share/workstation/files'
 CHROME_POLICY_DIR = '/etc/opt/chrome/policies/managed'
 CHROME_POLICY = f'{CHROME_POLICY_DIR}/workstation.json'
 DYNAMIC_DIR = '/var/lib/workstation/dynamic'
@@ -38,16 +40,21 @@ CATALOG: dict[str, dict] = {
                      'arch': 'amd64'},
         'apt': ['google-chrome-stable'],
         'hook': 'chrome',
+        'dock': 'google-chrome.desktop',
         'setup': [
             # Without this file Chrome opens a terms dialog (AVC licence) on the first start of every profile.
             {'run': ['sh', '-c', 'mkdir -p "$HOME/.config/google-chrome" && touch "$HOME/.config/google-chrome/First Run"'],
              'as': 'user', 'when': 'change'},
             {'run': ['xdg-settings', 'set', 'default-web-browser', 'google-chrome.desktop'], 'as': 'user', 'when': 'change'}],
     },
-    'discord': {'flatpak': ['com.discordapp.Discord']},
-    'vscode': {'flatpak': ['com.visualstudio.code']},
+    'discord': {'flatpak': ['com.discordapp.Discord'], 'dock': 'com.discordapp.Discord.desktop'},
+    'vscode': {'flatpak': ['com.visualstudio.code'], 'dock': 'com.visualstudio.code.desktop'},
+    # Software store for Flathub apps (and Ubuntu packages); Flathub is set up as a system remote.
+    'app-store': {'apt': ['gnome-software', 'gnome-software-plugin-flatpak'], 'flatpak': [],
+                  'dock': 'org.gnome.Software.desktop', 'needs_flatpak': True},
     # The Flatpak sandbox cannot see the guest's Java; Prism downloads the Java each game version needs.
-    'minecraft': {'flatpak': ['org.prismlauncher.PrismLauncher'], 'hook': 'minecraft'},
+    'minecraft': {'flatpak': ['org.prismlauncher.PrismLauncher'], 'hook': 'minecraft',
+                  'dock': 'org.prismlauncher.PrismLauncher.desktop'},
 }
 
 
@@ -118,7 +125,12 @@ def normalize(entry: object, user_names: list[str]) -> dict:
     if not set(entry) <= allowed:
         raise Invalid(f'apps[{app_id}]: unknown keys {sorted(set(entry) - allowed)}; '
                       + ('a catalog app takes only users, options, setup' if base else 'allowed: ' + ', '.join(sorted(allowed))))
-    spec = {'id': app_id, 'apt': [], 'flatpak': [], 'apt_repo': None, 'deb': None, 'setup': [], 'hook': None}
+    spec = {'id': app_id, 'apt': [], 'flatpak': [], 'apt_repo': None, 'deb': None, 'setup': [], 'hook': None, 'dock': None,
+            'needs_flatpak': False}
+    if 'dock' in entry:
+        dock = entry['dock']
+        if dock is not False and not (isinstance(dock, str) and DESKTOP_RE.fullmatch(dock)):
+            raise Invalid(f'apps[{app_id}].dock: a desktop file like "app.desktop", or false')
     if base:
         spec.update({k: (list(v) if isinstance(v, list) else v) for k, v in base.items()})
     else:
@@ -139,6 +151,8 @@ def normalize(entry: object, user_names: list[str]) -> dict:
     if not set(users) <= set(user_names):
         raise Invalid(f'apps[{app_id}].users: {sorted(set(users) - set(user_names))} are not users of this workstation')
     spec['users'] = users
+    if 'dock' in entry:
+        spec['dock'] = entry['dock'] or None
     options = entry.get('options', {})
     if not isinstance(options, dict):
         raise Invalid(f'apps[{app_id}].options: expected an object')
@@ -236,19 +250,104 @@ def chrome_policy(options: dict, dynamic: dict[str, list[dict]]) -> dict:
 
 # --- Minecraft: Prism Launcher defaults --------------------------------------------------------------
 
+INSTANCE_NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9 ._-]{0,40}$')
+VERSION_RE = re.compile(r'^[0-9][0-9A-Za-z._-]{0,30}$')
+FILENAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._+-]{0,120}\.(jar|zip)$')
+SERVER_RE = re.compile(r'^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?$')
+LOADERS = {'fabric': 'net.fabricmc.fabric-loader', 'quilt': 'org.quiltmc.quilt-loader'}
+
+
+def _file(value: object, where: str) -> dict:
+    """A mod or shader pack: an https url or a path under FILE_DIR, always with a SHA-256."""
+    if not isinstance(value, dict) or not ({'sha256'} <= set(value) <= {'url', 'path', 'filename', 'sha256'}) \
+            or ('url' in value) == ('path' in value):
+        raise Invalid(f'{where}: expected sha256 and exactly one of url, path (and optionally filename)')
+    if not SHA_RE.fullmatch(str(value['sha256'])):
+        raise Invalid(f'{where}.sha256: expected 64 hex digits')
+    if 'url' in value:
+        _https(value['url'], f'{where}.url')
+        name = urllib.parse.unquote(urllib.parse.urlsplit(value['url']).path.rsplit('/', 1)[-1])
+    else:
+        path = str(value['path'])
+        if not path.startswith(FILE_DIR + '/') or '..' in path.split('/') or '\0' in path:
+            raise Invalid(f'{where}.path: expected a file under {FILE_DIR}')
+        name = path.rsplit('/', 1)[-1]
+    name = value.get('filename', name)
+    if not isinstance(name, str) or not FILENAME_RE.fullmatch(name):
+        raise Invalid(f'{where}: file name must be like pack.jar or pack.zip (set filename)')
+    return {'url': value.get('url'), 'path': value.get('path'), 'sha256': value['sha256'], 'filename': name}
+
+
+def _instance(value: object, where: str) -> dict:
+    keys = {'name', 'minecraft', 'loader', 'loader_version', 'server', 'memory_mib', 'mods', 'shaderpacks', 'shader'}
+    if not isinstance(value, dict) or not {'name', 'minecraft', 'loader', 'loader_version'} <= set(value) <= keys:
+        raise Invalid(f'{where}: expected name, minecraft, loader, loader_version (and server, memory_mib, mods, shaderpacks, shader)')
+    if not INSTANCE_NAME_RE.fullmatch(str(value['name'])) or not VERSION_RE.fullmatch(str(value['minecraft'])) \
+            or value['loader'] not in LOADERS or not VERSION_RE.fullmatch(str(value['loader_version'])):
+        raise Invalid(f'{where}: bad name, minecraft, loader (fabric, quilt) or loader_version')
+    out = {k: value[k] for k in ('name', 'minecraft', 'loader', 'loader_version')}
+    if 'server' in value:
+        if not isinstance(value['server'], str) or not SERVER_RE.fullmatch(value['server']):
+            raise Invalid(f'{where}.server: expected host or host:port')
+        out['server'] = value['server']
+    mem = value.get('memory_mib')
+    if mem is not None and (isinstance(mem, bool) or not isinstance(mem, int) or not 1024 <= mem <= 65536):
+        raise Invalid(f'{where}.memory_mib: expected 1024..65536')
+    out['memory_mib'] = mem
+    for key in ('mods', 'shaderpacks'):
+        items = value.get(key, [])
+        if not isinstance(items, list) or len(items) > 64:
+            raise Invalid(f'{where}.{key}: expected a list')
+        out[key] = [_file(i, f'{where}.{key}[{n}]') for n, i in enumerate(items)]
+    shader = value.get('shader')
+    if shader is not None and shader not in [f['filename'] for f in out['shaderpacks']]:
+        raise Invalid(f'{where}.shader: must be the file name of one of the shaderpacks')
+    out['shader'] = shader
+    return out
+
+
 def _minecraft_options(options: dict, where: str) -> dict:
-    if not set(options) <= {'memory_mib'}:
-        raise Invalid(f'{where}: allowed keys memory_mib')
+    if not set(options) <= {'memory_mib', 'instances'}:
+        raise Invalid(f'{where}: allowed keys memory_mib, instances')
     mem = options.get('memory_mib', 6144)
     if isinstance(mem, bool) or not isinstance(mem, int) or not 1024 <= mem <= 65536:
         raise Invalid(f'{where}.memory_mib: expected 1024..65536')
-    return {'memory_mib': mem}
+    items = options.get('instances', [])
+    if not isinstance(items, list) or len(items) > 16:
+        raise Invalid(f'{where}.instances: expected a list')
+    instances = [_instance(i, f'{where}.instances[{n}]') for n, i in enumerate(items)]
+    slugs = [instance_slug(i['name']) for i in instances]
+    if len(set(slugs)) != len(slugs):
+        raise Invalid(f'{where}.instances: names must be distinct')
+    return {'memory_mib': mem, 'instances': instances}
+
+
+def instance_slug(name: str) -> str:
+    return re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-')
 
 
 def prism_config_updates(options: dict) -> dict[str, str]:
     """Global Prism defaults (each instance may override): memory, Java found by itself."""
     return {'MinMemAlloc': '1024', 'MaxMemAlloc': str(options['memory_mib']), 'AutomaticJavaSwitch': 'true',
             'AutomaticJavaDownload': 'true'}
+
+
+def instance_files(inst: dict, default_mem: int) -> dict[str, str]:
+    """Text files of a Prism instance, relative to its folder (written only when the instance is new)."""
+    import json
+    cfg = ['[General]', 'ConfigVersion=1.3', 'InstanceType=OneSix', 'iconKey=default', f'name={inst["name"]}',
+           'OverrideMemory=true', 'MinMemAlloc=1024', f'MaxMemAlloc={inst["memory_mib"] or default_mem}']
+    if inst.get('server'):
+        cfg += ['JoinServerOnLaunch=true', f'JoinServerOnLaunchAddress={inst["server"]}']
+    pack = {'formatVersion': 1, 'components': [
+        {'uid': 'net.minecraft', 'version': inst['minecraft'], 'important': True},
+        {'uid': 'net.fabricmc.intermediary', 'version': inst['minecraft']},
+        {'uid': LOADERS[inst['loader']], 'version': inst['loader_version']}]}
+    return {'instance.cfg': '\n'.join(cfg) + '\n', 'mmc-pack.json': json.dumps(pack, indent=2) + '\n'}
+
+
+def iris_properties(shader: str) -> str:
+    return f'enableShaders=true\nshaderPack={shader}\n'
 
 
 HOOKS = {'chrome': (_chrome_options,), 'minecraft': (_minecraft_options,)}
