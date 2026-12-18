@@ -37,7 +37,8 @@
         {"name": "ben", "password": {"ref": "env:WS_PW_BEN"}}
       ],
       "browser": {"enabled": true, "allowed_networks": ["10.0.0.0/24"]},
-      "stream": {"enabled": true, "allowed_networks": ["10.0.0.0/24"]}
+      "stream": {"enabled": true, "allowed_networks": ["10.0.0.0/24"]},
+      "console_users": ["ben"]
     },
     {
       "name": "ws-office",

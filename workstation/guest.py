@@ -31,6 +31,7 @@ def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str 
                     'tls_cert': ws.browser.tls_cert.resolve() if ws.browser.tls_cert else None,
                     'tls_key': ws.browser.tls_key.resolve() if ws.browser.tls_key else None,
                     'mirror_console': ws.browser.mirror_console,
+                    'quality': ws.browser.quality,
                     'sign_in': ({'check': ws.browser.sign_in.check, 'user_header': ws.browser.sign_in.user_header}
                                 if ws.browser.sign_in else None)},
         'session': ws.session,
@@ -41,6 +42,8 @@ def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str 
         'tv': {'apps': ws.tv.apps, 'jellyfin_url': ws.tv.jellyfin_url} if ws.tv else None,
         'ambilight': {'wled': a.wled, 'port': a.port, 'edges': a.edges, 'bottom_gap': a.bottom_gap} if a else None,
         'cec': ws.cec,
+        'console_users': ws.console_users,
+        'follow_console': ws.follow_console,
         'stream': {'enabled': ws.stream.enabled, 'allowed_networks': ws.stream.allowed_networks},
         'source_network': prov.source_network,
         'reverse_path_filter': len(ws.interfaces) > 1,
@@ -106,6 +109,11 @@ class Guest:
         self._upload()
         return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', 'mood'],
                                      stdin=json.dumps(doc), timeout=300))
+
+    def set_console(self, user: str) -> dict:
+        """Give the GPU console to USER now (the guest ends the current console session)."""
+        self._upload()
+        return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', 'console', user], timeout=120))
 
     def set_dynamic(self, name: str, items: list[dict]) -> dict:
         """Store a dynamic bookmark list in the guest (Chrome's policy is rendered again)."""

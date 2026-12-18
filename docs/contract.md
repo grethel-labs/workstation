@@ -10,6 +10,7 @@
 | `status` | VM state, GPU profile, renderer and Vulkan device seen in the guest, browser session URLs and certificate fingerprints, the guest's addresses per interface (`addresses`), Sunshine, kiosk | 0, 1 |
 | `health` | like `status`, and judges it: OpenGL on virgl, Vulkan on Venus (venus profile), every browser session answering TLS, Sunshine running, kiosk showing the configured workstation | 0 healthy, 1 unhealthy |
 | `mood` | `--set MOOD` shows a mood of [`guest/moods.json`](../guest/moods.json) now on every running workstation (wallpaper, colours, TV launcher); a stopped VM is skipped; the next `apply` keeps it until the configured `mood` changes. An unknown mood is refused before any connection | 0, 1, 2 unknown mood |
+| `console` | `--set USER` gives the GPU console to USER now on every running workstation that lists them (`console_users`, or as console user); the current console session ends, browser sessions keep running; Sunshine's pairing stays (shared state), so Moonlight need not pair again. `apply` keeps the person who holds the console. A user no workstation lists is refused before any connection | 0, 1, 2 |
 | `destroy` | turns off a kiosk showing the VM, stops and deletes the VM with its disks; needs `--yes`; refuses a VM not tagged `workstation` | 0, 1, 2 without `--yes` |
 | `backup`, `restore`, `upgrade` | not implemented | 3 |
 

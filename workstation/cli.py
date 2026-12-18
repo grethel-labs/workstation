@@ -7,14 +7,16 @@ import os
 import sys
 from pathlib import Path
 
+from dataclasses import replace
+
 from . import apply as ops
-from .config import ConfigError, load_config
+from .config import USER_RE, ConfigError, load_config
 from .plan import describe, render
 from .proxmox import ProxmoxClient, PveError
 from .ssh import HostHelper, RemoteError, SshRunner
 
 NAME = 'workstation'
-OPERATIONS = ('validate', 'plan', 'apply', 'status', 'health', 'mood', 'bookmarks', 'backup', 'restore', 'upgrade', 'destroy')
+OPERATIONS = ('validate', 'plan', 'apply', 'status', 'health', 'mood', 'console', 'bookmarks', 'backup', 'restore', 'upgrade', 'destroy')
 OK, FAILED, INVALID, NOT_IMPLEMENTED, UNSUPPORTED = 0, 1, 2, 3, 4
 
 
@@ -88,6 +90,17 @@ def main(argv: list[str] | None = None, factories=None) -> int:
         if args.set not in palette()['moods']:
             emit({**base, 'result': 'invalid_config', 'error': f'--set: not a mood of the palette: {args.set}'}, args.format)
             return INVALID
+    if args.operation == 'console':
+        if not args.set or not USER_RE.fullmatch(args.set):
+            emit({**base, 'result': 'invalid_config', 'error': '--set: name the user who gets the console'}, args.format)
+            return INVALID
+        targets = [ws for ws in cfg.workstations if args.set in
+                   {u.name for u in ws.users if u.console} | set(ws.console_users)]
+        if not targets:
+            emit({**base, 'result': 'invalid_config', 'error': f'--set: no workstation lets {args.set} hold the console '
+                                                            f'(console_users)'}, args.format)
+            return INVALID
+        cfg = replace(cfg, workstations=targets)
     if args.operation == 'destroy' and not args.yes:
         emit({**base, 'result': 'invalid_config', 'error': 'destroy removes VMs and their disks; add --yes'}, args.format)
         return INVALID
@@ -125,6 +138,14 @@ def main(argv: list[str] | None = None, factories=None) -> int:
                 else:
                     changed[ws.name] = {'skipped': 'VM is not running'}
             emit({**base, 'result': 'applied', 'mood': args.set, 'workstations': changed}, args.format)
+            return OK
+        if args.operation == 'console':
+            changed = {}
+            for ws in cfg.workstations:
+                st = pve.vm(ws.vmid)
+                changed[ws.name] = guest(ws).set_console(args.set) if st and st.get('status') == 'running' \
+                    else {'skipped': 'VM is not running'}
+            emit({**base, 'result': 'applied', 'console': args.set, 'workstations': changed}, args.format)
             return OK
         if args.operation == 'bookmarks':
             from .opstend import apps_list

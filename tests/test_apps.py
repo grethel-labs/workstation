@@ -355,6 +355,7 @@ class AppsConfig(unittest.TestCase):
     def test_apps_and_sources_load(self):
         data = self.config(sources=self.SOURCE)
         data['workstations'][0]['users'] = [{'name': 'anna', 'password': {'ref': 'file:/tmp/p'}, 'console': True}]
+        data['workstations'][0]['console_users'] = []
         cfg = load_dict(data)
         self.assertEqual(cfg.workstations[0].apps[0]['id'], 'google-chrome')
         self.assertEqual(cfg.bookmark_sources['opstend-apps'].username, 'reader')
