@@ -374,6 +374,56 @@ class ProvisionDryRun(unittest.TestCase):
         enabled = [c['argv'] for c in self.commands() if c['argv'][:2] == ['systemctl', 'enable']]
         self.assertIn(['systemctl', 'enable', 'workstation-kasm@ben.service'], enabled)
 
+    def fake_kasm_www(self):
+        www = self.root / 'usr/share/kasmvnc/www'
+        (www / 'assets').mkdir(parents=True)
+        for name in ('index.html', 'vnc.html'):
+            (www / name).write_text('<!DOCTYPE html><html><head><title>KasmVNC</title></head><body></body></html>')
+        (www / 'package.json').write_text('{}')
+
+    def test_browser_stream_profile_wan(self):
+        # Outside the lab the browser gets H.264 at 30 frames per second (measured: 24 fps and
+        # 960x540 scaling by default); the client defaults come from a page copy served instead.
+        self.fake_kasm_www()
+        self.run_provision(document())
+        apt = [c['argv'] for c in self.commands() if c['argv'][:2] == ['apt-get', 'install']]
+        self.assertTrue(any('libavcodec62' in a and 'libswscale9' in a for a in apt))
+        index = self.read('/etc/workstation/kasm-www/index.html')
+        self.assertIn("framerate_streaming_mode:'30'", index)
+        self.assertIn("video_stream_quality:'20'", index)
+        self.assertIn("'wan-1'", index)
+        self.assertLess(index.index('<script>'), index.index('<title>'))
+        self.assertTrue((self.root / 'etc/workstation/kasm-www/package.json').is_symlink())
+        self.assertIn('httpd_directory: /etc/workstation/kasm-www', self.read('/home/ben/.vnc/kasmvnc.yaml'))
+
+    def test_browser_stream_profiles_differ(self):
+        self.fake_kasm_www()
+        for quality, fps, crf in (('lan', '60', '20'), ('mobile', '30', '15')):
+            doc = document()
+            doc['browser']['quality'] = quality
+            self.run_provision(doc)
+            index = self.read('/etc/workstation/kasm-www/index.html')
+            self.assertIn(f"framerate_streaming_mode:'{fps}'", index)
+            self.assertIn(f"video_stream_quality:'{crf}'", index)
+            self.assertIn(f"'{quality}-1'", index)
+
+    def test_browser_quality_off_leaves_kasmvnc_alone(self):
+        self.fake_kasm_www()
+        doc = document()
+        doc['browser']['quality'] = 'off'
+        self.run_provision(doc)
+        self.assertFalse(self.exists('/etc/workstation/kasm-www'))
+        self.assertNotIn('httpd_directory', self.read('/home/ben/.vnc/kasmvnc.yaml'))
+        apt = [c['argv'] for c in self.commands() if c['argv'][:2] == ['apt-get', 'install']]
+        self.assertFalse(any('libavcodec62' in a for a in apt))
+
+    def test_bad_browser_quality_refused(self):
+        doc = document()
+        doc['browser']['quality'] = 'fast'
+        p = subprocess.run([sys.executable, str(PROVISION)], input=json.dumps(doc), capture_output=True, text=True,
+                           env=dict(os.environ, WS_GUEST_ROOT=str(self.root), WS_GUEST_DRYRUN='1', WS_GUEST_CMDLOG=str(self.log)))
+        self.assertEqual(p.returncode, 2, p.stdout)
+
     def test_console_user_with_browser(self):
         doc = document()
         doc['users'][0]['browser'] = True

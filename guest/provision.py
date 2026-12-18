@@ -62,6 +62,16 @@ PINS = {
 }
 USER_RE = re.compile(r'^[a-z_][a-z0-9_-]{0,30}$')
 KASM_BASE_DISPLAY, KASM_BASE_PORT = 10, 8443
+# KasmVNC sends H.264 (software, WebCodecs) only when it finds the FFmpeg libraries; it loads them
+# by their plain names, so the links without a version are made too.
+H264_PACKAGES = ('libavcodec62', 'libavformat62', 'libavutil60', 'libswscale9')
+H264_LIBS = ('avcodec', 'avformat', 'avutil', 'swscale')
+LIB_DIR = '/usr/lib/x86_64-linux-gnu'
+# Browser stream profiles: frames per second and the H.264 quality value of KasmVNC's client (lower is
+# smaller; 20 gives about 3 Mbit/s at 30 fps). Measured against the client's default of 24 fps.
+KASM_WWW, KASM_WWW_COPY = '/usr/share/kasmvnc/www', '/etc/workstation/kasm-www'
+STREAM_PROFILES = {'lan': (60, 20), 'wan': (30, 20), 'mobile': (30, 15)}
+BROWSER_QUALITIES = ('off',) + tuple(STREAM_PROFILES)
 SUNSHINE_TCP = (47984, 47989, 48010)
 SUNSHINE_UDP = ('47998-48000', '48002', '48010')
 TLS_DIR = '/etc/workstation/tls'
@@ -301,6 +311,8 @@ def validate(doc: dict) -> dict:
     if not isinstance(doc.setdefault('reverse_path_filter', False), bool):
         raise Invalid('reverse_path_filter: expected true or false')
     doc['browser'].setdefault('mirror_console', False)
+    if doc['browser'].setdefault('quality', 'wan') not in BROWSER_QUALITIES:
+        raise Invalid('bad browser quality')
     return doc
 
 
@@ -330,6 +342,14 @@ def set_timezone(tz: str | None) -> None:
         run(['timedatectl', 'set-timezone', tz])
 
 
+def link_h264_libs() -> None:
+    for name in H264_LIBS:
+        link = Path(LIB_DIR, f'lib{name}.so')
+        versions = sorted(Path(LIB_DIR).glob(f'lib{name}.so.[0-9]*'), key=lambda f: len(f.name))
+        if versions and not link.exists():
+            link.symlink_to(versions[0].name)
+
+
 def install_packages(doc: dict | None = None) -> None:
     doc = doc or {'bundles': [], 'session': 'desktop', 'usb_remote': 'off', 'cec': False, 'ambilight': None}
     extra, flatpaks = bundles.selection(doc['bundles'], doc['session'], doc['usb_remote'] == 'usbip', doc['cec'])
@@ -343,8 +363,12 @@ def install_packages(doc: dict | None = None) -> None:
         extra = extra + ['hyperhdr']
     if (doc.get('browser') or {}).get('sign_in'):
         extra = extra + ['caddy']
+    if (doc.get('browser') or {}).get('quality', 'wan') != 'off':
+        extra = extra + list(H264_PACKAGES)
     run(['apt-get', 'update', '-q'])
     run(['apt-get', 'install', '-y', '-q', *PACKAGES, *extra])
+    if (doc.get('browser') or {}).get('quality', 'wan') != 'off' and not DRYRUN:
+        link_h264_libs()
     if doc['usb_remote'] == 'usbip':
         kernel = run(['uname', '-r']).strip()
         if kernel:
@@ -714,12 +738,50 @@ def setup_usbip(doc: dict) -> None:
     run(['modprobe', 'vhci-hcd'], check=False)
 
 
+def setup_client_defaults(quality: str) -> bool:
+    """Serve KasmVNC's page with the profile's defaults for the client's settings (once per profile
+    in a browser, so what a person changes there stays). Returns True when a file changed."""
+    source, copy = p(KASM_WWW), p(KASM_WWW_COPY)
+    if quality == 'off' or not source.is_dir():
+        return False
+    fps, crf = STREAM_PROFILES[quality]
+    marker = f'{quality}-1'
+    settings = {'video_quality': '10', 'video_stream_quality': str(crf), 'framerate': str(fps),
+                'framerate_image_mode': str(fps), 'framerate_streaming_mode': str(fps), 'gop': str(fps)}
+    if quality != 'mobile':
+        settings.update(max_video_resolution_x='1920', max_video_resolution_y='1080')
+    body = ','.join(f"{k}:'{v}'" for k, v in settings.items())
+    script = (f"<script>(function(){{try{{var m='{marker}';if(localStorage.getItem('ws_stream_profile')===m)return;"
+              f"var d={{{body}}};for(var k in d)localStorage.setItem(k,d[k]);localStorage.setItem('ws_stream_profile',m)}}"
+              f"catch(e){{}}}})();</script>")
+    copy.mkdir(parents=True, exist_ok=True)
+    changed = False
+    for entry in sorted(source.iterdir()):
+        target = copy / entry.name
+        if entry.name in ('index.html', 'vnc.html'):
+            page = entry.read_text()
+            changed |= write(f'{KASM_WWW_COPY}/{entry.name}', page.replace('<head>', '<head>' + script, 1))
+        elif not target.is_symlink() or os.readlink(target) != f'{KASM_WWW}/{entry.name}':
+            if target.is_symlink() or target.exists():
+                target.unlink()
+            target.symlink_to(f'{KASM_WWW}/{entry.name}')
+            changed = True
+    for stale in copy.iterdir():
+        if not (source / stale.name).exists():
+            stale.unlink()
+            changed = True
+    return changed
+
+
 def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = False) -> list[dict]:
     """Set up a KasmVNC session per browser user; restart a session only when something it uses changed."""
     shared = write('/etc/systemd/system/workstation-kasm@.service', KASM_UNIT) | tls_changed
     # KasmVNC adds a screen for each extra browser window. Left alone, Xfce's display daemon
     # asks about each one and may save a profile that later switches the first screen off.
     shared |= write('/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/displays.xml', DISPLAYS_XML)
+    quality = doc['browser']['quality']
+    setup_client_defaults(quality)  # read per request: no restart needed
+    httpd = f'server:\n  http:\n    httpd_directory: {KASM_WWW_COPY}\n' if quality != 'off' and p(KASM_WWW).is_dir() else ''
     run(['systemctl', 'daemon-reload'])
     sessions = []
     browser_users = [u for u in users if u['browser']] if doc['browser']['enabled'] else []
@@ -740,7 +802,8 @@ def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = F
         desktop = KASM_MIRROR_DESKTOP.format(w=w, h=h) if u.get('mirror') else KASM_DESKTOP
         changed |= write(f'{vnc}/kasmvnc.yaml', KASM_YAML.format(
             port=port, cert=cert, key=f'{TLS_DIR}/key.pem', desktop=desktop,
-            interface='  interface: 127.0.0.1\n' if gated else '', ssl='false' if gated else 'true'), 0o644, owner=name)
+            interface='  interface: 127.0.0.1\n' if gated else '', ssl='false' if gated else 'true',
+            httpd=httpd), 0o644, owner=name)
         changed |= write(f'{vnc}/xstartup', MIRROR_XSTARTUP if u.get('mirror') else XSTARTUP, 0o755, owner=name)
         changed |= write(f'{vnc}/.de-was-selected', '', 0o644, owner=name)
         run(['kasmvncpasswd', '-u', name, '-w', f'{home(name)}/.kasmpasswd'], stdin=f'{u["password"]}\n{u["password"]}\n',
@@ -1023,7 +1086,7 @@ KASM_YAML = """network:
     require_ssl: {ssl}
 desktop:
 {desktop}
-"""
+{httpd}"""
 # The header naming the person is removed first, so only the sign-in's answer can set it; a person
 # the sign-in lets in who has no session here gets 403.
 GATE_CADDYFILE = """{

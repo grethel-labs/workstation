@@ -140,6 +140,7 @@ class Access:
     tls_key: SecretRef | None = None
     mirror_console: bool = False
     sign_in: SignIn | None = None
+    quality: str = 'wan'  # browser stream profile: off, lan, wan, mobile
 
 
 @dataclass(frozen=True)
@@ -377,8 +378,11 @@ def _proxmox(value: Any) -> Proxmox:
     )
 
 
+BROWSER_QUALITIES = ('off', 'lan', 'wan', 'mobile')
+
+
 def _access(value: Any, where: str, tls: bool) -> Access:
-    optional = ({'allowed_networks', 'tls_cert', 'tls_key', 'mirror_console', 'sign_in'} if tls
+    optional = ({'allowed_networks', 'tls_cert', 'tls_key', 'mirror_console', 'sign_in', 'quality'} if tls
                 else {'allowed_networks'})
     d = _obj(value, where, {'enabled'}, optional)
     enabled = _bool(d['enabled'], f'{where}.enabled')
@@ -391,7 +395,10 @@ def _access(value: Any, where: str, tls: bool) -> Access:
         raise ConfigError(f'{where}: tls_cert and tls_key go together')
     mirror = _bool(d.get('mirror_console', False), f'{where}.mirror_console')
     sign_in = _sign_in(d['sign_in'], f'{where}.sign_in') if d.get('sign_in') is not None else None
-    return Access(enabled, nets, cert, key, mirror, sign_in)
+    quality = _str(d.get('quality', 'wan'), f'{where}.quality')
+    if quality not in BROWSER_QUALITIES:
+        raise ConfigError(f'{where}.quality: expected one of {", ".join(BROWSER_QUALITIES)}')
+    return Access(enabled, nets, cert, key, mirror, sign_in, quality)
 
 
 SIGN_IN_PATH_RE = re.compile(r'/[A-Za-z0-9._~/-]{0,200}')

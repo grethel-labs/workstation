@@ -114,6 +114,18 @@ class ConfigTest(unittest.TestCase):
         d['workstations'][0]['users'][0]['browser'] = True
         self.assertTrue(load_dict(d).workstations[0].users[0].browser)
 
+    def test_browser_quality(self):
+        self.assertEqual(load_config(ROOT / 'examples/config.json').workstations[0].browser.quality, 'wan')
+        for q in ('off', 'lan', 'wan', 'mobile'):
+            d = copy.deepcopy(EXAMPLE)
+            d['workstations'][0]['browser']['quality'] = q
+            self.assertEqual(load_dict(d).workstations[0].browser.quality, q)
+        d = copy.deepcopy(EXAMPLE)
+        d['workstations'][0]['browser']['quality'] = 'fast'
+        with self.assertRaises(ConfigError) as ctx:
+            load_dict(d)
+        self.assertIn('browser.quality', str(ctx.exception))
+
     def test_virgl_hostmem_is_zero(self):
         cfg = load_config(ROOT / 'examples/config.json')
         self.assertEqual(cfg.workstations[1].gpu.hostmem_mib, 0)
