@@ -26,6 +26,8 @@ CUSTOM_KEYS = {'apt', 'apt_repo', 'flatpak', 'deb'}
 ENTRY_KEYS = {'id', 'users', 'options', 'setup'}
 CHROME_POLICY_DIR = '/etc/opt/chrome/policies/managed'
 CHROME_POLICY = f'{CHROME_POLICY_DIR}/workstation.json'
+BITWARDEN_ID = 'nngceckbapebfimnlniiiahkandclblb'  # the Bitwarden browser extension in the Chrome Web Store
+CHROME_UPDATE_URL = 'https://clients2.google.com/service/update2/crx'
 DYNAMIC_DIR = '/var/lib/workstation/dynamic'
 DYNAMIC_ID_RE = re.compile(r'^[a-z][a-z0-9-]{1,40}$')
 BOOKMARK_DEPTH, BOOKMARK_MAX = 5, 300
@@ -197,8 +199,12 @@ def _bookmark(item: object, where: str, depth: int, count: list[int]) -> dict:
 
 
 def _chrome_options(options: dict, where: str) -> dict:
-    if not set(options) <= {'toplevel_name', 'bookmarks', 'policies', 'sets', 'groups'}:
-        raise Invalid(f'{where}: allowed keys toplevel_name, bookmarks, policies, sets, groups')
+    if not set(options) <= {'toplevel_name', 'bookmarks', 'policies', 'sets', 'groups', 'bitwarden_server'}:
+        raise Invalid(f'{where}: allowed keys toplevel_name, bookmarks, policies, sets, groups, bitwarden_server')
+    server = options.get('bitwarden_server')
+    if server is not None:
+        _https(server, f'{where}.bitwarden_server')
+        server = server.rstrip('/')
     top = options.get('toplevel_name', 'Workstation')
     if not isinstance(top, str) or not 1 <= len(top) <= 40:
         raise Invalid(f'{where}.toplevel_name: expected a short text')
@@ -208,7 +214,7 @@ def _chrome_options(options: dict, where: str) -> dict:
     count = [0]
     policies = options.get('policies', {})
     if not isinstance(policies, dict) or {'ManagedBookmarks', 'BookmarkBarEnabled'} & set(policies) or not all(
-            re.fullmatch(r'[A-Za-z][A-Za-z0-9]{2,80}', k) for k in policies):
+            re.fullmatch(r'3rdparty|[A-Za-z][A-Za-z0-9]{2,80}', k) for k in policies):
         raise Invalid(f'{where}.policies: expected Chrome policy names to values (bookmarks are set by bookmarks)')
     groups = options.get('groups', {})
     if not isinstance(groups, dict) or len(groups) > 64 or not all(
@@ -222,7 +228,7 @@ def _chrome_options(options: dict, where: str) -> dict:
     if len({x['name'] for x in clean_sets}) != len(clean_sets):
         raise Invalid(f'{where}.sets: names must be unique')
     return {'toplevel_name': top, 'bookmarks': [_bookmark(b, f'{where}.bookmarks[{i}]', 1, count) for i, b in enumerate(items)],
-            'policies': policies, 'sets': clean_sets, 'groups': {g: list(dict.fromkeys(m)) for g, m in groups.items()}}
+            'policies': policies, 'bitwarden_server': server, 'sets': clean_sets, 'groups': {g: list(dict.fromkeys(m)) for g, m in groups.items()}}
 
 
 def _set(item: object, where: str, count: list[int]) -> dict:
@@ -268,8 +274,17 @@ def _managed(items: list[dict], dynamic: dict[str, list[dict]]) -> list[dict]:
 def chrome_policy(options: dict, dynamic: dict[str, list[dict]]) -> dict:
     """Chrome managed policy: bookmark bar on, managed bookmarks (static + dynamic lists)."""
     managed = [{'toplevel_name': options['toplevel_name']}] + _managed(options['bookmarks'], dynamic)
-    return {'DefaultBrowserSettingEnabled': False, **options['policies'], 'BookmarkBarEnabled': True,
-            'ManagedBookmarks': managed}
+    policy = {'DefaultBrowserSettingEnabled': False, **options['policies'], 'BookmarkBarEnabled': True,
+              'ManagedBookmarks': managed}
+    if options.get('bitwarden_server'):
+        # The Bitwarden extension is installed by policy and starts with this server (its managed storage).
+        forced = [e for e in policy.get('ExtensionInstallForcelist', []) if not str(e).startswith(BITWARDEN_ID)]
+        policy['ExtensionInstallForcelist'] = forced + [f'{BITWARDEN_ID};{CHROME_UPDATE_URL}']
+        three = dict(policy.get('3rdparty') or {})
+        extensions = dict(three.get('extensions') or {})
+        extensions[BITWARDEN_ID] = {'environment': {'base': options['bitwarden_server']}}
+        policy['3rdparty'] = {**three, 'extensions': extensions}
+    return policy
 
 
 # --- Bookmark sets in a user's Chrome profile -----------------------------------------------------------
