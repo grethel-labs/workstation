@@ -27,7 +27,8 @@ class AppsValidation(unittest.TestCase):
         specs = appslib.validate([CHROME, {'id': 'discord'}, {'id': 'vscode'}, {'id': 'minecraft'}], USERS)
         self.assertEqual([s['id'] for s in specs], ['google-chrome', 'discord', 'vscode', 'minecraft'])
         self.assertEqual(specs[0]['users'], USERS)
-        self.assertEqual(specs[3]['options'], {'memory_mib': 6144})
+        self.assertEqual(specs[3]['options'], {'memory_mib': 6144, 'instances': []})
+        self.assertEqual(specs[0]['dock'], 'google-chrome.desktop')
         self.assertEqual(specs[1]['flatpak'], ['com.discordapp.Discord'])
 
     def test_custom_app_and_steps(self):
@@ -191,6 +192,76 @@ class AppsOnTheGuest(test_guest.ProvisionDryRun):
         proc = subprocess.run([sys.executable, str(ROOT / 'guest/provision.py'), 'dynamic', 'opstend-apps'], capture_output=True,
                               text=True, env=env, input=json.dumps([{'name': 'x', 'url': 'javascript:alert(1)'}]))
         self.assertEqual(proc.returncode, 2)
+
+SHA = 'ab' * 32
+INSTANCE = {'name': 'Eternity Craft', 'minecraft': '26.4', 'loader': 'fabric', 'loader_version': '0.20.1',
+            'server': 'eternitycraft.de', 'shader': 'Pack.zip',
+            'mods': [{'url': 'https://cdn.modrinth.com/data/x/versions/y/sodium%2B1.jar', 'sha256': SHA},
+                     {'path': '/usr/local/share/workstation/files/club.jar', 'sha256': 'cd' * 32}],
+            'shaderpacks': [{'url': 'https://cdn.modrinth.com/data/x/versions/y/Pack.zip', 'sha256': 'ef' * 32}]}
+
+
+class MinecraftInstances(test_guest.ProvisionDryRun):
+    def doc(self, inst=INSTANCE):
+        users = [{'name': 'anna', 'password': 'pw-anna-123', 'console': True, 'browser': False},
+                 {'name': 'ben', 'password': 'pw-ben-456', 'console': False, 'browser': True}]
+        return document(users=users, apps=[{'id': 'minecraft', 'users': ['ben'], 'options': {'instances': [inst]}}])
+
+    def test_instance_files_and_mods(self):
+        self.run_provision(self.doc())
+        base = '/home/ben/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher/instances/eternity-craft'
+        cfg = self.read(f'{base}/instance.cfg')
+        self.assertIn('JoinServerOnLaunchAddress=eternitycraft.de', cfg)
+        self.assertIn('name=Eternity Craft', cfg)
+        pack = json.loads(self.read(f'{base}/mmc-pack.json'))
+        self.assertEqual([c['uid'] for c in pack['components']],
+                         ['net.minecraft', 'net.fabricmc.intermediary', 'net.fabricmc.fabric-loader'])
+        self.assertEqual(pack['components'][2]['version'], '0.20.1')
+        self.assertEqual(self.read(f'{base}/minecraft/config/iris.properties'), 'enableShaders=true\nshaderPack=Pack.zip\n')
+        argv = [c['argv'] for c in self.commands()]
+        self.assertIn(['download', INSTANCE['mods'][0]['url'], f'/var/cache/workstation/files/{SHA}'], argv)
+        self.assertIn(['runuser', '-u', 'ben', '--', 'install', '-D', '-m', '0644', f'/var/cache/workstation/files/{SHA}',
+                       f'{base}/minecraft/mods/sodium+1.jar'], argv)
+        self.assertIn(['runuser', '-u', 'ben', '--', 'install', '-D', '-m', '0644', '/usr/local/share/workstation/files/club.jar',
+                       f'{base}/minecraft/mods/club.jar'], argv)
+        self.assertFalse(self.exists('/home/anna/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher/instances'))
+
+    def test_existing_instance_keeps_its_settings(self):
+        self.run_provision(self.doc())
+        cfg = '/home/ben/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher/instances/eternity-craft/instance.cfg'
+        (self.root / cfg.lstrip('/')).write_text('[General]\nname=Mine\n')
+        self.run_provision(self.doc())
+        self.assertEqual(self.read(cfg), '[General]\nname=Mine\n')
+
+    def test_rejects_bad_instances(self):
+        bad = {
+            'mod without checksum': dict(INSTANCE, mods=[{'url': 'https://e.org/a.jar'}]),
+            'mod from outside the files dir': dict(INSTANCE, mods=[{'path': '/etc/passwd', 'sha256': SHA}]),
+            'path traversal': dict(INSTANCE, mods=[{'path': '/usr/local/share/workstation/files/../../x.jar', 'sha256': SHA}]),
+            'http mod': dict(INSTANCE, mods=[{'url': 'http://e.org/a.jar', 'sha256': SHA}]),
+            'not a jar': dict(INSTANCE, mods=[{'url': 'https://e.org/a.sh', 'sha256': SHA}]),
+            'shader not in packs': dict(INSTANCE, shader='Other.zip'),
+            'unknown loader': dict(INSTANCE, loader='forge'),
+            'bad server': dict(INSTANCE, server='a b;c'),
+        }
+        for name, inst in bad.items():
+            with self.subTest(name), self.assertRaises(appslib.Invalid):
+                appslib.normalize({'id': 'minecraft', 'options': {'instances': [inst]}}, ['ben'])
+
+
+class Dock(test_guest.ProvisionDryRun):
+    def test_dock_launchers_and_store(self):
+        home = self.root / 'home/ben/.config/xfce4'
+        home.mkdir(parents=True)
+        self.run_provision(document(apps=[{'id': 'google-chrome'}, {'id': 'discord', 'dock': False}, {'id': 'vscode'},
+                                          {'id': 'app-store'}]))
+        argv = [c['argv'] for c in self.commands()]
+        dock = [a for a in argv if 'dock.py' in ' '.join(a) and a[:3] == ['runuser', '-u', 'ben']]
+        self.assertEqual(len(dock), 1)
+        self.assertEqual(dock[0][-3:], ['google-chrome.desktop', 'com.visualstudio.code.desktop', 'org.gnome.Software.desktop'])
+        self.assertIn('gnome-software', next(a for a in argv if a[:2] == ['apt-get', 'install'] and 'xfce4' in a))
+        self.assertIn(['flatpak', 'remote-add', '--system', '--if-not-exists', 'flathub', '/var/cache/workstation/flathub.flatpakrepo'], argv)
+        self.assertTrue(self.exists('/usr/local/lib/workstation/dock.py'))
 
 
 POTABO = {'name': 'potabo', 'title': 'Potabo', 'users': ['carl'], 'bookmarks': [

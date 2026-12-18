@@ -412,7 +412,7 @@ def install_packages(doc: dict | None = None) -> None:
                   f'deb [{arch}signed-by={key}] {repo["uri"]} {repo["suite"]} {repo["components"]}\n')
         extra = extra + spec['apt']
         flatpaks = flatpaks + spec['flatpak']
-    if flatpaks and 'flatpak' not in extra:
+    if (flatpaks or any(spec['needs_flatpak'] for spec in app_specs)) and 'flatpak' not in extra:
         extra = extra + ['flatpak']
     flatpaks = list(dict.fromkeys(flatpaks))
     run(['apt-get', 'update', '-q'])
@@ -423,10 +423,11 @@ def install_packages(doc: dict | None = None) -> None:
         kernel = run(['uname', '-r']).strip()
         if kernel:
             run(['apt-get', 'install', '-y', '-q', f'linux-tools-{kernel}'])
-    if flatpaks:
+    if flatpaks or any(spec['needs_flatpak'] for spec in app_specs):
         fetch_checked(bundles.FLATHUB['url'], bundles.FLATHUB['sha256'], '/var/cache/workstation/flathub.flatpakrepo')
         run(['flatpak', 'remote-add', '--system', '--if-not-exists', 'flathub', '/var/cache/workstation/flathub.flatpakrepo'])
-        run(['flatpak', 'install', '--system', '-y', '--noninteractive', 'flathub', *flatpaks])
+        if flatpaks:
+            run(['flatpak', 'install', '--system', '-y', '--noninteractive', 'flathub', *flatpaks])
     cache = '/var/cache/workstation'
     p(cache).mkdir(parents=True, exist_ok=True)
     for spec in app_specs:
@@ -594,12 +595,67 @@ def setup_apps(doc: dict) -> None:
                 cfg = f'{home(user)}/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher/prismlauncher.cfg'
                 old = p(cfg).read_text() if p(cfg).exists() else ''
                 write(cfg, ini_set(old, 'General', updates), 0o644, owner=user)
+                for inst in spec['options']['instances']:
+                    setup_instance(user, inst, spec['options']['memory_mib'])
         for i, step in enumerate(spec['setup']):
             if unchanged and step['when'] == 'change':
                 continue
             for user in spec['users'] if step['as'] == 'user' else [None]:
                 run_step(spec, i, step, user)
         write(marker, digest + '\n')
+    setup_dock(doc)
+
+
+PRISM_DATA = '.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher'
+
+
+def stage_file(item: dict) -> str:
+    """Make a checked copy of a mod or shader pack readable for the users; return its path."""
+    if item['path']:
+        if not DRYRUN:
+            digest = hashlib.sha256(p(item['path']).read_bytes()).hexdigest()
+            if digest != item['sha256']:
+                raise RuntimeError(f'{item["path"]} has checksum {digest}, expected {item["sha256"]}')
+        return item['path']
+    target = f'/var/cache/workstation/files/{item["sha256"]}'
+    if not p(target).exists():
+        fetch_checked(item['url'], item['sha256'], target)
+    p(target).chmod(0o644) if p(target).exists() else None
+    return target
+
+
+def place_file(user: str, src: str, dest: str, sha256: str) -> None:
+    """Install a file into a user's home as that user; skip when it is already there unchanged."""
+    have = run(['sha256sum', dest], user=user, check=False).split()[:1]
+    if have != [sha256]:
+        run(['install', '-D', '-m', '0644', src, dest], user=user)
+
+
+def setup_instance(user: str, inst: dict, default_mem: int) -> None:
+    """A Prism instance with loader, server, mods and shader packs. Prism installs the game, Java and
+    loader on the first start; an existing instance keeps its own settings, only missing files are added."""
+    folder = f'{home(user)}/{PRISM_DATA}/instances/{appslib.instance_slug(inst["name"])}'
+    if not p(f'{folder}/instance.cfg').exists():
+        for name, text in appslib.instance_files(inst, default_mem).items():
+            write(f'{folder}/{name}', text, 0o644, owner=user)
+    for kind, items in (('mods', inst['mods']), ('shaderpacks', inst['shaderpacks'])):
+        for item in items:
+            place_file(user, stage_file(item), f'{folder}/minecraft/{kind}/{item["filename"]}', item['sha256'])
+    if inst['shader'] and not p(f'{folder}/minecraft/config/iris.properties').exists():
+        write(f'{folder}/minecraft/config/iris.properties', appslib.iris_properties(inst['shader']), 0o644, owner=user)
+
+
+def setup_dock(doc: dict) -> None:
+    """App launchers in each user's bottom dock; runs on every apply (cheap, adds only what is missing)."""
+    specs = [s for s in doc.get('apps') or [] if s['dock']]
+    if not specs:
+        return
+    write(f'{LIB}/dock.py', (Path(__file__).resolve().parent / 'dock.py').read_text(), 0o755)
+    for user in dict.fromkeys(u for s in specs for u in s['users']):
+        files = [s['dock'] for s in specs if user in s['users']]
+        if not DRYRUN and not p(f'{home(user)}/.config/xfce4').exists():
+            continue  # the user never logged in: the panel does not exist yet; the next apply adds the launchers
+        run(['python3', '-I', f'{LIB}/dock.py', 'add', *files], user=user, check=False)
 
 
 def refresh_dynamic(name: str, items: object) -> dict:
