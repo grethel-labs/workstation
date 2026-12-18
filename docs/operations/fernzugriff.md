@@ -62,10 +62,18 @@ alles andere. RDP ist unten bewertet, aber nicht eingebaut.
 
 ### Moonlight zur Sunshine-Konsole
 
+- **Konsole wechselt mit der Person (`console_users`, `follow_console`):** Statt eines festen
+  Konsolenbenutzers dürfen mehrere Benutzer die Konsole halten, einer zur Zeit:
+  `"console_users": ["tgrethel"]` (der `console: true`-Benutzer bleibt der Start). Von Hand:
+  `bin/service console --config … --set tgrethel` (beendet die bisherige Konsolensitzung; Browser-Sitzungen
+  laufen weiter; die Kopplung mit Moonlight bleibt, Sunshines Zustand liegt gemeinsam in
+  `/var/lib/workstation/sunshine`). Mit `"follow_console": true` zeigt Moonlight pro Benutzer einen Eintrag
+  „Desktop (NAME)“; wer **seinen** Eintrag startet, bekommt die Konsole. Der erste Start schlägt dabei
+  absichtlich fehl (die Konsole wird nach 3 s umgestellt): nach etwa 20 Sekunden noch einmal verbinden.
+  Sunshines Anmeldung auf dem Mac/iPad bleibt dabei gekoppelt. Wer den Eintrag eines anderen startet,
+  nimmt diesem die Konsole weg; das ist so gewollt (die Konsole sperrt nie).
 - Zeigt **die Konsole** (den Benutzer mit `console: true`, hier `anna`), nicht die Browser-Sitzungen
-  von `ben` oder `tgrethel`. Wer Moonlight nutzen will, muss der Konsolenbenutzer sein
-  (`console: true` bei genau einem Benutzer) – oder Moonlight erst für den Alltag nutzen, wenn dieser
-  Benutzer getauscht ist.
+  von `ben` oder `tgrethel`. Wer Moonlight nutzen will, muss die Konsole halten (siehe oben).
 - Apps: Mac **Moonlight** (moonlight-stream.org, Version für macOS), iPhone/iPad **Moonlight Game
   Streaming** im App Store, Windows/Linux/Android ebenfalls Moonlight.
 - Einstellungen für Internet: 1080p, 60 fps (30 fps bei Mobilfunk), Codec H.264 (HEVC nur, wenn
@@ -97,6 +105,10 @@ Windows-App/Remmina zwingend braucht – dann als wählbare Funktion je Benutzer
 - Einen VPN-Eingang oder Port zu öffnen braucht Ihr ausdrückliches OK; das ist hier nicht geschehen.
 
 ## Nicht getestet
+
+- `follow_console` mit einem echten Moonlight-Client: getestet ist nur, dass der Eintrag (Sudo-Helfer) auf der
+  Test-VM die Konsole umstellt (eigener Eintrag Exit 0, fremder Exit 3 mit Umstellung nach 3 s) und Sunshine danach
+  beim neuen Benutzer mit dem gemeinsamen Zustand läuft. Ob Moonlight den fehlgeschlagenen Start sauber anzeigt, nicht.
 
 - Ende-zu-Ende über Heimnetz → VPS → Tunnel → Gate-Caddy (nur die Teilstrecken und die Test-VM).
 - Safari/iOS/iPadOS (WebCodecs-Dekodierung dort wurde nicht ausprobiert), echte Mobilfunkstrecken.

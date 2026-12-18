@@ -80,6 +80,13 @@ SIGN_IN_PATH_RE = re.compile(r'/[A-Za-z0-9._~/-]{0,200}')
 SIGN_IN_HOST_RE = re.compile(r'[A-Za-z0-9.-]{1,253}')
 SIGN_IN_HEADER_RE = re.compile(r'X-[A-Za-z0-9-]{1,60}')
 LIB = '/usr/local/lib/workstation'
+# Several people may hold the GPU console (one at a time). Sunshine's pairing, certificate and
+# credentials then live in one place that belongs to the current holder, so Moonlight stays paired.
+SUNSHINE_SHARED = '/var/lib/workstation/sunshine'
+CONSOLE_USERS = '/etc/workstation/console-users'
+CONSOLE_STATE = '/var/lib/workstation/console-user'
+CONSOLE_SWITCH = '/usr/local/sbin/ws-console-switch'
+LIGHTDM_CONF = '/etc/lightdm/lightdm.conf.d/50-workstation.conf'
 TV_SESSION = 'workstation-tv'
 TV_APPS = ('jellyfin', 'youtube', 'netflix', 'prime-video', 'crunchyroll', 'spotify', 'dolphin')
 HYPERHDR = {
@@ -311,6 +318,11 @@ def validate(doc: dict) -> dict:
     if not isinstance(doc.setdefault('reverse_path_filter', False), bool):
         raise Invalid('reverse_path_filter: expected true or false')
     doc['browser'].setdefault('mirror_console', False)
+    names = {u['name'] for u in users}
+    doc['console_users'] = list(doc.get('console_users') or [])
+    doc['follow_console'] = bool(doc.get('follow_console', False))
+    if not set(doc['console_users']) <= names or not all(re.fullmatch(r'[a-z_][a-z0-9_-]{0,30}', n) for n in doc['console_users']):
+        raise Invalid('console_users: expected names of users')
     if doc['browser'].setdefault('quality', 'wan') not in BROWSER_QUALITIES:
         raise Invalid('bad browser quality')
     return doc
@@ -409,6 +421,108 @@ def set_passwords(users: list[dict]) -> None:
     run(['chpasswd'], stdin=''.join(f'{u["name"]}:{u["password"]}\n' for u in users))
 
 
+def console_only(commands: str) -> str:
+    """Run commands only in the GPU console (display :0, which Xfce's autostart names :0.0), not in a browser session."""
+    return f'case $DISPLAY in :0|:0.*) {commands};; esac'
+
+
+def console_apps(holders: list[str]) -> str:
+    """Moonlight's app list: one desktop per holder. Starting another person's entry hands the console over."""
+    return json.dumps({'env': {'PATH': '$(PATH):$(HOME)/.local/bin'}, 'apps': [
+        {'name': f'Desktop ({n})', 'prep-cmd': [{'do': f'sudo -n {CONSOLE_SWITCH} {n}', 'undo': ''}],
+         'image-path': 'desktop.png'} for n in holders]}, indent=2) + '\n'
+
+
+CONSOLE_SWITCH_SCRIPT = f"""#!/bin/sh
+# written by the workstation service: a Moonlight desktop entry asks for the console (see provision.py console)
+[ "$#" = 1 ] || exit 2
+exec /usr/bin/python3 -B {LIB}/provision.py console "$1" --launch
+"""
+SUDOERS_CONSOLE = f"""# written by the workstation service: people who may hold the GPU console may hand it over
+%ws-console ALL=(root) NOPASSWD: {CONSOLE_SWITCH} *
+"""
+
+
+def setup_console_switch(holders: list[str], follow: bool) -> None:
+    """The root helper a Moonlight desktop entry calls (follow_console), and who may call it."""
+    if not follow:
+        for path in ('/etc/sudoers.d/workstation-console', CONSOLE_SWITCH):
+            if p(path).exists() and not DRYRUN:
+                p(path).unlink()
+        return
+    install_lib()  # the helper runs a root-owned copy of this program
+    run(['groupadd', '-f', 'ws-console'])
+    for name in holders:
+        run(['usermod', '-aG', 'ws-console', name])
+    write(CONSOLE_SWITCH, CONSOLE_SWITCH_SCRIPT, 0o755)
+    write('/etc/sudoers.d/workstation-console.new', SUDOERS_CONSOLE, 0o440)
+    run(['visudo', '-cf', '/etc/sudoers.d/workstation-console.new'])
+    os.replace(p('/etc/sudoers.d/workstation-console.new'), p('/etc/sudoers.d/workstation-console'))
+
+
+def switch_console(name: str, launch: bool = False) -> tuple[dict, int]:
+    """Give the GPU console to NAME. From a Moonlight entry (launch) the switch comes after the answer
+    went out and the launch fails, so Sunshine drops it; connect again once the new session is up."""
+    if not re.fullmatch(r'[a-z_][a-z0-9_-]{0,30}', name):
+        raise Invalid('bad user name')
+    allowed = p(CONSOLE_USERS).read_text().split() if p(CONSOLE_USERS).exists() else []
+    if name not in allowed:
+        raise Invalid(f'{name} may not hold the console')
+    conf = p(LIGHTDM_CONF)
+    text = conf.read_text() if conf.exists() else ''
+    m = re.search(r'^autologin-user=(\S+)$', text, re.M)
+    before = m.group(1) if m else None
+    if before == name:
+        return {'console': name, 'changed': False}, 0
+    run(['chown', '-R', f'{name}:{name}', SUNSHINE_SHARED])
+    write(LIGHTDM_CONF, re.sub(r'^autologin-user=\S+$', f'autologin-user={name}', text, flags=re.M))
+    write(CONSOLE_STATE, f'{name}\n')
+    if launch:
+        run(['systemd-run', '--on-active=3', '--unit=ws-console-switch', 'systemctl', 'restart', 'lightdm.service'])
+        return {'console': name, 'changed': True, 'from': before, 'note': 'connect again in about 20 seconds'}, 3
+    run(['systemctl', 'restart', 'lightdm.service'])
+    return {'console': name, 'changed': True, 'from': before}, 0
+
+
+def console_holders(users: list[dict], doc: dict) -> list[str]:
+    """Who may hold the GPU console: the configured console user first, then console_users."""
+    configured = next((u['name'] for u in users if u.get('console')), None)
+    return ([configured] if configured else []) + [n for n in doc.get('console_users', []) if n != configured]
+
+
+def current_console(users: list[dict], doc: dict) -> dict | None:
+    """The user who holds the console now: the last one chosen (a switch), else the configured one."""
+    holders = console_holders(users, doc)
+    if not holders:
+        return None
+    chosen = p(CONSOLE_STATE).read_text().strip() if p(CONSOLE_STATE).exists() else holders[0]
+    chosen = chosen if chosen in holders else holders[0]
+    return next(u for u in users if u['name'] == chosen)
+
+
+def sunshine_conf(name: str, multi: bool) -> str:
+    text = ('capture = x11\nencoder = software\nchannels = 2\norigin_web_ui_allowed = pc\n'
+            f'sunshine_name = {socket.gethostname() if not DRYRUN else "workstation"}\n')
+    if multi:
+        text += (f'file_state = {SUNSHINE_SHARED}/sunshine_state.json\ncert = {SUNSHINE_SHARED}/cacert.pem\n'
+                 f'pkey = {SUNSHINE_SHARED}/cakey.pem\n')
+    return text
+
+
+def prepare_shared_sunshine(current: str) -> None:
+    """One home for Sunshine's state with several console holders; carries over what the holder already has."""
+    shared = p(SUNSHINE_SHARED)
+    shared.mkdir(parents=True, exist_ok=True)
+    mine = p(f'{home(current)}/.config/sunshine')
+    for src, dst in (('sunshine_state.json', 'sunshine_state.json'), ('credentials/cacert.pem', 'cacert.pem'),
+                     ('credentials/cakey.pem', 'cakey.pem')):
+        if (mine / src).is_file() and not (shared / dst).exists():
+            (shared / dst).write_bytes((mine / src).read_bytes())
+            os.chmod(shared / dst, 0o600)
+    run(['chown', '-R', f'{current}:{current}', SUNSHINE_SHARED])
+    os.chmod(shared, 0o700)
+
+
 def sunshine_credentials(console: dict | None, doc: dict) -> None:
     """Set random admin credentials for Sunshine's local API, once.
 
@@ -420,6 +534,10 @@ def sunshine_credentials(console: dict | None, doc: dict) -> None:
         return
     name = console['name']
     run(['install', '-d', '-m', '0700', f'{home(name)}/.config/sunshine'], user=name)  # as the user: follows nothing as root
+    if len(console_holders(doc['users'], doc)) > 1:
+        # the credentials go where the shared state is; the file must name it before they are set
+        write(f'{home(name)}/.config/sunshine/sunshine.conf', sunshine_conf(name, True), 0o600, owner=name)
+        prepare_shared_sunshine(name)
     password = secrets.token_urlsafe(24)
     run(['sunshine', f'{home(name)}/.config/sunshine/sunshine.conf', '--creds', 'admin', password], user=name)
     write(creds, f'admin\n{password}\n', 0o600)
@@ -458,7 +576,7 @@ def fingerprint(cert_path: str) -> str | None:
 
 def setup_console(console: dict | None, doc: dict) -> bool:
     """Configure lightdm (and Sunshine for the console user); bring the console up, restarting it on changes."""
-    lightdm = '/etc/lightdm/lightdm.conf.d/50-workstation.conf'
+    lightdm = LIGHTDM_CONF
     tv = doc.get('session') == 'tv' and console is not None
     session = TV_SESSION if tv else 'xfce'
     if console is None:
@@ -470,25 +588,34 @@ def setup_console(console: dict | None, doc: dict) -> bool:
     run(['systemctl', 'set-default', 'graphical.target'])
     run(['systemctl', 'enable', 'lightdm.service'])
     stream = doc['stream']['enabled'] and console is not None
-    if console is not None:
-        name = console['name']
+    holders = console_holders(doc['users'], doc)
+    multi = stream and len(holders) > 1
+    for name in (holders if multi else [console['name']] if console is not None else []):
         autostart = f'{home(name)}/.config/autostart/workstation-sunshine.desktop'
         if not stream:
             changed |= remove_owned(autostart, name)
         else:
-            changed |= write(f'{home(name)}/.config/sunshine/sunshine.conf',
-                             'capture = x11\nencoder = software\nchannels = 2\norigin_web_ui_allowed = pc\n'
-                             f'sunshine_name = {socket.gethostname() if not DRYRUN else "workstation"}\n',
-                             0o600, owner=name)
+            changed |= write(f'{home(name)}/.config/sunshine/sunshine.conf', sunshine_conf(name, multi), 0o600, owner=name)
+            # With several holders the same user also has a browser session: only the console (:0) starts Sunshine.
+            run_sunshine = f'systemctl --user import-environment DISPLAY XAUTHORITY && systemctl --user restart {SUNSHINE_UNIT}'
+            if multi:
+                run_sunshine = console_only(run_sunshine)
             changed |= write(autostart,
                              '[Desktop Entry]\nType=Application\nName=Sunshine (workstation)\n'
-                             'Exec=sh -c "systemctl --user import-environment DISPLAY XAUTHORITY && '
-                             f'systemctl --user restart {SUNSHINE_UNIT}"\n'
+                             f'Exec=sh -c "{run_sunshine}"\n'
                              'X-GNOME-Autostart-enabled=true\nNoDisplay=true\n', 0o644, owner=name)
-    if tv:
-        changed |= setup_tv_session(console['name'], doc, stream)
-    elif console is not None:
-        changed |= setup_console_session(console['name'], doc.get('console_resolution', '1920x1080'), stream)
+            changed |= write(f'{home(name)}/.config/sunshine/apps.json', console_apps(holders), 0o600, owner=name) \
+                if multi and doc['follow_console'] else False
+        if tv and name == console['name']:
+            changed |= setup_tv_session(name, doc, stream)
+        elif multi or (console is not None and name == console['name']):
+            changed |= setup_console_session(name, doc.get('console_resolution', '1920x1080'), stream, multi)
+    if multi:
+        prepare_shared_sunshine(console['name'])
+        changed |= write(CONSOLE_USERS, ''.join(f'{n}\n' for n in holders))
+        setup_console_switch(holders, doc['follow_console'])
+    elif p(CONSOLE_USERS).exists() and not DRYRUN:
+        p(CONSOLE_USERS).unlink()
     # Bring the console up now instead of at the next boot; restart it only when its settings changed.
     run(['systemctl', 'restart' if changed else 'start', 'lightdm.service'])
     return stream
@@ -513,7 +640,7 @@ POWER_XML = '''<?xml version="1.0" encoding="UTF-8"?>
 '''
 
 
-def setup_console_session(name: str, resolution: str, streamed: bool) -> bool:
+def setup_console_session(name: str, resolution: str, streamed: bool, multi: bool = False) -> bool:
     """A streamed console must never lock or blank, and it uses the kiosk's resolution.
 
     A locked console switches lightdm to a greeter on another VT; the session's X server then
@@ -521,11 +648,12 @@ def setup_console_session(name: str, resolution: str, streamed: bool) -> bool:
     is streamed; without a stream the files are removed and Xfce locks as usual.
     """
     autostart = f'{home(name)}/.config/autostart'
+    # The same user's browser session must keep its size: only the console (:0) is set to the stream's.
     files = {
         f'{autostart}/light-locker.desktop': '[Desktop Entry]\nType=Application\nName=Light Locker\nHidden=true\n',
         f'{autostart}/workstation-console.desktop':
             '[Desktop Entry]\nType=Application\nName=Workstation console\n'
-            f'Exec=sh -c "xset s off -dpms; xrandr -s {resolution}"\n'
+            f'Exec=sh -c "{console_only(f"xset s off -dpms; xrandr -s {resolution}") if multi else f"xset s off -dpms; xrandr -s {resolution}"}"\n'
             'X-GNOME-Autostart-enabled=true\nNoDisplay=true\n',
         f'{home(name)}/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml': POWER_XML,
     }
@@ -544,7 +672,7 @@ def install_lib() -> bool:
     """Copy the session programs the guest runs (launcher, mood, ambilight, CEC) to a root-owned place."""
     here = Path(__file__).resolve().parent
     changed = False
-    for name, mode in (('tvhome.py', 0o755), ('mood.py', 0o644), ('moods.json', 0o644), ('ambilight.py', 0o755),
+    for name, mode in (('provision.py', 0o644), ('bundles.py', 0o644), ('tvhome.py', 0o755), ('mood.py', 0o644), ('moods.json', 0o644), ('ambilight.py', 0o755),
                        ('tvcec.py', 0o755), ('tvhome/index.html', 0o644)):
         changed |= write(f'{LIB}/{name}', (here / name).read_text(), mode)
     changed |= write('/usr/local/bin/ws-rice-session', (here / 'ws-rice-session').read_text(), 0o755)
@@ -886,7 +1014,7 @@ def gpu_report() -> dict:
 
 def apply(doc: dict) -> dict:
     users = doc['users']
-    console = next((u for u in users if u.get('console')), None)
+    console = current_console(users, doc)
     install_packages(doc)
     set_timezone(doc.get('timezone'))
     create_users(users)
@@ -987,7 +1115,8 @@ def sunshine_api():
     user, password = p('/etc/workstation/sunshine-admin').read_text().splitlines()[:2]
     conf = p('/etc/lightdm/lightdm.conf.d/50-workstation.conf').read_text()
     console = re.search(r'autologin-user=(\S+)', conf).group(1)
-    cacert = p(f'{home(console)}/.config/sunshine/credentials/cacert.pem')
+    shared = p(f'{SUNSHINE_SHARED}/cacert.pem')
+    cacert = shared if shared.exists() or p(CONSOLE_USERS).exists() else p(f'{home(console)}/.config/sunshine/credentials/cacert.pem')
     # Sunshine starts with the console session and creates its certificate on first start.
     deadline = time.monotonic() + SUNSHINE_WAIT
     while True:
@@ -1202,12 +1331,18 @@ def main(argv: list[str]) -> int:
             result = health()
         elif cmd == 'mood':
             result = mood_command(json.loads(sys.stdin.read()))
+        elif cmd == 'console' and len(argv) in (3, 4):
+            if len(argv) == 4 and argv[3] != '--launch':
+                raise Invalid('usage: provision.py console USER [--launch]')
+            result, code = switch_console(argv[2], launch=len(argv) == 4)
+            print(json.dumps(result))
+            return code
         elif cmd == 'sunshine-accept' and len(argv) == 3:
             result = sunshine_accept(sys.stdin.readline().strip(), argv[2])  # PIN on stdin: not visible in ps
         elif cmd == 'sunshine-forget' and len(argv) == 3:
             result = sunshine_forget(argv[2])
         else:
-            raise Invalid('usage: provision.py apply|mood|health|sunshine-accept NAME (PIN on stdin)|sunshine-forget NAME')
+            raise Invalid('usage: provision.py apply|mood|console USER|health|sunshine-accept NAME (PIN on stdin)|sunshine-forget NAME')
     except (Invalid, KeyError, ValueError, TypeError) as exc:
         print(json.dumps({'error': f'invalid input: {exc}'}))
         return 2

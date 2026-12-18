@@ -126,6 +126,29 @@ class ConfigTest(unittest.TestCase):
             load_dict(d)
         self.assertIn('browser.quality', str(ctx.exception))
 
+    def test_console_users(self):
+        d = copy.deepcopy(EXAMPLE)
+        w = d['workstations'][0]
+        self.assertEqual(load_dict(d).workstations[0].console_users, ['ben'])
+        self.assertFalse(load_dict(d).workstations[0].follow_console)
+        w['follow_console'] = True
+        ws = load_dict(d).workstations[0]
+        self.assertEqual((ws.console_users, ws.follow_console), (['ben'], True))
+        w['console_users'] = ['nobody']
+        with self.assertRaises(ConfigError):
+            load_dict(d)
+        w['console_users'] = []
+        with self.assertRaises(ConfigError):  # follow needs two users who may hold the console
+            load_dict(d)
+
+    def test_console_users_need_a_stream(self):
+        d = copy.deepcopy(EXAMPLE)
+        w = d['workstations'][0]
+        w['console_users'] = ['ben']
+        w['stream'] = {'enabled': False}
+        with self.assertRaises(ConfigError):
+            load_dict(d)
+
     def test_virgl_hostmem_is_zero(self):
         cfg = load_config(ROOT / 'examples/config.json')
         self.assertEqual(cfg.workstations[1].gpu.hostmem_mib, 0)

@@ -424,6 +424,84 @@ class ProvisionDryRun(unittest.TestCase):
                            env=dict(os.environ, WS_GUEST_ROOT=str(self.root), WS_GUEST_DRYRUN='1', WS_GUEST_CMDLOG=str(self.log)))
         self.assertEqual(p.returncode, 2, p.stdout)
 
+    def multi_console_document(self, follow=True):
+        return document(console_users=['ben'], follow_console=follow)
+
+    def test_console_users_prepared(self):
+        self.run_provision(self.multi_console_document())
+        self.assertEqual(self.read('/etc/workstation/console-users'), 'anna\nben\n')
+        self.assertIn('autologin-user=anna', self.read('/etc/lightdm/lightdm.conf.d/50-workstation.conf'))
+        for user in ('anna', 'ben'):
+            conf = self.read(f'/home/{user}/.config/sunshine/sunshine.conf')
+            self.assertIn('file_state = /var/lib/workstation/sunshine/sunshine_state.json', conf)
+            self.assertIn('pkey = /var/lib/workstation/sunshine/cakey.pem', conf)
+            # only the GPU console (display :0) starts Sunshine, never a browser session of the same user
+            self.assertIn('case $DISPLAY in :0|:0.*)', self.read(f'/home/{user}/.config/autostart/workstation-sunshine.desktop'))
+            self.assertIn('case $DISPLAY in :0|:0.*)', self.read(f'/home/{user}/.config/autostart/workstation-console.desktop'))
+        apps = json.loads(self.read('/home/ben/.config/sunshine/apps.json'))['apps']
+        self.assertEqual([a['name'] for a in apps], ['Desktop (anna)', 'Desktop (ben)'])
+        self.assertEqual(apps[1]['prep-cmd'][0]['do'], 'sudo -n /usr/local/sbin/ws-console-switch ben')
+        self.assertIn('%ws-console ALL=(root) NOPASSWD: /usr/local/sbin/ws-console-switch *',
+                      self.read('/etc/sudoers.d/workstation-console'))
+        self.assertIn('--launch', self.read('/usr/local/sbin/ws-console-switch'))
+        groups = [c['argv'] for c in self.commands() if c['argv'][:1] == ['usermod'] and 'ws-console' in c['argv'][2]]
+        self.assertEqual(sorted(g[-1] for g in groups), ['anna', 'ben'])
+
+    def test_without_follow_there_are_no_apps(self):
+        self.run_provision(self.multi_console_document(follow=False))
+        self.assertTrue(self.exists('/home/ben/.config/sunshine/sunshine.conf'))
+        self.assertFalse(self.exists('/home/ben/.config/sunshine/apps.json'))
+        self.assertFalse(self.exists('/etc/sudoers.d/workstation-console'))
+
+    def test_single_console_user_is_as_before(self):
+        self.run_provision(document())
+        self.assertNotIn('file_state', self.read('/home/anna/.config/sunshine/sunshine.conf'))
+        self.assertNotIn('x$DISPLAY', self.read('/home/anna/.config/autostart/workstation-sunshine.desktop'))
+        self.assertFalse(self.exists('/etc/workstation/console-users'))
+
+    def console_cmd(self, *args):
+        env = dict(os.environ, WS_GUEST_ROOT=str(self.root), WS_GUEST_DRYRUN='1', WS_GUEST_CMDLOG=str(self.log))
+        return subprocess.run([sys.executable, str(PROVISION), 'console', *args], capture_output=True, text=True, env=env)
+
+    def test_console_switch(self):
+        self.run_provision(self.multi_console_document())
+        self.log.unlink()
+        p = self.console_cmd('ben')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(json.loads(p.stdout.strip().splitlines()[-1]), {'console': 'ben', 'changed': True, 'from': 'anna'})
+        self.assertIn('autologin-user=ben', self.read('/etc/lightdm/lightdm.conf.d/50-workstation.conf'))
+        self.assertEqual(self.read('/var/lib/workstation/console-user'), 'ben\n')
+        argvs = [c['argv'] for c in self.commands()]
+        self.assertIn(['chown', '-R', 'ben:ben', '/var/lib/workstation/sunshine'], argvs)
+        self.assertIn(['systemctl', 'restart', 'lightdm.service'], argvs)
+        # the next apply keeps the person who holds the console
+        self.run_provision(self.multi_console_document())
+        self.assertIn('autologin-user=ben', self.read('/etc/lightdm/lightdm.conf.d/50-workstation.conf'))
+
+    def test_console_switch_same_user_does_nothing(self):
+        self.run_provision(self.multi_console_document())
+        self.log.unlink()
+        p = self.console_cmd('anna')
+        self.assertEqual(p.returncode, 0)
+        self.assertFalse(self.log.exists() and any(c['argv'][:2] == ['systemctl', 'restart'] for c in self.commands()))
+
+    def test_console_launch_switch_ends_the_launch(self):
+        # Started from a Moonlight desktop entry: the other person's entry switches the console after the
+        # answer went out and fails the launch (Sunshine drops it); the own entry passes.
+        self.run_provision(self.multi_console_document())
+        self.log.unlink()
+        self.assertEqual(self.console_cmd('anna', '--launch').returncode, 0)
+        p = self.console_cmd('ben', '--launch')
+        self.assertEqual(p.returncode, 3, p.stdout)
+        argvs = [c['argv'] for c in self.commands()]
+        self.assertTrue(any(a[:1] == ['systemd-run'] and 'lightdm.service' in a for a in argvs))
+        self.assertFalse(['systemctl', 'restart', 'lightdm.service'] in argvs)
+
+    def test_console_switch_refuses_others(self):
+        self.run_provision(self.multi_console_document())
+        for bad in ('carl', 'ben; id', '../x'):
+            self.assertEqual(self.console_cmd(bad).returncode, 2, bad)
+
     def test_console_user_with_browser(self):
         doc = document()
         doc['users'][0]['browser'] = True
