@@ -368,17 +368,29 @@ def validate(doc: dict) -> dict:
 
 # --- steps ----------------------------------------------------------------------------
 
+def open_url(url: str):
+    """Some download networks refuse Python's default client name; say who asks."""
+    return urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'workstation-provisioning/1.0'}),
+                                  timeout=120)  # noqa: S310 (fixed https URL)
+
+
 def fetch_checked(url: str, sha256: str, target: str) -> None:
+    """Download to a file, hashing on the way (a large package does not have to fit in memory), keep it only when
+    the checksum is the expected one."""
     if DRYRUN:
         run(['download', url, target])
         return
-    with urllib.request.urlopen(url, timeout=120) as resp:  # noqa: S310 (fixed https URL)
-        data = resp.read()
-    digest = hashlib.sha256(data).hexdigest()
-    if digest != sha256:
-        raise RuntimeError(f'{url} has checksum {digest}, expected {sha256}')
     p(target).parent.mkdir(parents=True, exist_ok=True)
-    p(target).write_bytes(data)
+    tmp = p(target).with_name(p(target).name + '.part')
+    digest = hashlib.sha256()
+    with open_url(url) as resp, open(tmp, 'wb') as out:
+        while chunk := resp.read(1 << 20):
+            digest.update(chunk)
+            out.write(chunk)
+    if digest.hexdigest() != sha256:
+        tmp.unlink()
+        raise RuntimeError(f'{url} has checksum {digest.hexdigest()}, expected {sha256}')
+    os.replace(tmp, p(target))
 
 
 def set_timezone(tz: str | None) -> None:
@@ -489,7 +501,7 @@ def install_binaries(app_specs: list[dict]) -> None:
                 run(['download', item['url'], dest])
                 write(marker, item['sha256'] + '\n')
                 continue
-            with urllib.request.urlopen(item['url'], timeout=300) as resp:  # noqa: S310 (fixed https URL)
+            with open_url(item['url']) as resp:
                 data = resp.read()
             digest = hashlib.sha256(data).hexdigest()
             if digest != item['sha256']:
