@@ -95,6 +95,19 @@ bin/service vault-password --only WS --user NAME
 
 It prints the password on stdout (not with `--format json`) and a note on stderr.
 
+Making the password needs to write into OpenBao, which the normal read role of the service must not do. Switch on the
+write permission in the app access of OpsTend (off by default); OpsTend then issues a second AppRole, the writer,
+which can only create and update below `apps/workstation/` and never delete. Put it into the configuration; only
+`vault-password` uses it:
+
+```json
+"openbao": {"url": "https://...", "tls_fingerprint": "...", "approle": {"role_id": {...}, "secret_id": {...}},
+  "writer": {"approle": {"role_id": {"ref": "file:/etc/ws/writer-role"}, "secret_id": {"ref": "file:/etc/ws/writer-secret"}}}}
+```
+
+Without the writer, `vault-password` says so instead of a bare 403. Showing a password that already exists needs only
+the read role.
+
 **Risk, read before you switch it on.** Whoever can read the OpenBao entry, or the user's Chrome profile on the VM
 disk, can open that vault. Then only the authentik sign-in (with a second factor) protects it. Use it only for people
 for whom that is acceptable and leave it off for the others.

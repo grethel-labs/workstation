@@ -17,7 +17,8 @@ sys.path.insert(0, str(ROOT / 'tests'))
 from fakepve import have_openssl  # noqa: E402
 from workstation.config import ConfigError, OpenBao, SecretRef  # noqa: E402
 
-TOKEN = 'hvs.test-token-value'
+TOKEN = 'hvs.test-token-value'  # the read role: read and list, as OpsTend's app access gives it
+WRITER = 'hvs.test-writer-token'  # the writer role: create and update below apps/workstation/ only
 
 
 class FakeBao:
@@ -46,7 +47,7 @@ class FakeBao:
 
             def do_GET(self):
                 fake.requests.append(('GET', self.path, self.headers.get('X-Vault-Token')))
-                if self.headers.get('X-Vault-Token') != TOKEN:
+                if self.headers.get('X-Vault-Token') != TOKEN:  # the writer role cannot read
                     return self.reply(403, {'errors': ['permission denied']})
                 prefix = '/v1/opstend/data/'
                 if self.path.startswith(prefix) and self.path[len(prefix):] in fake.kv:
@@ -58,9 +59,14 @@ class FakeBao:
                 fake.requests.append(('POST', self.path, body))
                 if self.path == '/v1/auth/approle/login' and body == {'role_id': 'r1', 'secret_id': 's1'}:
                     return self.reply(200, {'auth': {'client_token': TOKEN}})
-                if self.path.startswith('/v1/opstend/data/') and self.headers.get('X-Vault-Token') == TOKEN:
+                if self.path == '/v1/auth/approle/login' and body == {'role_id': 'rw', 'secret_id': 'sw'}:
+                    return self.reply(200, {'auth': {'client_token': WRITER}})
+                if (self.path.startswith('/v1/opstend/data/apps/workstation/') and self.headers.get('X-Vault-Token') == WRITER
+                        and '..' not in self.path):
                     fake.kv[self.path[len('/v1/opstend/data/'):]] = body['data']
                     return self.reply(200, {'data': {'version': 1}})
+                if self.path.startswith('/v1/opstend/data/') or self.path.startswith('/v1/opstend/metadata/'):
+                    return self.reply(403, {'errors': ['permission denied']})
                 self.reply(400, {'errors': ['invalid']})
 
         class Server(ThreadingHTTPServer):
