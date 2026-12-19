@@ -5,7 +5,7 @@ import json
 import time
 from pathlib import Path
 
-from .config import Provisioning, Workstation, palette
+from .config import Provisioning, SecretRef, Workstation, palette
 from .ssh import RemoteError, SshRunner
 
 GUEST_DIR = Path(__file__).resolve().parents[1] / 'guest'
@@ -16,6 +16,17 @@ def mood_document(mood_id: str, revision: int = 1) -> dict:
     entry = palette()['moods'][mood_id]  # KeyError for an unknown mood
     return {'version': 1, 'id': mood_id, 'labels': entry['labels'], 'colors': dict(entry['colors']),
             'motion': dict(entry['motion']), 'revision': revision}
+
+
+def _resolved(value):
+    """The apps with every secret reference read now (keys of the AI gateway); only for the document sent to the guest."""
+    if isinstance(value, SecretRef):
+        return value.resolve()
+    if isinstance(value, dict):
+        return {k: _resolved(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_resolved(v) for v in value]
+    return value
 
 
 def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str = '1920x1080',
@@ -37,7 +48,7 @@ def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str 
                                 if ws.browser.sign_in else None)},
         'session': ws.session,
         'bundles': ws.bundles,
-        'apps': ws.apps,
+        'apps': _resolved(ws.apps),
         'mood': mood_document(ws.mood) if ws.mood else None,
         'usb_remote': ws.usb.remote,
         'tv': {'apps': ws.tv.apps, 'jellyfin_url': ws.tv.jellyfin_url} if ws.tv else None,
