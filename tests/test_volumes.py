@@ -307,6 +307,19 @@ class GuestVolumes(unittest.TestCase):
         self.assertNotIn('--delete', rsync[0])
         self.assertTrue(json.loads(p.stdout.strip().splitlines()[-1])['volumes']['home']['reattached'])
 
+    def test_users_keep_the_ids_that_own_their_home(self):
+        home = self.root / 'home/anna'
+        home.mkdir(parents=True)
+        p = self.provision(document())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        add = [c for c in self.argvs() if c[0] == 'useradd' and c[-1] == 'anna'][0]
+        other = [c for c in self.argvs() if c[0] == 'useradd' and c[-1] == 'ben'][0]
+        self.assertNotIn('-u', other)
+        uid = os.stat(home).st_uid
+        if uid >= 1000:
+            self.assertEqual(add[add.index('-u') + 1], str(uid))
+            self.assertIn(['groupadd', '-g', str(os.stat(home).st_gid), 'anna'], self.argvs())
+
     def test_no_volumes_changes_nothing(self):
         p = self.provision(document())
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
@@ -319,7 +332,7 @@ class GuestVolumes(unittest.TestCase):
         p = self.provision(document(workspace={'group': 'workspace', 'projects': projects}))
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         cmds = self.argvs()
-        self.assertIn(['groupadd', '-f', 'workspace'], cmds)
+        self.assertIn(['groupadd', '-f', '-g', '2500', 'workspace'], cmds)
         for name in ('anna', 'ben', 'carl', 'wsadmin'):
             self.assertIn(['usermod', '-aG', 'workspace', name], cmds)
         self.assertIn(['chmod', '2775', '/workspace'], cmds)

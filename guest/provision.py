@@ -97,6 +97,7 @@ HYPERHDR = {
     'key_sha256': 'b471162d3a23d3ed45c181e0c946f8aa216ca752c22ff7ff421e4afcb89be533',
     'repo': 'https://awawa-dev.github.io',
 }
+WORKSPACE_GID = 2500
 GROUPS = 'render,video,input,ssl-cert'
 
 
@@ -787,7 +788,7 @@ def setup_workspace(doc: dict) -> dict:
     if ws is None:
         return {}
     group, base = ws['group'], '/workspace'
-    run(['groupadd', '-f', group])
+    run(['groupadd', '-f', '-g', str(WORKSPACE_GID), group])  # a fixed id: the files on the volume keep their group
     for u in [*(x['name'] for x in doc['users']), 'wsadmin']:
         run(['usermod', '-aG', group, u])
     p(base).mkdir(parents=True, exist_ok=True)
@@ -825,12 +826,34 @@ def setup_workspace(doc: dict) -> dict:
     return results
 
 
+def kept_ids(name: str) -> list[str]:
+    """useradd options that give a user the uid and gid that own an existing home directory (a reattached volume),
+    so the files stay theirs; nothing when there is no such directory or the ids are taken."""
+    try:
+        st = os.stat(p(home(name)))
+    except OSError:
+        return []
+    if st.st_uid < 1000 or st.st_gid < 1000 or st.st_uid >= 60000 or st.st_gid >= 60000:
+        return []
+    if not DRYRUN:
+        try:
+            pwd.getpwuid(st.st_uid)
+            return []
+        except KeyError:
+            pass
+    try:
+        run(['groupadd', '-g', str(st.st_gid), name])
+    except RuntimeError:  # the group id or name is taken: take new ids rather than another group's
+        return []
+    return ['-u', str(st.st_uid), '-g', str(st.st_gid)]
+
+
 def create_users(users: list[dict]) -> None:
     for u in users:
         if user_exists(u['name']):
             run(['usermod', '-aG', GROUPS, u['name']])
         else:
-            run(['useradd', '--create-home', '--shell', '/bin/bash', '--groups', GROUPS, u['name']])
+            run(['useradd', '--create-home', '--shell', '/bin/bash', '--groups', GROUPS, *kept_ids(u['name']), u['name']])
 
 
 def set_passwords(users: list[dict]) -> None:
