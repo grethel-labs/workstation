@@ -27,6 +27,11 @@ class ThemeParts(unittest.TestCase):
     def setUp(self):
         art.use(M)
 
+    def test_icons_for_vscode_and_minecraft(self):
+        files = art.icon_theme()
+        for name in ('com.visualstudio.code', 'org.prismlauncher.PrismLauncher'):
+            self.assertIn(f'scalable/apps/{name}.svg', files)
+
     def test_manifest_sprites_are_16x16_and_use_known_colours(self):
         for name, rows in M['sprites'].items():
             self.assertEqual({len(r) for r in rows}, {16}, name)
@@ -97,6 +102,10 @@ class Resolve(unittest.TestCase):
                             'system_theme': False})
         self.assertEqual((d['wallpaper'], d['widgets'], d['greeting'], d['dock'], d['system_theme']), (None, [], None, None, False))
 
+    def test_editor_part_defaults_on_and_switches_off(self):
+        self.assertTrue(themes.resolve({'theme': 'retro-space'})['editor'])
+        self.assertFalse(themes.resolve({'theme': 'retro-space', 'editor': False})['editor'])
+
     def test_off_values(self):
         self.assertIsNone(themes.resolve(None))
         self.assertIsNone(themes.resolve(False))
@@ -111,6 +120,7 @@ class Resolve(unittest.TestCase):
             'bad scene': ({'theme': 'retro-space', 'wallpaper': {'scene': 'beach'}}, 'wallpaper.scene'),
             'bad fps': ({'theme': 'retro-space', 'wallpaper': {'fps': 60}}, 'wallpaper.fps'),
             'bad bool': ({'theme': 'retro-space', 'system_theme': 'yes'}, 'system_theme'),
+            'bad editor': ({'theme': 'retro-space', 'editor': 'dark'}, 'editor'),
             'bad dock': ({'theme': 'retro-space', 'dock': {'apps': ['../x.desktop']}}, 'dock.apps'),
             'widgets without wallpaper': ({'theme': 'retro-space', 'wallpaper': False}, 'drawn on the theme wallpaper'),
             'unknown nested key': ({'theme': 'retro-space', 'greeting': {'art': True}}, 'unknown key art'),
@@ -266,6 +276,38 @@ class ThemeProvision(unittest.TestCase):
         rc = self.root / 'home/ben/.bashrc'
         self.assertNotIn('workstation theme', rc.read_text() if rc.exists() else '')
         self.assertFalse(self.exists('/home/ben/.local/share/workstation/theme-owned.json'))
+
+    EXT = '/home/ben/.var/app/com.visualstudio.code/data/vscode/extensions/workstation.retro-space-1.0.0'
+    SETTINGS = '/home/ben/.var/app/com.visualstudio.code/config/Code/User/settings.json'
+
+    def test_vscode_theme_and_settings_are_written(self):
+        self.run_provision(self.doc(DESK))
+        pkg = json.loads(self.read(self.EXT + '/package.json'))
+        label = pkg['contributes']['themes'][0]
+        theme = json.loads(self.read(f"{self.EXT}/{label['path'].lstrip('./')}"))
+        self.assertEqual(theme['type'], 'dark')
+        self.assertEqual(theme['colors']['editor.background'].lower(), M['palette']['void'].lower())
+        settings = json.loads(self.read(self.SETTINGS))
+        self.assertEqual(settings['workbench.colorTheme'], label['label'])
+        self.assertIn('Terminus', settings['editor.fontFamily'])
+
+    def test_a_vscode_settings_file_of_the_user_is_never_replaced(self):
+        mine = self.root / self.SETTINGS.lstrip('/')
+        mine.parent.mkdir(parents=True)
+        mine.write_text('{"editor.fontSize": 20}\n')
+        self.run_provision(self.doc(DESK))
+        self.assertEqual(mine.read_text(), '{"editor.fontSize": 20}\n')
+        self.assertTrue(self.exists(self.EXT + '/package.json'))
+        self.run_provision(document())
+        self.assertEqual(mine.read_text(), '{"editor.fontSize": 20}\n')
+        self.assertFalse(self.exists(self.EXT + '/package.json'))
+
+    def test_vscode_part_switches_off_cleanly(self):
+        self.run_provision(self.doc(DESK))
+        self.run_provision(self.doc({'theme': 'retro-space', 'editor': False}))
+        self.assertFalse(self.exists(self.EXT + '/package.json'))
+        self.assertFalse(self.exists(self.SETTINGS))
+        self.assertTrue(self.exists('/home/ben/.config/gtk-3.0/gtk.css'))
 
     def test_switching_one_part_off_removes_only_its_files(self):
         self.run_provision(self.doc(DESK))

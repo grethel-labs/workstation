@@ -1323,6 +1323,21 @@ def _remove_theme(name: str, keep: set[str]) -> bool:
     return changed
 
 
+def _seeds(name: str, desktop: dict) -> dict[str, str]:
+    """Settings files of the user that the theme only creates: not when the user has changed or made their own."""
+    raw = read_owned(f'{home(name)}/{THEME_STATE}', name)
+    try:
+        ours = json.loads(raw)['files'] if raw else {}
+    except (ValueError, KeyError):
+        ours = {}
+    out = {}
+    for path, content in themelib.user_seeds(name, desktop).items():
+        current = read_owned(path, name)
+        if current is None or _sha(current) in (_sha(content), ours.get(path)):
+            out[path] = content
+    return out
+
+
 def setup_theme(doc: dict) -> list[str]:
     """Write the theme of every themed user and take it away from users who no longer have one.
 
@@ -1340,6 +1355,7 @@ def setup_theme(doc: dict) -> list[str]:
     setup_greeter(doc, wanted)
     for name, desktop in wanted.items():
         files = themelib.user_files(name, desktop, _app_docks(doc, name))
+        files.update(_seeds(name, desktop))
         blocks = themelib.user_blocks(name, desktop)
         keep = set(files) | set(blocks)
         did = _remove_theme(name, keep)   # parts that were switched off since the last apply

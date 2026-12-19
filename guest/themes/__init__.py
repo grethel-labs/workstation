@@ -14,7 +14,7 @@ from . import art, style
 
 THEMES_DIR = Path(__file__).resolve().parent
 _CACHE: dict[str, dict] = {}
-KEYS = ('theme', 'wallpaper', 'widgets', 'greeting', 'dock', 'system_theme')
+KEYS = ('theme', 'wallpaper', 'widgets', 'greeting', 'dock', 'system_theme', 'editor')
 
 
 class Invalid(ValueError):
@@ -100,6 +100,7 @@ def resolve(raw, where: str = 'desktop') -> dict | None:
             raise Invalid(f'{where}.dock.apps: expected up to 16 desktop file names like firefox.desktop')
         out['dock'] = {'apps': apps}
     out['system_theme'] = _bool(raw.get('system_theme', d['system_theme']), f'{where}.system_theme')
+    out['editor'] = _bool(raw.get('editor', d['editor']), f'{where}.editor')
     return out
 
 
@@ -165,10 +166,25 @@ def user_files(user: str, d: dict, app_docks: list[str]) -> dict[str, str]:
             f'{home}/.gtkrc-2.0': style.gtk2_rc(m),
             f'{home}/.config/xfce4/terminal/terminalrc': style.terminalrc(m),
         })
+    if d['editor']:
+        ext = f"{home}/{VSCODE_EXT.format(name=d['theme'])}"
+        files[f'{ext}/package.json'] = style.vscode_package(m)
+        files[f'{ext}/themes/{d["theme"]}-color-theme.json'] = style.vscode_theme(m)
     if d['greeting']:
         files[f'{home}/.config/workstation/logo.txt'] = style.logo_text(m) if d['greeting']['ascii'] else '\n'
         files[f'{home}/.config/workstation/fastfetch.jsonc'] = style.fastfetch_config(m, d['greeting']['sysinfo'])
     return files
+
+
+VSCODE_EXT = '.var/app/com.visualstudio.code/data/vscode/extensions/workstation.{name}-1.0.0'
+VSCODE_SETTINGS = '.var/app/com.visualstudio.code/config/Code/User/settings.json'
+
+
+def user_seeds(user: str, d: dict) -> dict[str, str]:
+    """Files written only when the user has none (or still has ours): settings the user normally edits."""
+    if not d['editor']:
+        return {}
+    return {f'/home/{user}/{VSCODE_SETTINGS}': style.vscode_settings(load(d['theme']))}
 
 
 BLOCK_BEGIN = '# >>> workstation theme (managed block, removed when the theme is switched off) >>>'

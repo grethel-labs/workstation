@@ -20,7 +20,11 @@
   "amber": "#FFC857",
   "orange": "#FF8A3D",
   "red": "#E5484D",
-  "navy": "#2C3A7A"
+  "navy": "#2C3A7A",
+  "green": "#58C46A",
+  "leaf": "#2F7A45",
+  "brown": "#8A5A3C",
+  "earth": "#5A3A28"
  },
  "scenes": [
   "city",
@@ -49,7 +53,8 @@
   "dock": {
    "apps": null
   },
-  "system_theme": true
+  "system_theme": true,
+  "editor": true
  },
  "sprite_colors": {
   "k": "void",
@@ -65,7 +70,11 @@
   "d": "violet",
   "r": "red",
   "n": "navy",
-  "e": "deep"
+  "e": "deep",
+  "a": "green",
+  "f": "leaf",
+  "b": "brown",
+  "s": "earth"
  },
  "sprites": {
   "terminal": [
@@ -229,6 +238,42 @@
    "....kkkkkkkkk...",
    "................",
    "................"
+  ],
+  "minecraft": [
+   "................",
+   ".kkkkkkkkkkkkkk.",
+   ".kaaaafaaaafaak.",
+   ".kafaaaaaafaaak.",
+   ".kaaaaffaaaaafk.",
+   ".kafaabaaafaabk.",
+   ".kbbbbbsbbbbbbk.",
+   ".kbsbbbbbbbsbbk.",
+   ".kbbbbsbbbbbbbk.",
+   ".kbbbbbbbsbbbbk.",
+   ".kbsbbbbbbbbbsk.",
+   ".kbbbbbsbbbbbbk.",
+   ".kbbsbbbbbbsbbk.",
+   ".kbbbbbbbbbbbbk.",
+   ".kkkkkkkkkkkkkk.",
+   "................"
+  ],
+  "code": [
+   "................",
+   "kkkkkkkkkkkkkkkk",
+   "knnnnnnnnnnnnnnk",
+   "knnnnnnnnnnnnnnk",
+   "knnnnnnnnnnnnnnk",
+   "knnnnccnmccnnnnk",
+   "knnnccnnmnccnnnk",
+   "knnccnnnmnnccnnk",
+   "knccnnnmnnnnccnk",
+   "knnccnnmnnnccnnk",
+   "knnnccnmnnccnnnk",
+   "knnnnccmnccnnnnk",
+   "knnnnnnnnnnnnnnk",
+   "knnnnnnnnnnnnnnk",
+   "kkkkkkkkkkkkkkkk",
+   "................"
   ]
  },
  "icon_names": {
@@ -317,6 +362,24 @@
     "user-trash",
     "user-trash-full",
     "edittrash"
+   ]
+  ],
+  "code": [
+   "apps",
+   [
+    "com.visualstudio.code",
+    "visual-studio-code",
+    "code",
+    "vscode"
+   ]
+  ],
+  "minecraft": [
+   "apps",
+   [
+    "org.prismlauncher.PrismLauncher",
+    "prismlauncher",
+    "minecraft",
+    "minecraft-launcher"
    ]
   ]
  },
