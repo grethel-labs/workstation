@@ -155,6 +155,11 @@ class World:
                 world.calls.append(('sunshine_accept', self.ws.name, len(pin)))
                 return {'paired': name}
 
+            def moonlight_list(self):
+                world.calls.append(('moonlight_list', self.ws.name))
+                return {'console_user': 'anna', 'console_session': True, 'sunshine': True, 'clients': ['Timo Mac'],
+                        'addresses': {'eth1': ['10.10.111.78/16']}}
+
             def set_console(self, user):
                 world.consoles[self.ws.name] = user
                 return {'console': user, 'changed': True}
@@ -312,6 +317,81 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 2)
         code, out = run_cli(w, 'console', '--set', 'carla')
         self.assertEqual(code, 2)  # no workstation lets carla hold the console
+
+    def moonlight(self, w, *args, stdin=''):
+        import io as _io
+        from unittest import mock
+        with mock.patch.object(sys, 'stdin', _io.StringIO(stdin)):
+            return run_cli(w, 'moonlight', *args)
+
+    def test_moonlight_list(self):
+        w = World()
+        run_cli(w, 'apply')
+        code, out = self.moonlight(w, '--only', 'ws-games', '--list')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out['workstations']['ws-games']['clients'], ['Timo Mac'])
+        self.assertEqual(out['workstations']['ws-games']['console_user'], 'anna')
+
+    def test_moonlight_pair_takes_the_pin_from_stdin(self):
+        w = World()
+        run_cli(w, 'apply')
+        w.calls.clear()
+        code, out = self.moonlight(w, '--only', 'ws-games', '--pair', 'Timo Mac', stdin='1234\n')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(w.calls, [('sunshine_accept', 'ws-games', 4)])
+        self.assertNotIn('1234', json.dumps(out))
+
+    def test_moonlight_pair_refuses_a_bad_pin_or_name(self):
+        w = World()
+        run_cli(w, 'apply')
+        w.calls.clear()
+        self.assertEqual(self.moonlight(w, '--only', 'ws-games', '--pair', 'Timo Mac', stdin='12\n')[0], 2)
+        self.assertEqual(self.moonlight(w, '--only', 'ws-games', '--pair', 'Mac; id', stdin='1234\n')[0], 2)
+        self.assertEqual(w.calls, [])
+
+    def test_moonlight_unpair(self):
+        w = World()
+        run_cli(w, 'apply')
+        w.calls.clear()
+        code, out = self.moonlight(w, '--only', 'ws-games', '--unpair', 'Timo Mac')
+        self.assertEqual((code, w.calls), (0, [('sunshine_forget', 'ws-games', 'Timo Mac')]))
+
+    def test_moonlight_needs_one_workstation_and_one_action(self):
+        w = World()
+        run_cli(w, 'apply')
+        self.assertEqual(self.moonlight(w, '--list')[0], 2)  # --only is required
+        self.assertEqual(self.moonlight(w, '--only', 'ws-games')[0], 2)
+        self.assertEqual(self.moonlight(w, '--only', 'ws-games', '--list', '--unpair', 'x')[0], 2)
+        self.assertEqual(self.moonlight(w, '--only', 'ws-office', '--list')[0], 2)  # no stream there
+
+    def test_moonlight_error_is_shown_plainly(self):
+        w = World()
+        run_cli(w, 'apply')
+        from workstation.ssh import RemoteError
+        orig = w.factories
+
+        def failing(cfg):
+            pve, host, guest = orig(cfg)
+
+            class G(guest):
+                def moonlight_list(self):
+                    raise RemoteError('guest: Sunshine is not running: console has no session')
+            return pve, host, G
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = cli.main(['moonlight', '--only', 'ws-games', '--list', '--config', str(ROOT / 'examples/config.json'),
+                             '--format', 'json'], factories=failing)
+        self.assertEqual(code, 1)
+        self.assertIn('Sunshine is not running: console has no session', out.getvalue())
+
+    def test_health_names_console_and_sunshine(self):
+        w = World()
+        run_cli(w, 'apply')
+        w.guest_health['ws-games'] = {'console_session': False, 'sunshine': False}
+        code, out = run_cli(w, 'health')
+        self.assertEqual(code, 1)
+        self.assertIn('ws-games: console: no session', out['problems'])
+        self.assertIn('ws-games: sunshine: down', out['problems'])
 
     def test_mirror_url_scales(self):
         from workstation.apply import browser_entries
