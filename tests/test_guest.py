@@ -510,13 +510,72 @@ class ProvisionDryRun(unittest.TestCase):
         p = self.console_cmd('ben', '--launch')
         self.assertEqual(p.returncode, 3, p.stdout)
         argvs = [c['argv'] for c in self.commands()]
-        self.assertTrue(any(a[:1] == ['systemd-run'] and 'lightdm.service' in a for a in argvs))
+        self.assertTrue(any(a[:1] == ['systemd-run'] and 'console-finish' in a and a[-1] == 'ben' for a in argvs))
         self.assertFalse(['systemctl', 'restart', 'lightdm.service'] in argvs)
 
     def test_console_switch_refuses_others(self):
         self.run_provision(self.multi_console_document())
         for bad in ('carl', 'ben; id', '../x'):
             self.assertEqual(self.console_cmd(bad).returncode, 2, bad)
+
+    def one_desktop_document(self):
+        doc = document(console_users=['ben'], follow_console=True, one_desktop=True)
+        doc['browser']['mirror_console'] = False
+        return doc
+
+    def test_lib_holds_every_module_the_helper_imports(self):
+        # the root helper runs provision.py from the lib directory: a module missing there crashes every switch
+        self.run_provision(self.multi_console_document())
+        text = (ROOT / 'guest/provision.py').read_text()
+        import re as _re
+        for mod in _re.findall(r'^import (\w+) +# noqa: E402', text, _re.M):
+            self.assertTrue(self.exists(f'/usr/local/lib/workstation/{mod}.py'), mod)
+
+    def test_one_desktop_holders_get_a_mirror_session(self):
+        result = self.run_provision(self.one_desktop_document())
+        kasm = {k['user']: k for k in result['kasm']}
+        self.assertTrue(kasm['anna'].get('mirror') and kasm['ben'].get('mirror'))  # holders: the console, in the browser
+        self.assertTrue(kasm['carl'].get('mirror') is None)  # others keep their own desktop
+        self.assertIn('kasmxproxy', self.read('/home/ben/.vnc/xstartup'))
+        self.assertIn('allow_resize: false', self.read('/home/anna/.vnc/kasmvnc.yaml'))
+
+    def test_one_desktop_watcher_installed(self):
+        self.run_provision(self.one_desktop_document())
+        self.assertIn('desktop_watch.py', self.read('/etc/systemd/system/workstation-desktop-watch.service'))
+        self.assertTrue(self.exists('/usr/local/lib/workstation/desktop_watch.py'))
+        enabled = [c['argv'] for c in self.commands() if c['argv'][:2] == ['systemctl', 'enable']]
+        self.assertIn(['systemctl', 'enable', '--now', 'workstation-desktop-watch.service'], enabled)
+
+    def test_no_watcher_without_one_desktop(self):
+        self.run_provision(self.multi_console_document())
+        self.assertFalse(self.exists('/etc/systemd/system/workstation-desktop-watch.service'))
+        off = [c['argv'] for c in self.commands() if c['argv'][:2] == ['systemctl', 'disable']]
+        self.assertIn(['systemctl', 'disable', '--now', 'workstation-desktop-watch.service'], off)
+
+    def test_stream_guard_refuses_another_person(self):
+        self.run_provision(self.one_desktop_document())
+        (self.root / 'run').mkdir(exist_ok=True)
+        (self.root / 'run/workstation-sunshine-busy').write_text('')  # dry-run stand-in for an active Moonlight stream
+        self.log.unlink()
+        for args in (('ben',), ('ben', '--launch')):
+            p = self.console_cmd(*args)
+            self.assertEqual(p.returncode, 1, p.stdout)
+            self.assertIn('anna streams right now', p.stdout)
+        self.assertIn('autologin-user=anna', self.read('/etc/lightdm/lightdm.conf.d/50-workstation.conf'))
+        self.assertEqual(self.console_cmd('anna', '--launch').returncode, 0)  # the holder's own entry passes
+        forced = self.console_cmd('ben', '--force')
+        self.assertEqual(forced.returncode, 0, forced.stdout)
+        self.assertIn('autologin-user=ben', self.read('/etc/lightdm/lightdm.conf.d/50-workstation.conf'))
+
+    def test_console_finish_switches_after_the_launch(self):
+        self.run_provision(self.one_desktop_document())
+        self.log.unlink()
+        env = dict(os.environ, WS_GUEST_ROOT=str(self.root), WS_GUEST_DRYRUN='1', WS_GUEST_CMDLOG=str(self.log))
+        p = subprocess.run([sys.executable, str(PROVISION), 'console-finish', 'ben'], capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('autologin-user=ben', self.read('/etc/lightdm/lightdm.conf.d/50-workstation.conf'))
+        argvs = [c['argv'] for c in self.commands()]
+        self.assertIn(['systemctl', 'restart', 'lightdm.service'], argvs)
 
     def test_console_watchdog_installed_with_a_stream(self):
         self.run_provision(document())
@@ -911,6 +970,88 @@ class MoonlightGuestTest(unittest.TestCase):
         with mock.patch.object(self.mod, 'run', self.fake_run('c2 1002 tgrethel - -\n', False)):
             out = self.mod.health()
         self.assertEqual((out['console_user'], out['console_session']), ('tgrethel', False))
+
+
+class OneDesktopModuleTest(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('ws_provision_od', PROVISION)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.mod.ROOT = str(self.root)
+        self.mod.GRACE_SECONDS = 3
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_busy_state_from_serverinfo(self):
+        class Resp:
+            def __init__(self, text):
+                self.text = text
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return self.text.encode()
+        for state, expected in (('SUNSHINE_SERVER_BUSY', True), ('SUNSHINE_SERVER_FREE', False)):
+            with mock.patch.object(self.mod.urllib.request, 'urlopen', lambda *a, **k: Resp(f'<root><state>{state}</state></root>')):
+                self.assertEqual(self.mod.sunshine_busy(), expected)
+        with mock.patch.object(self.mod.urllib.request, 'urlopen', side_effect=OSError('refused')):
+            self.assertFalse(self.mod.sunshine_busy())  # Sunshine down: nobody is streaming
+
+    def test_graceful_end_asks_the_apps_first(self):
+        calls = []
+        sessions = ['c3 1002 tgrethel seat0 tty7\n', '']  # gone after the logout request
+
+        def run(argv, stdin=None, check=True, user=None):
+            calls.append(argv)
+            if argv[:2] == ['loginctl', 'list-sessions']:
+                return sessions[0] if len(calls) < 4 else sessions[1]
+            return ''
+        with mock.patch.object(self.mod, 'run', run), mock.patch('time.sleep'):
+            self.mod.end_console_session('tgrethel')
+        logout = next(c for c in calls if 'xfce4-session-logout' in c)
+        self.assertIn('DISPLAY=:0', logout)
+        self.assertIn('--logout', logout)
+        self.assertFalse(any(c[:2] == ['loginctl', 'terminate-session'] for c in calls))
+
+    def test_graceful_end_terminates_after_the_grace_period(self):
+        calls = []
+
+        def run(argv, stdin=None, check=True, user=None):
+            calls.append(argv)
+            return 'c3 1002 tgrethel seat0 tty7\n' if argv[:2] == ['loginctl', 'list-sessions'] else ''
+        clock = iter(range(0, 1000, 2))
+        with mock.patch.object(self.mod, 'run', run), mock.patch('time.sleep'), \
+                mock.patch.object(self.mod.time, 'monotonic', lambda: next(clock)):
+            self.mod.end_console_session('tgrethel')
+        self.assertIn(['loginctl', 'terminate-session', 'c3'], calls)
+
+    def test_browser_login_lines(self):
+        ok = 'websocket 3: 127.0.0.1 127.0.0.1 - "GET / HTTP/1.1" 200 3500'
+        self.assertTrue(self.mod.is_browser_login(ok))
+        self.assertTrue(self.mod.is_browser_login('x "GET /?resize=scale HTTP/1.1" 200 12'))
+        self.assertFalse(self.mod.is_browser_login('x "GET /assets/a.js HTTP/1.1" 200 12'))
+        self.assertFalse(self.mod.is_browser_login('x "GET / HTTP/1.1" 401 158'))  # not signed in: no login
+
+    def test_browser_login_gives_the_console_to_that_person(self):
+        switched = []
+        with mock.patch.object(self.mod, 'switch_console', lambda name, **kw: switched.append(name) or ({}, 0)):
+            self.mod.browser_login('ben')
+        self.assertEqual(switched, ['ben'])
+
+    def test_browser_login_refused_by_the_guard_is_only_logged(self):
+        def refuse(name, **kw):
+            raise RuntimeError('anna streams right now')
+        with mock.patch.object(self.mod, 'switch_console', refuse), redirect_stdout(io.StringIO()) as out:
+            self.mod.browser_login('ben')
+        self.assertIn('anna streams right now', out.getvalue())
 
 
 class SunshineAcceptTest(unittest.TestCase):

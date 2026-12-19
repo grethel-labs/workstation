@@ -75,6 +75,7 @@ def main(argv: list[str] | None = None, factories=None) -> int:
     parser.add_argument('--delete-volumes', action='store_true',
                         help='destroy: also delete the data volumes (otherwise they are kept with a holder VM)')
     parser.add_argument('--user', metavar='NAME', help='vault-password: the user whose master password is shown')
+    parser.add_argument('--force', action='store_true', help='console: switch even while the holder streams with Moonlight')
     parser.add_argument('--set', metavar='MOOD', help='mood: the mood to show now (an id of guest/moods.json)')
     args = parser.parse_args(argv)
     base = {'operation': args.operation, 'service': NAME}
@@ -203,7 +204,7 @@ def main(argv: list[str] | None = None, factories=None) -> int:
             changed = {}
             for ws in cfg.workstations:
                 st = pve.vm(ws.vmid)
-                changed[ws.name] = guest(ws).set_console(args.set) if st and st.get('status') == 'running' \
+                changed[ws.name] = guest(ws).set_console(args.set, args.force) if st and st.get('status') == 'running' \
                     else {'skipped': 'VM is not running'}
             emit({**base, 'result': 'applied', 'console': args.set, 'workstations': changed}, args.format)
             return OK

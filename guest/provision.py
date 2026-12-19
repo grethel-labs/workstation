@@ -355,6 +355,7 @@ def validate(doc: dict) -> dict:
     names = {u['name'] for u in users}
     doc['console_users'] = list(doc.get('console_users') or [])
     doc['follow_console'] = bool(doc.get('follow_console', False))
+    doc['one_desktop'] = bool(doc.get('one_desktop', False))
     if not set(doc['console_users']) <= names or not all(re.fullmatch(r'[a-z_][a-z0-9_-]{0,30}', n) for n in doc['console_users']):
         raise Invalid('console_users: expected names of users')
     try:
@@ -970,9 +971,72 @@ def setup_console_switch(holders: list[str], follow: bool) -> None:
     os.replace(p('/etc/sudoers.d/workstation-console.new'), p('/etc/sudoers.d/workstation-console'))
 
 
-def switch_console(name: str, launch: bool = False) -> tuple[dict, int]:
-    """Give the GPU console to NAME. From a Moonlight entry (launch) the switch comes after the answer
-    went out and the launch fails, so Sunshine drops it; connect again once the new session is up."""
+GRACE_SECONDS = 10  # what a person's apps get to close before the session is ended
+CONSOLE_LOCK = '/run/workstation-console.lock'
+SERVERINFO = 'http://127.0.0.1:47989/serverinfo'
+
+
+def sunshine_busy() -> bool:
+    """True while someone streams the console with Moonlight (Sunshine reports it in /serverinfo)."""
+    if DRYRUN:
+        return p('/run/workstation-sunshine-busy').exists()
+    try:
+        with urllib.request.urlopen(SERVERINFO, timeout=3) as resp:
+            text = resp.read().decode('utf-8', 'replace')
+    except (OSError, ValueError):
+        return False  # Sunshine is down: nobody streams
+    m = re.search(r'<state>(\w+)</state>', text)
+    return bool(m and m.group(1) == 'SUNSHINE_SERVER_BUSY')
+
+
+def seat_session_id(name: str) -> str | None:
+    for line in run(['loginctl', 'list-sessions', '--no-legend'], check=False).splitlines():
+        cols = line.split()
+        if len(cols) >= 4 and cols[2] == name and cols[3] == 'seat0':
+            return cols[0]
+    return None
+
+
+def end_console_session(name: str) -> None:
+    """Close NAME's console session the way a person would: the apps are asked first and get GRACE_SECONDS
+    to save; only a session still there after that is ended."""
+    sid = seat_session_id(name)
+    if sid is None:
+        return
+    run(['runuser', '-u', name, '--', 'env', 'DISPLAY=:0', f'XAUTHORITY={home(name)}/.Xauthority',
+         'xfce4-session-logout', '--logout', '--fast'], check=False)
+    deadline = time.monotonic() + GRACE_SECONDS
+    while time.monotonic() < deadline:
+        if seat_session_id(name) is None:
+            return
+        time.sleep(0.5)
+    run(['loginctl', 'terminate-session', sid], check=False)
+
+
+def finish_switch(name: str) -> dict:
+    """The hand-over itself: end the old holder's session, move the shared Sunshine state, restart lightdm.
+    The lock keeps the watchdog from seeing the gap as an outage."""
+    import fcntl
+    conf = p(LIGHTDM_CONF)
+    text = conf.read_text() if conf.exists() else ''
+    m = re.search(r'^autologin-user=(\S+)$', text, re.M)
+    before = m.group(1) if m else None
+    p(CONSOLE_LOCK).parent.mkdir(parents=True, exist_ok=True)
+    with open(p(CONSOLE_LOCK), 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if before and before != name:
+            end_console_session(before)
+        run(['chown', '-R', f'{name}:{name}', SUNSHINE_SHARED])
+        write(LIGHTDM_CONF, re.sub(r'^autologin-user=\S+$', f'autologin-user={name}', text, flags=re.M))
+        write(CONSOLE_STATE, f'{name}\n')
+        run(['systemctl', 'restart', 'lightdm.service'])
+    return {'console': name, 'changed': before != name, 'from': before}
+
+
+def switch_console(name: str, launch: bool = False, force: bool = False) -> tuple[dict, int]:
+    """Give the GPU console to NAME. While the holder streams with Moonlight another person is refused
+    (force overrides). From a Moonlight entry (launch) the switch comes after the answer went out and the
+    launch fails, so Sunshine drops it; connect again once the new session is up."""
     if not re.fullmatch(r'[a-z_][a-z0-9_-]{0,30}', name):
         raise Invalid('bad user name')
     allowed = p(CONSOLE_USERS).read_text().split() if p(CONSOLE_USERS).exists() else []
@@ -984,14 +1048,57 @@ def switch_console(name: str, launch: bool = False) -> tuple[dict, int]:
     before = m.group(1) if m else None
     if before == name:
         return {'console': name, 'changed': False}, 0
-    run(['chown', '-R', f'{name}:{name}', SUNSHINE_SHARED])
-    write(LIGHTDM_CONF, re.sub(r'^autologin-user=\S+$', f'autologin-user={name}', text, flags=re.M))
-    write(CONSOLE_STATE, f'{name}\n')
+    if not force and before and sunshine_busy():
+        raise RuntimeError(f'{before} streams right now; end that stream first or use --force')
     if launch:
-        run(['systemd-run', '--on-active=3', '--unit=ws-console-switch', 'systemctl', 'restart', 'lightdm.service'])
+        run(['systemd-run', '--on-active=3', '--unit=ws-console-switch', 'python3', '-B', f'{LIB}/provision.py',
+             'console-finish', name])
         return {'console': name, 'changed': True, 'from': before, 'note': 'connect again in about 20 seconds'}, 3
-    run(['systemctl', 'restart', 'lightdm.service'])
-    return {'console': name, 'changed': True, 'from': before}, 0
+    return finish_switch(name), 0
+
+
+def is_browser_login(line: str) -> bool:
+    """A KasmVNC log line for the page load of a signed-in person (static assets and refusals do not count)."""
+    return bool(re.search(r'"GET /(\?[^ ]*)? HTTP/1\.[01]" 200', line))
+
+
+def browser_login(name: str) -> None:
+    """A person opened their browser desktop: the console is theirs now (the latest login wins)."""
+    try:
+        result, _ = switch_console(name)
+        print(f'browser login of {name}: {result}', flush=True)
+    except RuntimeError as exc:
+        print(f'browser login of {name}: {exc}', flush=True)  # the guard: that stream is not interrupted
+    except Invalid as exc:
+        print(f'browser login of {name}: {exc}', flush=True)
+
+
+DESKTOP_WATCH_UNIT = f"""[Unit]
+Description=The latest browser login takes the console (workstation)
+After=lightdm.service
+
+[Service]
+ExecStart=/usr/bin/python3 -B {LIB}/desktop_watch.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def setup_desktop_watch(enabled: bool) -> None:
+    unit = '/etc/systemd/system/workstation-desktop-watch.service'
+    if not enabled:
+        run(['systemctl', 'disable', '--now', 'workstation-desktop-watch.service'], check=False)
+        if p(unit).exists() and not DRYRUN:
+            p(unit).unlink()
+        return
+    install_lib()
+    if write(unit, DESKTOP_WATCH_UNIT):
+        run(['systemctl', 'daemon-reload'])
+    run(['systemctl', 'enable', '--now', 'workstation-desktop-watch.service'])
+    run(['systemctl', 'restart', 'workstation-desktop-watch.service'])  # a new program version
 
 
 def console_holders(users: list[dict], doc: dict) -> list[str]:
@@ -1127,6 +1234,7 @@ def setup_console(console: dict | None, doc: dict) -> bool:
     elif p(CONSOLE_USERS).exists() and not DRYRUN:
         p(CONSOLE_USERS).unlink()
     setup_console_watch(stream)
+    setup_desktop_watch(multi and doc['follow_console'] and doc['one_desktop'] and doc['browser']['enabled'])
     # Bring the console up now instead of at the next boot; restart it only when its settings changed.
     run(['systemctl', 'restart' if changed else 'start', 'lightdm.service'])
     return stream
@@ -1183,7 +1291,8 @@ def install_lib() -> bool:
     """Copy the session programs the guest runs (launcher, mood, ambilight, CEC) to a root-owned place."""
     here = Path(__file__).resolve().parent
     changed = False
-    for name, mode in (('provision.py', 0o644), ('bundles.py', 0o644), ('console_watch.py', 0o755), ('tvhome.py', 0o755), ('mood.py', 0o644), ('moods.json', 0o644), ('ambilight.py', 0o755),
+    for name, mode in (('provision.py', 0o644), ('bundles.py', 0o644), ('apps.py', 0o644), ('volumes.py', 0o644),
+                       ('console_watch.py', 0o755), ('desktop_watch.py', 0o755), ('tvhome.py', 0o755), ('mood.py', 0o644), ('moods.json', 0o644), ('ambilight.py', 0o755),
                        ('themes.py', 0o644), ('retro_desktop.py', 0o755), ('tvcec.py', 0o755), ('tvhome/index.html', 0o644)):
         changed |= write(f'{LIB}/{name}', (here / name).read_text(), mode)
     changed |= write('/usr/local/bin/ws-rice-session', (here / 'ws-rice-session').read_text(), 0o755)
@@ -1478,7 +1587,13 @@ def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = F
     browser_users = [u for u in users if u['browser']] if doc['browser']['enabled'] else []
     console = next((u for u in users if u.get('console')), None)
     mirror = doc['browser']['enabled'] and doc['browser'].get('mirror_console') and console is not None
-    if mirror and console not in browser_users:
+    if doc['browser']['enabled'] and doc.get('one_desktop'):
+        # one desktop per holder: their browser shows the console, a second desktop would be a second instance
+        held = set(console_holders(users, doc))
+        browser_users = [dict(u, mirror=True) if u['name'] in held else u for u in browser_users]
+        browser_users += [dict(u, mirror=True) for u in users if u['name'] in held and u not in browser_users
+                          and not any(b['name'] == u['name'] for b in browser_users)]
+    elif mirror and console not in browser_users:
         browser_users.append(dict(console, mirror=True))
     # Behind a sign-in, the gate takes the browser port and checks the person; each session then
     # listens inside the guest only and asks for no password of its own.
@@ -1952,12 +2067,18 @@ def main(argv: list[str]) -> int:
             result = health()
         elif cmd == 'mood':
             result = mood_command(json.loads(sys.stdin.read()))
-        elif cmd == 'console' and len(argv) in (3, 4):
-            if len(argv) == 4 and argv[3] != '--launch':
-                raise Invalid('usage: provision.py console USER [--launch]')
-            result, code = switch_console(argv[2], launch=len(argv) == 4)
+        elif cmd == 'console' and 3 <= len(argv) <= 5:
+            flags = set(argv[3:])
+            if not flags <= {'--launch', '--force'} or len(flags) != len(argv[3:]):
+                raise Invalid('usage: provision.py console USER [--launch] [--force]')
+            result, code = switch_console(argv[2], launch='--launch' in flags, force='--force' in flags)
             print(json.dumps(result))
             return code
+        elif cmd == 'console-finish' and len(argv) == 3:
+            if not re.fullmatch(r'[a-z_][a-z0-9_-]{0,30}', argv[2]) or argv[2] not in (
+                    p(CONSOLE_USERS).read_text().split() if p(CONSOLE_USERS).exists() else []):
+                raise Invalid('bad user name')
+            result = finish_switch(argv[2])
         elif cmd == 'dynamic' and len(argv) == 3:
             result = refresh_dynamic(argv[2], json.loads(sys.stdin.read()))
         elif cmd == 'moonlight-list' and len(argv) == 2:

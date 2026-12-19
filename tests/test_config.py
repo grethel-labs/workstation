@@ -141,6 +141,24 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaises(ConfigError):  # follow needs two users who may hold the console
             load_dict(d)
 
+    def test_one_desktop(self):
+        d = copy.deepcopy(EXAMPLE)
+        w = d['workstations'][0]
+        w['one_desktop'] = True
+        ws = load_dict(d).workstations[0]
+        self.assertTrue(ws.one_desktop and ws.follow_console)  # entries for every holder come with it
+        w['console_users'] = []
+        with self.assertRaises(ConfigError):  # nothing to hand over with one holder
+            load_dict(d)
+
+    def test_one_desktop_needs_the_browser(self):
+        d = copy.deepcopy(EXAMPLE)
+        w = d['workstations'][0]
+        w['one_desktop'] = True
+        w['browser'] = {'enabled': False}
+        with self.assertRaises(ConfigError):
+            load_dict(d)
+
     def test_console_users_need_a_stream(self):
         d = copy.deepcopy(EXAMPLE)
         w = d['workstations'][0]
