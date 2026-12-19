@@ -136,6 +136,8 @@ def vscode_package(m: dict) -> str:
         'name': m['name'], 'displayName': f"{m['label']} (workstation)", 'publisher': 'workstation', 'version': '1.0.0',
         'description': f"{m['label']} colours of the workstation desktop theme (generated)",
         'engines': {'vscode': '^1.60.0'}, 'categories': ['Themes'],
+        # a colour theme is data only: without this VS Code disables it in Restricted Mode (untrusted folders)
+        'capabilities': {'untrustedWorkspaces': {'supported': True}, 'virtualWorkspaces': True},
         'contributes': {'themes': [{'label': m['label'], 'uiTheme': 'vs-dark',
                                     'path': f"./themes/{m['name']}-color-theme.json"}]},
     }, indent=2) + '\n'

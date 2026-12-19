@@ -283,6 +283,7 @@ class ThemeProvision(unittest.TestCase):
     def test_vscode_theme_and_settings_are_written(self):
         self.run_provision(self.doc(DESK))
         pkg = json.loads(self.read(self.EXT + '/package.json'))
+        self.assertTrue(pkg['capabilities']['untrustedWorkspaces']['supported'])   # else off in Restricted Mode
         label = pkg['contributes']['themes'][0]
         theme = json.loads(self.read(f"{self.EXT}/{label['path'].lstrip('./')}"))
         self.assertEqual(theme['type'], 'dark')
