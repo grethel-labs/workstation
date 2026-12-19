@@ -30,6 +30,7 @@ class FakeBao:
         digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest().upper()
         self.fingerprint = ':'.join(digest[i:i + 2] for i in range(0, 64, 2))
         self.requests = []
+        self.kv = {'apps/workstation/tv': {'password': 's3cret-pw'}}  # KV v2 secrets of the mount "opstend"
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -47,8 +48,9 @@ class FakeBao:
                 fake.requests.append(('GET', self.path, self.headers.get('X-Vault-Token')))
                 if self.headers.get('X-Vault-Token') != TOKEN:
                     return self.reply(403, {'errors': ['permission denied']})
-                if self.path == '/v1/opstend/data/apps/workstation/tv':
-                    return self.reply(200, {'data': {'data': {'password': 's3cret-pw'}, 'metadata': {}}})
+                prefix = '/v1/opstend/data/'
+                if self.path.startswith(prefix) and self.path[len(prefix):] in fake.kv:
+                    return self.reply(200, {'data': {'data': fake.kv[self.path[len(prefix):]], 'metadata': {}}})
                 self.reply(404, {'errors': []})
 
             def do_POST(self):
@@ -56,6 +58,9 @@ class FakeBao:
                 fake.requests.append(('POST', self.path, body))
                 if self.path == '/v1/auth/approle/login' and body == {'role_id': 'r1', 'secret_id': 's1'}:
                     return self.reply(200, {'auth': {'client_token': TOKEN}})
+                if self.path.startswith('/v1/opstend/data/') and self.headers.get('X-Vault-Token') == TOKEN:
+                    fake.kv[self.path[len('/v1/opstend/data/'):]] = body['data']
+                    return self.reply(200, {'data': {'version': 1}})
                 self.reply(400, {'errors': ['invalid']})
 
         class Server(ThreadingHTTPServer):

@@ -16,7 +16,7 @@ from .proxmox import ProxmoxClient, PveError
 from .ssh import HostHelper, RemoteError, SshRunner
 
 NAME = 'workstation'
-OPERATIONS = ('validate', 'plan', 'apply', 'status', 'health', 'mood', 'console', 'bookmarks', 'backup', 'restore', 'upgrade', 'destroy')
+OPERATIONS = ('validate', 'plan', 'apply', 'status', 'health', 'mood', 'console', 'bookmarks', 'vault-password', 'backup', 'restore', 'upgrade', 'destroy')
 OK, FAILED, INVALID, NOT_IMPLEMENTED, UNSUPPORTED = 0, 1, 2, 3, 4
 
 
@@ -69,6 +69,7 @@ def main(argv: list[str] | None = None, factories=None) -> int:
     parser.add_argument('--yes', action='store_true', help='confirm destroy')
     parser.add_argument('--delete-volumes', action='store_true',
                         help='destroy: also delete the data volumes (otherwise they are kept with a holder VM)')
+    parser.add_argument('--user', metavar='NAME', help='vault-password: the user whose master password is shown')
     parser.add_argument('--set', metavar='MOOD', help='mood: the mood to show now (an id of guest/moods.json)')
     args = parser.parse_args(argv)
     base = {'operation': args.operation, 'service': NAME}
@@ -83,6 +84,23 @@ def main(argv: list[str] | None = None, factories=None) -> int:
         return INVALID
     if args.operation == 'validate':
         emit({**base, 'result': 'valid', 'workstations': len(cfg.workstations)}, args.format)
+        return OK
+    if args.operation == 'vault-password':
+        from .vault import vault_password
+        if not args.only or not args.user:
+            emit({**base, 'result': 'invalid_config', 'error': 'vault-password needs --only WORKSTATION and --user NAME'}, args.format)
+            return INVALID
+        if args.format == 'json':
+            emit({**base, 'result': 'invalid_config', 'error': 'vault-password prints a secret: use the human format'}, 'human')
+            return INVALID
+        try:
+            password, created = vault_password(cfg, args.only, args.user)
+        except ConfigError as exc:
+            emit({**base, 'result': 'failed', 'error': str(exc)}, args.format)
+            return FAILED
+        print(password)
+        print(('Made just now. ' if created else '') + 'This is the master password of the password manager: set it at the '
+              'first single sign-on login, then keep it only in OpenBao.', file=sys.stderr)
         return OK
     if args.operation in ('backup', 'restore', 'upgrade'):
         emit({**base, 'result': 'not_implemented'}, args.format)
