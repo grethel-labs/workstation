@@ -139,6 +139,8 @@ class User:
     console: bool
     browser: bool
     desktop: dict | None = None  # the resolved desktop theme block (guest/themes); None keeps the standard look
+    vault_unlock: str = 'off'  # 'auto': the password manager opens without typing (see docs/apps.md)
+    vault_password: 'SecretRef | None' = None  # openbao: reference of the user's master password (auto only)
 
 
 @dataclass(frozen=True)
@@ -577,7 +579,7 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
     users = []
     for j, u in enumerate(_list(d['users'], f'{w}.users', 1, 16)):
         uw = f'{w}.users[{j}]'
-        u = _obj(u, uw, {'name', 'password'}, {'console', 'browser', 'desktop', 'theme', 'animated'})
+        u = _obj(u, uw, {'name', 'password'}, {'console', 'browser', 'desktop', 'theme', 'animated', 'vault_unlock', 'vault_password'})
         console = _bool(u.get('console', False), f'{uw}.console')
         browser = _bool(u.get('browser', not console), f'{uw}.browser')
         if ('theme' in u or 'animated' in u) and 'desktop' in u:
@@ -589,8 +591,22 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
             desktop = _desktop(u['desktop'], f'{uw}.desktop')
         else:
             desktop = default_desktop
-        users.append(User(_str(u['name'], f'{uw}.name', USER_RE), _secret(u['password'], f'{uw}.password'), console, browser,
-                          desktop))
+        name = _str(u['name'], f'{uw}.name', USER_RE)
+        unlock = _str(u.get('vault_unlock', 'off'), f'{uw}.vault_unlock')
+        if unlock not in ('off', 'auto'):
+            raise ConfigError(f'{uw}.vault_unlock: expected off or auto')
+        vault_password = None
+        if unlock == 'auto':
+            if _BAO[0] is None:
+                raise ConfigError(f'{uw}.vault_unlock: auto keeps the master password in OpenBao and needs the openbao section')
+            vault_password = _secret(u.get('vault_password', {'ref': f'openbao:opstend/apps/workstation/{d["name"]}/{name}#vault'}),
+                                     f'{uw}.vault_password')
+            if vault_password.kind != 'openbao':
+                raise ConfigError(f'{uw}.vault_password: expected an openbao: reference')
+        elif 'vault_password' in u:
+            raise ConfigError(f'{uw}.vault_password: only with vault_unlock: auto')
+        users.append(User(name, _secret(u['password'], f'{uw}.password'), console, browser,
+                          desktop, unlock, vault_password))
     if len({u.name for u in users}) != len(users):
         raise ConfigError(f'{w}.users: names must be unique')
     if sum(u.console for u in users) > 1:
@@ -655,6 +671,9 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
         guest_apps().validate(apps, [u.name for u in users])
     except ValueError as exc:
         raise ConfigError(f'{w}.{exc}' if str(exc).startswith('apps') else f'{w}.apps: {exc}') from None
+    if any(u.vault_unlock == 'auto' for u in users) and not any(
+            a.get('id') == 'google-chrome' and (a.get('options') or {}).get('bitwarden_server') for a in apps):
+        raise ConfigError(f'{w}.users: vault_unlock auto needs the google-chrome app with options.bitwarden_server')
     volumes = _volumes(d['volumes'], f'{w}.volumes') if 'volumes' in d else {}
     workspace = _workspace(d['workspace'], f'{w}.workspace') if 'workspace' in d else None
     if workspace is None and 'workspace' in volumes:

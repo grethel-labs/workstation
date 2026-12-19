@@ -79,6 +79,33 @@ nothing is installed. The apps for iPhone, Mac, Windows and Android take the sam
 "options": {"bitwarden_server": "https://vault.example.org"}
 ```
 
+#### Unlocking the vault after the single sign-on (optional, off by default)
+
+Vaultwarden with single sign-on still asks for a master password after every login. Per user you can choose
+`"vault_unlock": "auto"` (default `"off"`). The workstation then makes a random master password for that user and
+keeps it in OpenBao at `opstend/apps/workstation/<ws>/<user>#vault` (or the `vault_password` reference you give,
+which must be an OpenBao reference). It needs the `openbao` section and the Bitwarden option. The password never
+goes to the guest.
+
+Show it once, to set it as the master password in the web vault at the first sign-in (the person does this):
+
+```
+bin/service vault-password --only WS --user NAME
+```
+
+It prints the password on stdout (not with `--format json`) and a note on stderr.
+
+**Risk, read before you switch it on.** Whoever can read the OpenBao entry, or the user's Chrome profile on the VM
+disk, can open that vault. Then only the authentik sign-in (with a second factor) protects it. Use it only for people
+for whom that is acceptable and leave it off for the others.
+
+**The extension timeout is not set by the workstation.** The Bitwarden extension has no managed setting for the vault
+timeout, and Chrome does not allow writing into the storage of a policy-installed extension from outside. So the
+person sets "Vault timeout: Never" in the extension once, by hand. For the phones and computers of the same people:
+the Bitwarden apps unlock with Face ID, Touch ID or Windows Hello, so the master password is not typed there either.
+
+Follow-up (not built): an OpsTend action with a `secret` output field that shows the password once, without the CLI.
+
 ### Bookmark sets per person or group
 
 `options.sets` are folders for some people only. Each set is `{name, title?, bookmarks, users?, groups?}`;

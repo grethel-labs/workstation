@@ -25,7 +25,7 @@ def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str 
     return {
         'address': ws.address,
         'users': [{'name': u.name, 'password': u.password.resolve(), 'console': u.console, 'browser': u.browser,
-                   'desktop': u.desktop}
+                   'desktop': u.desktop, 'vault_unlock': u.vault_unlock}
                   for u in ws.users],
         'screens': ws.screens,
         'browser': {'enabled': ws.browser.enabled, 'allowed_networks': ws.browser.allowed_networks,
@@ -128,10 +128,25 @@ class Guest:
     def health(self) -> dict:
         return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', 'health'], timeout=120))
 
+    def _plain(self, args: list[str], stdin: str | None = None, timeout: float = 150) -> dict:
+        """Run a guest command; a failure raises with the guest's own sentence (its JSON error), not ssh noise."""
+        self._upload()  # the guest may hold an older program than this command needs
+        try:
+            return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', *args],
+                                         stdin=stdin, timeout=timeout))
+        except RemoteError as exc:
+            try:
+                detail = _json(exc.stdout).get('error')
+            except RemoteError:
+                detail = None
+            raise RemoteError(detail or str(exc), exc.stdout, exc.returncode) from None
+
     def sunshine_forget(self, name: str) -> dict:
-        return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', 'sunshine-forget', name],
-                                     timeout=150))
+        return self._plain(['sunshine-forget', name])
 
     def sunshine_accept(self, pin: str, name: str) -> dict:
-        return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', 'sunshine-accept', name],
-                                     stdin=pin + '\n', timeout=150))
+        return self._plain(['sunshine-accept', name], stdin=pin + '\n')
+
+    def moonlight_list(self) -> dict:
+        """Paired Moonlight clients, the console holder and whether Sunshine runs (answers while it is down)."""
+        return self._plain(['moonlight-list'], timeout=60)

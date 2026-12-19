@@ -76,3 +76,19 @@ def read_secret(bao: OpenBao | None, ref: str) -> str:
     if not isinstance(values.get(field), str):
         raise ConfigError(f'secret <secret openbao:{ref}>: field {field} is missing')
     return values[field]
+
+
+def write_secret_field(bao: OpenBao | None, ref: str, value: str) -> None:
+    """Set FIELD of the KV v2 secret MOUNT/PATH and keep its other fields (KV v2 writes replace the whole secret)."""
+    if bao is None:
+        raise ConfigError(f'secret <secret openbao:{ref}>: no openbao section')
+    location, _, field = ref.partition('#')
+    mount, _, path = location.partition('/')
+    url = f'{urllib.parse.quote(mount)}/data/{urllib.parse.quote(path)}'
+    try:
+        current = (_call(bao, 'GET', url, token=_token(bao)).get('data') or {}).get('data') or {}
+    except ConfigError as exc:
+        if 'HTTP 404' not in str(exc):
+            raise
+        current = {}
+    _call(bao, 'POST', url, token=_token(bao), body={'data': {**current, field: value}})

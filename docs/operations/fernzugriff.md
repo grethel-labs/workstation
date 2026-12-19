@@ -84,6 +84,61 @@ alles andere. RDP ist unten bewertet, aber nicht eingebaut.
 - Sunshine hört auf eigenen Ports (47984–48010, UDP/TCP). **Nie direkt ins Internet**, nur durch ein
   VPN (nächster Abschnitt).
 
+### Moonlight einrichten: Schritt für Schritt (Mac, iPhone, iPad im Heimnetz)
+
+Beispiel `ws-main` mit der LAN-Adresse `10.10.111.78` (die Adresse steht in `bin/service status`).
+Voraussetzung: Das Gerät ist im selben Netz wie die VM (oder im VPN, das dieses Netz routet).
+
+1. **Client installieren:** Mac: Moonlight von moonlight-stream.org; iPhone/iPad: „Moonlight Game Streaming“ im App Store.
+2. **Host von Hand hinzufügen:** In Moonlight „Host hinzufügen“ (Plus-Symbol) und `10.10.111.78` eingeben.
+   Die automatische Suche findet die VM nicht zuverlässig.
+3. **PIN eintragen:** Moonlight zeigt eine vierstellige PIN. *Solange das Fenster offen ist*, führt die
+   Administratorin oder der Administrator (später OpsTend) auf dem Verwaltungsrechner aus:
+
+   ```sh
+   echo 1234 | ./bin/service moonlight --config lab-workstation.json --only ws-main --pair "Timo Mac"
+   ```
+
+   (Das PIN-Beispiel `1234` durch die angezeigte ersetzen; der Name ist frei, z. B. der des Geräts.)
+   Der Befehl wartet bis zu 120 Sekunden auf die offene Kopplung. Gibt es keine, meldet er:
+   `no pending pairing: start pairing in Moonlight first`.
+4. **Desktop wählen:** In Moonlight erscheint „Desktop (tgrethel)“ (bei `follow_console` je Benutzer ein Eintrag).
+   Starten. Gehört die Konsole gerade jemand anderem, schlägt der erste Start einmal fehl; nach etwa
+   20 Sekunden erneut starten.
+5. **Empfohlene Einstellungen** (Zahnrad in Moonlight): 1080p, 60 fps, Codec H.264, Bitrate 20 Mbit/s im
+   Heimnetz; bei schwachem WLAN 30 fps und 8–10 Mbit/s. Videodekoder auf „Automatisch“.
+
+Kopplungen ansehen oder entfernen (der Verwaltungsrechner):
+
+```sh
+./bin/service moonlight --config lab-workstation.json --only ws-main --list
+./bin/service moonlight --config lab-workstation.json --only ws-main --unpair "Altes Gerät"
+```
+
+`--list` zeigt die gekoppelten Geräte, wer die Konsole hält, ob sie eine Sitzung hat, ob Sunshine läuft und
+die Adressen der VM.
+
+#### „Kann nicht verbinden“
+
+Der Reihe nach prüfen (`--list` zeigt die ersten beiden Punkte):
+
+1. **Konsolensitzung:** `console_session=False` heißt, niemand ist an der Konsole angemeldet; Sunshine läuft
+   dann nicht. Die VM meldet sich nach einer Abmeldung selbst wieder an (Wächter, alle 15 Sekunden geprüft,
+   Neustart des Anmeldedienstes nach zwei Fehlprüfungen, höchstens eine halbe Minute später). Sonst
+   `bin/service console --set tgrethel`.
+2. **Sunshine:** `sunshine=False` bei vorhandener Sitzung: im Gast `journalctl` des Sunshine-Dienstes ansehen;
+   `bin/service health` meldet `sunshine: down`.
+3. **Firewall:** `stream.allowed_networks` muss das Netz des Geräts enthalten (z. B. `10.10.0.0/16`). Die
+   Sunshine-Weboberfläche (Port 47990) bleibt absichtlich gesperrt.
+4. **Adresse:** Hat die VM ihre LAN-Adresse per DHCP, im Router eine Reservierung für die MAC-Adresse der
+   zweiten Karte eintragen, sonst ändert sich die Adresse, und der eingetragene Host passt nicht mehr.
+
+#### Von außerhalb des Heimnetzes
+
+Nur über ein eigenes VPN (WireGuard, Tailscale oder NetBird), das das LAN der VM routet; danach dieselben
+Schritte mit derselben Adresse. Die Sunshine-Ports gehören nie direkt ins Internet. Das VPN von OpsTend verbindet
+heute nur Hosts, keine Geräte (Ticket: opstend#393 für stabile Namen und Dienstadressen).
+
 ### RDP (xrdp) – bewertet, nicht eingebaut
 
 Gründe dagegen: Eine RDP-Sitzung wäre ein dritter, getrennter Desktop (xrdp startet ein eigenes
@@ -105,6 +160,8 @@ Windows-App/Remmina zwingend braucht – dann als wählbare Funktion je Benutzer
 - Einen VPN-Eingang oder Port zu öffnen braucht Ihr ausdrückliches OK; das ist hier nicht geschehen.
 
 ## Nicht getestet
+
+- Die Kopplung mit `--pair` bis zum Erfolg wurde hier nicht mit einem echten Moonlight-Client wiederholt (nur Fehlermeldungen, `--list`, `--unpair`, Wächter live auf einer Test-VM geprüft).
 
 - `follow_console` mit einem echten Moonlight-Client: getestet ist nur, dass der Eintrag (Sudo-Helfer) auf der
   Test-VM die Konsole umstellt (eigener Eintrag Exit 0, fremder Exit 3 mit Umstellung nach 3 s) und Sunshine danach

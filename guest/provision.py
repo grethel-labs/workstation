@@ -919,6 +919,43 @@ SUDOERS_CONSOLE = f"""# written by the workstation service: people who may hold 
 """
 
 
+CONSOLE_WATCH_SERVICE = f"""[Unit]
+Description=Log the GPU console in again after a logout (workstation)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B {LIB}/console_watch.py
+"""
+CONSOLE_WATCH_TIMER = """[Unit]
+Description=Check that the GPU console has a session (workstation)
+
+[Timer]
+OnBootSec=90
+OnUnitActiveSec=15
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+"""
+
+
+def setup_console_watch(enabled: bool) -> None:
+    """A streamed console must come back by itself after a logout; without a stream nobody needs it."""
+    unit = '/etc/systemd/system/workstation-console-watch'
+    if not enabled:
+        run(['systemctl', 'disable', '--now', 'workstation-console-watch.timer'], check=False)
+        for suffix in ('.timer', '.service'):
+            if p(unit + suffix).exists() and not DRYRUN:
+                p(unit + suffix).unlink()
+        return
+    install_lib()
+    changed = write(unit + '.service', CONSOLE_WATCH_SERVICE)
+    changed |= write(unit + '.timer', CONSOLE_WATCH_TIMER)
+    if changed:
+        run(['systemctl', 'daemon-reload'])
+    run(['systemctl', 'enable', '--now', 'workstation-console-watch.timer'])
+
+
 def setup_console_switch(holders: list[str], follow: bool) -> None:
     """The root helper a Moonlight desktop entry calls (follow_console), and who may call it."""
     if not follow:
@@ -1092,6 +1129,7 @@ def setup_console(console: dict | None, doc: dict) -> bool:
         setup_console_switch(holders, doc['follow_console'])
     elif p(CONSOLE_USERS).exists() and not DRYRUN:
         p(CONSOLE_USERS).unlink()
+    setup_console_watch(stream)
     # Bring the console up now instead of at the next boot; restart it only when its settings changed.
     run(['systemctl', 'restart' if changed else 'start', 'lightdm.service'])
     return stream
@@ -1148,7 +1186,7 @@ def install_lib() -> bool:
     """Copy the session programs the guest runs (launcher, mood, ambilight, CEC) to a root-owned place."""
     here = Path(__file__).resolve().parent
     changed = False
-    for name, mode in (('provision.py', 0o644), ('bundles.py', 0o644), ('tvhome.py', 0o755), ('mood.py', 0o644), ('moods.json', 0o644), ('ambilight.py', 0o755),
+    for name, mode in (('provision.py', 0o644), ('bundles.py', 0o644), ('console_watch.py', 0o755), ('tvhome.py', 0o755), ('mood.py', 0o644), ('moods.json', 0o644), ('ambilight.py', 0o755),
                        ('retro_desktop.py', 0o755), ('dock.py', 0o755), ('tvcec.py', 0o755), ('tvhome/index.html', 0o644)):
         changed |= write(f'{LIB}/{name}', (here / name).read_text(), mode)
     for f in sorted((here / 'themes').rglob('*')):   # the theme package (code and manifests)
@@ -1721,12 +1759,57 @@ def health() -> dict:
                 out['tv_home'] = bool(json.loads(resp.read()).get('apps') is not None)
         except (OSError, ValueError):
             out['tv_home'] = False
-    conf = p('/etc/lightdm/lightdm.conf.d/50-workstation.conf')
-    m = re.search(r'autologin-user=(\S+)', conf.read_text()) if conf.exists() else None
-    if m and p(f'{home(m.group(1))}/.config/autostart/workstation-sunshine.desktop').exists():
-        state = run(['systemctl', f'--machine={m.group(1)}@', '--user', 'is-active', SUNSHINE_UNIT], check=False)
-        out['sunshine'] = state.strip() == 'active'
+    holder, session, sunshine = console_state()
+    out['console_user'], out['console_session'] = holder, session
+    if holder and p(f'{home(holder)}/.config/autostart/workstation-sunshine.desktop').exists():
+        out['sunshine'] = sunshine
     return out
+
+
+def console_holder() -> str | None:
+    conf = p(LIGHTDM_CONF)
+    m = re.search(r'^autologin-user=(\S+)$', conf.read_text(), re.M) if conf.exists() else None
+    return m.group(1) if m else None
+
+
+def console_session(sessions: str, user: str | None) -> bool:
+    """loginctl list-sessions output: does USER have a session on the seat (the GPU console)? A browser
+    session has no seat."""
+    for line in sessions.splitlines():
+        cols = line.split()
+        if len(cols) >= 4 and cols[2] == user and cols[3] == 'seat0':
+            return True
+    return False
+
+
+def console_state() -> tuple[str | None, bool, bool]:
+    """(holder, the holder has a console session, Sunshine runs for the holder)."""
+    holder = console_holder()
+    if holder is None:
+        return None, False, False
+    session = console_session(run(['loginctl', 'list-sessions', '--no-legend'], check=False), holder)
+    sunshine = run(['systemctl', f'--machine={holder}@', '--user', 'is-active', SUNSHINE_UNIT], check=False).strip() == 'active'
+    return holder, session, sunshine
+
+
+def require_sunshine() -> None:
+    if DRYRUN:
+        return
+    _, session, sunshine = console_state()
+    if not sunshine:
+        raise RuntimeError('Sunshine is not running: ' + ('console has no session' if not session else
+                           'the console has a session, but Sunshine did not start (see the guest journal)'))
+
+
+def moonlight_list() -> dict:
+    """Who is paired, who holds the console, and whether Sunshine runs; answers while Sunshine is down."""
+    holder, session, sunshine = console_state()
+    clients = None
+    if sunshine:
+        call, _ = sunshine_api()
+        clients = [c.get('name') for c in call('GET', '/api/clients/list').get('named_certs', [])]
+    return {'console_user': holder, 'console_session': session, 'sunshine': sunshine, 'clients': clients,
+            'addresses': addresses(run(['ip', '-j', 'addr', 'show'], check=False))}
 
 
 def sunshine_api():
@@ -1776,6 +1859,7 @@ def check_client_name(name: str) -> None:
 def sunshine_forget(name: str) -> dict:
     """Unpair every client called NAME: Sunshine refuses a client certificate it holds twice."""
     check_client_name(name)
+    require_sunshine()
     call, _ = sunshine_api()
     gone = 0
     for client in call('GET', '/api/clients/list').get('named_certs', []):
@@ -1789,13 +1873,14 @@ def sunshine_accept(pin: str, name: str) -> dict:
     if not re.fullmatch(r'[0-9]{4}', pin):
         raise Invalid('bad PIN')
     check_client_name(name)
+    require_sunshine()
     call, deadline = sunshine_api()
     while True:
         pending = call('GET', '/api/pin').get('pairings', [])
         if pending:
             break
         if time.monotonic() > deadline:
-            raise RuntimeError(f'no pending Moonlight pairing within {SUNSHINE_WAIT:g} s')
+            raise RuntimeError(f'no pending pairing: start pairing in Moonlight first (add the host there; it shows a PIN) - waited {SUNSHINE_WAIT:g} s')
         time.sleep(2)
     if len(pending) > 1:
         # Another pairing (e.g. a guest user's own client) is waiting too; never guess which is the kiosk.
@@ -1960,12 +2045,14 @@ def main(argv: list[str]) -> int:
             return code
         elif cmd == 'dynamic' and len(argv) == 3:
             result = refresh_dynamic(argv[2], json.loads(sys.stdin.read()))
+        elif cmd == 'moonlight-list' and len(argv) == 2:
+            result = moonlight_list()
         elif cmd == 'sunshine-accept' and len(argv) == 3:
             result = sunshine_accept(sys.stdin.readline().strip(), argv[2])  # PIN on stdin: not visible in ps
         elif cmd == 'sunshine-forget' and len(argv) == 3:
             result = sunshine_forget(argv[2])
         else:
-            raise Invalid('usage: provision.py apply|mood|console USER|health|dynamic NAME (list on stdin)|sunshine-accept NAME (PIN on stdin)|sunshine-forget NAME')
+            raise Invalid('usage: provision.py apply|mood|console USER|moonlight-list|health|dynamic NAME (list on stdin)|sunshine-accept NAME (PIN on stdin)|sunshine-forget NAME')
     except (Invalid, KeyError, ValueError, TypeError) as exc:
         print(json.dumps({'error': f'invalid input: {exc}'}))
         return 2
