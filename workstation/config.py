@@ -49,6 +49,7 @@ DEFAULT_EDGES = [
     {'side': 'right', 'count': 43, 'direction': 'top_to_bottom'},
     {'side': 'bottom', 'count': 39, 'direction': 'right_to_left'},
 ]
+THEMES = ('retro-space',)
 PALETTE_PATH = Path(__file__).resolve().parents[1] / 'guest' / 'moods.json'
 APPS_PATH = Path(__file__).resolve().parents[1] / 'guest' / 'apps.py'
 SOURCE_RE = re.compile(r'^[a-z][a-z0-9-]{1,40}$')
@@ -112,6 +113,8 @@ class User:
     password: SecretRef
     console: bool
     browser: bool
+    theme: str | None = None  # a desktop theme of guest/themes.py; None keeps the standard look
+    animated: bool = True  # theme animation (cheap, low fps); false: still picture
 
 
 @dataclass(frozen=True)
@@ -529,10 +532,16 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
     users = []
     for j, u in enumerate(_list(d['users'], f'{w}.users', 1, 16)):
         uw = f'{w}.users[{j}]'
-        u = _obj(u, uw, {'name', 'password'}, {'console', 'browser'})
+        u = _obj(u, uw, {'name', 'password'}, {'console', 'browser', 'theme', 'animated'})
         console = _bool(u.get('console', False), f'{uw}.console')
         browser = _bool(u.get('browser', not console), f'{uw}.browser')
-        users.append(User(_str(u['name'], f'{uw}.name', USER_RE), _secret(u['password'], f'{uw}.password'), console, browser))
+        theme = None
+        if u.get('theme') is not None:
+            theme = _str(u['theme'], f'{uw}.theme')
+            if theme not in THEMES:
+                raise ConfigError(f'{uw}.theme: expected one of {", ".join(THEMES)}')
+        users.append(User(_str(u['name'], f'{uw}.name', USER_RE), _secret(u['password'], f'{uw}.password'), console, browser,
+                          theme, _bool(u.get('animated', True), f'{uw}.animated')))
     if len({u.name for u in users}) != len(users):
         raise ConfigError(f'{w}.users: names must be unique')
     if sum(u.console for u in users) > 1:
