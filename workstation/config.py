@@ -251,6 +251,7 @@ class Workstation:
     cec: bool = False
     console_users: list[str] = field(default_factory=list)  # who else may hold the GPU console
     follow_console: bool = False  # the console follows the person who starts a Moonlight desktop
+    one_desktop: bool = False  # one desktop per holder: the browser shows the console; signing in takes it over
     apps: list[dict] = field(default_factory=list)
     volumes: dict[str, int] = field(default_factory=dict)  # volume name -> size in GiB (see VOLUMES)
     workspace: Workspace | None = None
@@ -560,7 +561,7 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
     w = f'workstations[{i}]'
     d = _obj(value, w, {'name', 'vmid', 'cores', 'memory_mib', 'disk_gib', 'gpu', 'users', 'browser', 'stream'},
              {'network', 'interfaces', 'screens', 'reserved_cores', 'memory_min_mib', 'session', 'bundles', 'mood', 'desktop', 'usb',
-              'tv', 'ambilight', 'cec', 'console_users', 'follow_console', 'apps', 'volumes', 'workspace'})
+              'tv', 'ambilight', 'cec', 'console_users', 'follow_console', 'one_desktop', 'apps', 'volumes', 'workspace'})
     if ('network' in d) == ('interfaces' in d):
         raise ConfigError(f'{w}: set network or interfaces, not both' if 'network' in d else f'{w}: set network or interfaces')
     if 'network' in d:
@@ -657,11 +658,14 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
         tv = Tv(apps, url)
     cec = _bool(_obj(d['cec'], f'{w}.cec', {'enabled'})['enabled'], f'{w}.cec.enabled') if 'cec' in d else False
     console_users = [_str(n, f'{w}.console_users', USER_RE) for n in _list(d.get('console_users', []), f'{w}.console_users', 0, 16)]
-    follow = _bool(d.get('follow_console', False), f'{w}.follow_console')
+    one_desktop = _bool(d.get('one_desktop', False), f'{w}.one_desktop')
+    follow = _bool(d.get('follow_console', False), f'{w}.follow_console') or one_desktop  # one_desktop needs the entries
     console = next((u.name for u in users if u.console), None)
     if not set(console_users) <= {u.name for u in users} or len(set(console_users)) != len(console_users):
         raise ConfigError(f'{w}.console_users: expected distinct names of {w}.users')
     holders = ([console] if console else []) + [n for n in console_users if n != console]
+    if one_desktop and not (isinstance(d.get('browser'), dict) and d['browser'].get('enabled') is True):
+        raise ConfigError(f'{w}.one_desktop: needs the browser enabled (it shows the console)')
     if (console_users or follow) and (console is None or not stream.enabled):
         raise ConfigError(f'{w}.console_users: needs a console user and an enabled stream')
     if console_users and session == 'tv':
@@ -707,6 +711,7 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
         cec=cec,
         console_users=console_users,
         follow_console=follow,
+        one_desktop=one_desktop,
         apps=apps,
         volumes=volumes,
         workspace=workspace,

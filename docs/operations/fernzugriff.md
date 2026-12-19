@@ -72,6 +72,19 @@ alles andere. RDP ist unten bewertet, aber nicht eingebaut.
   absichtlich fehl (die Konsole wird nach 3 s umgestellt): nach etwa 20 Sekunden noch einmal verbinden.
   Sunshines Anmeldung auf dem Mac/iPad bleibt dabei gekoppelt. Wer den Eintrag eines anderen startet,
   nimmt diesem die Konsole weg; das ist so gewollt (die Konsole sperrt nie).
+- **Ein Desktop pro Person (`one_desktop`, braucht `follow_console` und den Browser):** Browser und Moonlight
+  zeigen dieselbe Sitzung. Jeder Halter bekommt im Browser keinen zweiten Desktop, sondern die Konsole
+  gespiegelt (wie ein weiterer Bildschirm: Fenster ordnen sich neu, die Sitzung ist dieselbe). Wer sich im
+  Browser anmeldet (Seitenaufruf der eigenen Sitzung) oder in Moonlight den eigenen Eintrag startet, bekommt
+  die Konsole; der **letzte gewinnt**. Die bisherige Konsolensitzung wird sauber beendet: erst bittet Xfce die
+  Programme zu schließen (10 Sekunden zum Speichern), erst danach wird die Sitzung beendet. Nur **ein**
+  Sunshine-Nutzer zugleich: **Wächter** – streamt der aktuelle Halter gerade mit Moonlight, wird ein Wechsel
+  durch eine andere Person abgelehnt (Browser-Anmeldung: nur ins Log, Moonlight-Eintrag: Fehlermeldung,
+  `console --set` mit Meldung), außer mit `bin/service console --set NAME --force`. Der Wächter-Dienst
+  (`workstation-desktop-watch.service`) liest dafür das Log der Browser-Sitzungen. Nicht-Halter behalten ihren
+  eigenen Desktop. Bewusst **nicht** gebaut: die „geparkte“ Konsole (schwarz mit Hinweistext) – der
+  Wechsel startet die Konsole des Neuen direkt; Parken bräuchte einen eigenen Greeter/Bildschirm und
+  ist ein Folge-Schritt.
 - Zeigt **die Konsole** (den Benutzer mit `console: true`, hier `anna`), nicht die Browser-Sitzungen
   von `ben` oder `tgrethel`. Wer Moonlight nutzen will, muss die Konsole halten (siehe oben).
 - Apps: Mac **Moonlight** (moonlight-stream.org, Version für macOS), iPhone/iPad **Moonlight Game
@@ -104,7 +117,8 @@ Voraussetzung: Das Gerät ist im selben Netz wie die VM (oder im VPN, das dieses
    `no pending pairing: start pairing in Moonlight first`.
 4. **Desktop wählen:** In Moonlight erscheint „Desktop (tgrethel)“ (bei `follow_console` je Benutzer ein Eintrag).
    Starten. Gehört die Konsole gerade jemand anderem, schlägt der erste Start einmal fehl; nach etwa
-   20 Sekunden erneut starten.
+   20 Sekunden erneut starten. Läuft beim geplanten Wechsel ein Moonlight-Stream, bleibt die Konsole
+   bei der Person, die gerade streamt.
 5. **Empfohlene Einstellungen** (Zahnrad in Moonlight): 1080p, 60 fps, Codec H.264, Bitrate 20 Mbit/s im
    Heimnetz; bei schwachem WLAN 30 fps und 8–10 Mbit/s. Videodekoder auf „Automatisch“.
 
@@ -160,6 +174,9 @@ Windows-App/Remmina zwingend braucht – dann als wählbare Funktion je Benutzer
 - Einen VPN-Eingang oder Port zu öffnen braucht Ihr ausdrückliches OK; das ist hier nicht geschehen.
 
 ## Nicht getestet
+
+- `one_desktop`: Der Wächter gegen einen **echten** Moonlight-Stream (Sunshines Zustand `SUNSHINE_SERVER_BUSY` in
+  `/serverinfo`) ist nur mit einem Ersatz getestet; ebenso fehlt der Test mit einem echten Mac-Browser/-Client.
 
 - Die Kopplung mit `--pair` bis zum Erfolg wurde hier nicht mit einem echten Moonlight-Client wiederholt (nur Fehlermeldungen, `--list`, `--unpair`, Wächter live auf einer Test-VM geprüft).
 

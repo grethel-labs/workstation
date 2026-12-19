@@ -698,6 +698,11 @@
             "default": false,
             "description": "Moonlight lists one desktop per holder; starting another person's entry hands the console over (that launch fails once, connect again)"
           },
+          "one_desktop": {
+            "type": "boolean",
+            "default": false,
+            "description": "One desktop per holder: the browser shows the console (not a second desktop); signing in to the browser takes the console over; a running Moonlight stream is not interrupted unless forced"
+          },
           "cec": {
             "type": "object",
             "additionalProperties": false,

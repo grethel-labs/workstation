@@ -28,6 +28,9 @@ class ConsoleWatchTest(unittest.TestCase):
         # lightdm is still logging the person in: no restart in the first 45 seconds
         self.assertEqual(self.mod.decide(False, True, 20, 5), (False, 0))
 
+    def test_a_switch_in_progress_is_left_alone(self):
+        self.assertEqual(self.mod.decide(False, True, 500, 1, locked=True), (False, 1))
+
     def test_stopped_lightdm_is_not_started_by_the_watchdog(self):
         self.assertEqual(self.mod.decide(False, False, 500, 5), (False, 0))
 
