@@ -1911,6 +1911,7 @@ KASM_UNIT = """[Unit]
 Description=KasmVNC browser session of %i (workstation)
 After=network-online.target
 Wants=network-online.target
+RequiresMountsFor=/home
 
 [Service]
 Type=forking

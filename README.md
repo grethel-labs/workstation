@@ -70,7 +70,7 @@ A desktop theme is a validated `desktop` block per user (and as a workstation de
 - `greeting`: what a new terminal shows (themed ASCII art, with `sysinfo` also fastfetch); a marked block in `~/.bashrc`.
 - `dock`: exactly these launchers (plus the dock launchers of the user's apps), so no browser appears twice; `false` leaves the dock alone.
 - `system_theme`: GTK 2/3/4, Thunar and the other system apps, terminal colours, launcher; notifications and the panel follow the GTK style.
-- `editor`: a VS Code colour theme in the palette of the theme (an extension in the Flatpak VS Code directory, generated), plus pixel icons for VS Code and Minecraft (Prism Launcher) in the icon theme. VS Code's `settings.json` (theme, Terminus font) is written only when the user has none; a file of the user is never replaced.
+- `editor`: a VS Code colour theme in the palette of the theme (an extension in the Flatpak VS Code directory, generated), plus pixel icons for VS Code and Minecraft (Prism Launcher) in the icon theme. VS Code's `settings.json` (theme, Terminus font) is written only when the user has none; a file of the user is never replaced. VS Code opens a folder in Restricted Mode first and keeps extensions (also this theme) off there: click `Trust` once in VS Code (`Manage` in the yellow bar), restart it, and the theme is on.
 - On a console user the login and lock screen (the lightdm greeter) follow the theme.
 - Unknown keys or values are refused with the path of the mistake. Without `desktop` nothing changes. The older `theme`/`animated` of a user still work.
 - What the theme wrote is listed in `~/.local/share/workstation/theme-owned.json`; switching a part or the whole theme off removes exactly
