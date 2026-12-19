@@ -744,7 +744,7 @@ class GuestClientTest(unittest.TestCase):
         doc = guest_document(ws, self.cfg.provisioning)
         self.assertEqual(doc['address'], '10.0.0.80')
         self.assertEqual(doc['users'][0], {'name': 'anna', 'password': 'pw-anna-123', 'console': True, 'browser': False,
-                                          'theme': None, 'animated': True, 'vault_unlock': 'off'})
+                                          'desktop': None, 'vault_unlock': 'off'})
         self.assertEqual(doc['source_network'], '10.0.0.0/24')
         self.assertIsNone(doc['browser']['tls_cert'])
         self.assertIsNone(doc['browser']['sign_in'])

@@ -1,0 +1,339 @@
+{
+ "name": "retro-space",
+ "label": "Retro Space",
+ "version": 2,
+ "font": "Terminus (TTF)",
+ "apt": [
+  "fonts-terminus"
+ ],
+ "palette": {
+  "void": "#0B0A1E",
+  "deep": "#17103A",
+  "violet": "#2A2260",
+  "purple": "#5A38A8",
+  "lilac": "#7A4CD6",
+  "grey": "#8D86B8",
+  "cream": "#F4ECD8",
+  "magenta": "#D03FA0",
+  "cyan": "#3AD0E0",
+  "ice": "#9BE7EF",
+  "amber": "#FFC857",
+  "orange": "#FF8A3D",
+  "red": "#E5484D",
+  "navy": "#2C3A7A"
+ },
+ "scenes": [
+  "city",
+  "space"
+ ],
+ "widgets": [
+  "clock",
+  "sysinfo",
+  "visualizer",
+  "bonsai"
+ ],
+ "defaults": {
+  "wallpaper": {
+   "scene": "city",
+   "animated": true,
+   "fps": 4
+  },
+  "widgets": [
+   "clock",
+   "sysinfo"
+  ],
+  "greeting": {
+   "ascii": true,
+   "sysinfo": true
+  },
+  "dock": {
+   "apps": null
+  },
+  "system_theme": true
+ },
+ "sprite_colors": {
+  "k": "void",
+  "w": "cream",
+  "g": "grey",
+  "p": "purple",
+  "l": "lilac",
+  "m": "magenta",
+  "c": "cyan",
+  "i": "ice",
+  "y": "amber",
+  "o": "orange",
+  "d": "violet",
+  "r": "red",
+  "n": "navy",
+  "e": "deep"
+ },
+ "sprites": {
+  "terminal": [
+   "kkkkkkkkkkkkkkkk",
+   "kmmmmmmmmmmmmmmk",
+   "kmwmwmwmmmmmmmmk",
+   "kkkkkkkkkkkkkkkk",
+   "keeeeeeeeeeeeeek",
+   "keceeeeeeeeeeeek",
+   "keiceeeeeeeeeeek",
+   "keeiceeeeeeeeeek",
+   "keeiceeeeeeeeeek",
+   "keiceeeeeeeeeeek",
+   "keceeeyyyyeeeeek",
+   "keeeeeeeeeeeeeek",
+   "keeeeeeeeeeeeeek",
+   "keeeeeeeeeeeeeek",
+   "kkkkkkkkkkkkkkkk",
+   "................"
+  ],
+  "folder": [
+   "................",
+   "................",
+   ".kkkkkk.........",
+   "kyyyyyyk........",
+   "kyoooooykkkkkkk.",
+   "kyoooooyyyyyyyyk",
+   "kyoooooooooooook",
+   "kyooyyyyyyyyyook",
+   "kyoyyyyyyyyyyyok",
+   "kyoyyyyyyyyyyyok",
+   "kyoyyyyyyyyyyyok",
+   "kyoooooooooooook",
+   "kyyyyyyyyyyyyyyk",
+   "kkkkkkkkkkkkkkkk",
+   "................",
+   "................"
+  ],
+  "home": [
+   "................",
+   ".......kk.......",
+   "......kmmk......",
+   ".....kmmmmk.....",
+   "....kmmmmmmk....",
+   "...kmmmmmmmmk...",
+   "..kmmmmmmmmmmk..",
+   ".kkkkkkkkkkkkkk.",
+   "..kwwwwwwwwwwk..",
+   "..kwwwkkkkwwwk..",
+   "..kwwwkyykwwwk..",
+   "..kwwwkykkwwwk..",
+   "..kwwwkyykwwwk..",
+   "..kwwwkyykwwwk..",
+   "..kkkkkkkkkkkk..",
+   "................"
+  ],
+  "globe": [
+   "................",
+   ".....kkkkkk.....",
+   "...kkcccciikk...",
+   "..kccciccciiick.",
+   ".kcccciccciiickk",
+   ".kcnnciccciiiick",
+   "kccnnnccciccicck",
+   "kcccnnccicccccck",
+   "kcciccccccnnncck",
+   "kcciicccccnnnick",
+   ".kcciiccccnnick.",
+   ".kccciicccnncck.",
+   "..kcccciiccckk..",
+   "...kkccccckk....",
+   ".....kkkkkk.....",
+   "................"
+  ],
+  "gear": [
+   "................",
+   ".......kk.......",
+   "....kk.gg.kk....",
+   "...kgg.gg.ggk...",
+   "....kggggggk....",
+   "..kgggkkkkgggk..",
+   ".kgg.kppppk.ggk.",
+   ".kggkkpggpkkggk.",
+   ".kggkkpggpkkggk.",
+   ".kgg.kppppk.ggk.",
+   "..kgggkkkkgggk..",
+   "....kggggggk....",
+   "...kgg.gg.ggk...",
+   "....kk.gg.kk....",
+   ".......kk.......",
+   "................"
+  ],
+  "note": [
+   "................",
+   "..kkkkkkkkkkk...",
+   "..kwwwwwwwwwkk..",
+   "..kwkkkkkkwwwkk.",
+   "..kwwwwwwwwwwwk.",
+   "..kwkkkkkkkkwwk.",
+   "..kwwwwwwwwwwwk.",
+   "..kwkkkkkkkwwwk.",
+   "..kwwwwwwwwwwwk.",
+   "..kwkkkkkwwwwwk.",
+   "..kwwwwwwwwwwwk.",
+   "..kwwwwwwwwwwwk.",
+   "..kwwwwwwwwwwwk.",
+   "..kkkkkkkkkkkkk.",
+   "................",
+   "................"
+  ],
+  "search": [
+   "................",
+   "....kkkkkk......",
+   "...kiiiiiik.....",
+   "..kiccccccik....",
+   "..kicccccccik...",
+   "..kicccccccik...",
+   "..kicccccccik...",
+   "..kiccccccik....",
+   "...kiiiiiikk....",
+   "....kkkkkk.koyk.",
+   ".........koyk...",
+   "..........koyk..",
+   "...........koyk.",
+   "............koyk",
+   "................",
+   "................"
+  ],
+  "desktop": [
+   "................",
+   ".kkkkkkkkkkkkkk.",
+   ".kggggggggggggk.",
+   ".kgeeeeeeeeeegk.",
+   ".kgeeeecccceegk.",
+   ".kgeeccciceeegk.",
+   ".kgeeeeccceeegk.",
+   ".kgeeeeeeeeeegk.",
+   ".kgeeeeeeeeeegk.",
+   ".kggggggggggggk.",
+   ".kkkkkkkkkkkkkk.",
+   ".......kk.......",
+   ".....kkggkk.....",
+   "....kggggggk....",
+   "....kkkkkkkk....",
+   "................"
+  ],
+  "trash": [
+   "................",
+   ".....kkkkkk.....",
+   "..kkkkgggkkkk...",
+   "..kggggggggggk..",
+   "...kkkkkkkkkk...",
+   "...kgkgkgkgkgk..",
+   "...kgkgkgkgkgk..",
+   "...kgkgkgkgkgk..",
+   "...kgkgkgkgkgk..",
+   "...kgkgkgkgkgk..",
+   "...kgkgkgkgkgk..",
+   "...kgkgkgkgkgk..",
+   "...kgggggggggk..",
+   "....kkkkkkkkk...",
+   "................",
+   "................"
+  ]
+ },
+ "icon_names": {
+  "terminal": [
+   "apps",
+   [
+    "utilities-terminal",
+    "org.xfce.terminal",
+    "org.xfce.terminalemulator",
+    "xfce-terminal",
+    "terminal"
+   ]
+  ],
+  "folder": [
+   "places",
+   [
+    "folder",
+    "inode-directory",
+    "system-file-manager",
+    "org.xfce.thunar",
+    "thunar",
+    "org.xfce.filemanager"
+   ]
+  ],
+  "search": [
+   "apps",
+   [
+    "org.xfce.appfinder",
+    "xfce4-appfinder",
+    "system-search",
+    "edit-find"
+   ]
+  ],
+  "desktop": [
+   "places",
+   [
+    "user-desktop",
+    "preferences-desktop-display",
+    "video-display",
+    "org.xfce.showdesktop"
+   ]
+  ],
+  "home": [
+   "places",
+   [
+    "user-home",
+    "folder-home"
+   ]
+  ],
+  "globe": [
+   "apps",
+   [
+    "web-browser",
+    "internet-web-browser",
+    "google-chrome",
+    "chromium",
+    "org.mozilla.firefox",
+    "firefox",
+    "applications-internet",
+    "org.xfce.webbrowser"
+   ]
+  ],
+  "gear": [
+   "apps",
+   [
+    "preferences-system",
+    "org.xfce.settings.manager",
+    "xfce4-settings-manager",
+    "applications-system",
+    "org.xfce.settings.appearance"
+   ]
+  ],
+  "note": [
+   "apps",
+   [
+    "accessories-text-editor",
+    "text-editor",
+    "org.xfce.mousepad",
+    "mousepad",
+    "text-x-generic"
+   ]
+  ],
+  "trash": [
+   "places",
+   [
+    "user-trash",
+    "user-trash-full",
+    "edittrash"
+   ]
+  ]
+ },
+ "logo": [
+  "     .   *     .      *    .   ",
+  "  *     _.--\"\"\"\"--._     .      ",
+  "     .-'   .   *   '-.   *    ",
+  "   .'  *      .-\"\"-.  '.      ",
+  "=====|======(        )=====|==",
+  "   '.   .    '-.__.-'  .'  *  ",
+  "  .  '-._  *     .  _.-'      ",
+  "   *     '--......--'   .     "
+ ],
+ "dock_defaults": [
+  "xfce4-terminal.desktop",
+  "thunar.desktop",
+  "xfce-settings-manager.desktop",
+  "xfce4-appfinder.desktop"
+ ]
+}
