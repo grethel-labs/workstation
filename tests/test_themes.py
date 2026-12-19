@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'guest'))
 
+import apps as appslib  # noqa: E402
 import themes  # noqa: E402
 from themes import art, style  # noqa: E402
 from retro_desktop import Sky, bands, human_rate, uptime_text  # noqa: E402
@@ -26,6 +27,46 @@ DESK = {'theme': 'retro-space'}
 class ThemeParts(unittest.TestCase):
     def setUp(self):
         art.use(M)
+
+    def test_icons_for_vscode_and_minecraft(self):
+        files = art.icon_theme()
+        for name in ('com.visualstudio.code', 'org.prismlauncher.PrismLauncher'):
+            self.assertIn(f'scalable/apps/{name}.svg', files)
+
+    def names(self, icons=()):
+        return {Path(f).stem for f in art.icon_theme(list(icons))}
+
+    def test_every_dock_entry_has_an_icon_in_the_theme(self):
+        # no foreign icon in the dock: the default launchers and every app of the catalogue
+        have = self.names(s for a in appslib.CATALOG for s in appslib.normalize({'id': a}, ['ben'])['icons'])
+        for desktop, wanted in M['dock_icons'].items():
+            self.assertTrue(have & set(wanted), desktop)
+        self.assertEqual(set(M['dock_icons']), set(M['dock_defaults']))
+        for app in appslib.CATALOG:
+            spec = appslib.normalize({'id': app}, ['ben'])
+            if spec['dock']:
+                self.assertTrue(spec['icons'], app)
+                self.assertTrue(set(spec['icons']) & self.names(spec['icons']), app)
+
+    def test_an_app_without_sprite_gets_a_generated_tile_with_its_initial(self):
+        files = art.icon_theme(['com.anthropic.claude'])
+        svg = files['scalable/apps/com.anthropic.claude.svg']
+        self.assertIn('<rect', svg)
+        self.assertNotEqual(svg, files['scalable/apps/com.visualstudio.code.svg'])
+        self.assertNotEqual(art.icon_theme(['org.x.Zed'])['scalable/apps/org.x.Zed.svg'], svg)   # another letter
+        self.assertEqual(art.icon_theme(['com.anthropic.claude']), files)                      # deterministic
+
+    def test_names_with_a_sprite_keep_their_sprite(self):
+        files = art.icon_theme(['com.visualstudio.code'])
+        self.assertEqual(files['scalable/apps/com.visualstudio.code.svg'], art.icon_theme()['scalable/apps/com.visualstudio.code.svg'])
+
+    def test_panel_plugin_icons_are_themed(self):
+        have = self.names()
+        for name in ('org.xfce.panel.applicationsmenu', 'xfce4-whiskermenu', 'audio-volume-high-symbolic',
+                     'audio-volume-muted-symbolic', 'network-wireless-signal-excellent-symbolic',
+                     'network-wired-symbolic', 'org.xfce.panel.showdesktop', 'com.discordapp.Discord',
+                     'org.gnome.Software'):
+            self.assertIn(name, have)
 
     def test_manifest_sprites_are_16x16_and_use_known_colours(self):
         for name, rows in M['sprites'].items():
@@ -92,10 +133,23 @@ class Resolve(unittest.TestCase):
         self.assertEqual(d['widgets'], ['clock', 'sysinfo'])
         self.assertTrue(d['greeting']['ascii'] and d['system_theme'])
 
+    def test_app_icons_are_declared_by_the_app(self):
+        self.assertIn('com.visualstudio.code', appslib.normalize({'id': 'vscode'}, ['ben'])['icons'])
+        spec = appslib.normalize({'id': 'claude', 'flatpak': ['com.anthropic.Claude'], 'dock': 'com.anthropic.Claude.desktop'}, ['ben'])
+        self.assertEqual(spec['icons'], ['com.anthropic.Claude'])   # default: the name of the desktop file
+        spec = appslib.normalize({'id': 'claude', 'flatpak': ['com.anthropic.Claude'], 'icons': ['claude', 'anthropic']}, ['ben'])
+        self.assertEqual(spec['icons'], ['claude', 'anthropic'])
+        with self.assertRaises(appslib.Invalid):
+            appslib.normalize({'id': 'claude', 'flatpak': ['com.anthropic.Claude'], 'icons': ['../x']}, ['ben'])
+
     def test_every_part_switches_off(self):
         d = themes.resolve({'theme': 'retro-space', 'wallpaper': False, 'widgets': [], 'greeting': False, 'dock': False,
                             'system_theme': False})
         self.assertEqual((d['wallpaper'], d['widgets'], d['greeting'], d['dock'], d['system_theme']), (None, [], None, None, False))
+
+    def test_editor_part_defaults_on_and_switches_off(self):
+        self.assertTrue(themes.resolve({'theme': 'retro-space'})['editor'])
+        self.assertFalse(themes.resolve({'theme': 'retro-space', 'editor': False})['editor'])
 
     def test_off_values(self):
         self.assertIsNone(themes.resolve(None))
@@ -111,6 +165,7 @@ class Resolve(unittest.TestCase):
             'bad scene': ({'theme': 'retro-space', 'wallpaper': {'scene': 'beach'}}, 'wallpaper.scene'),
             'bad fps': ({'theme': 'retro-space', 'wallpaper': {'fps': 60}}, 'wallpaper.fps'),
             'bad bool': ({'theme': 'retro-space', 'system_theme': 'yes'}, 'system_theme'),
+            'bad editor': ({'theme': 'retro-space', 'editor': 'dark'}, 'editor'),
             'bad dock': ({'theme': 'retro-space', 'dock': {'apps': ['../x.desktop']}}, 'dock.apps'),
             'widgets without wallpaper': ({'theme': 'retro-space', 'wallpaper': False}, 'drawn on the theme wallpaper'),
             'unknown nested key': ({'theme': 'retro-space', 'greeting': {'art': True}}, 'unknown key art'),
@@ -266,6 +321,44 @@ class ThemeProvision(unittest.TestCase):
         rc = self.root / 'home/ben/.bashrc'
         self.assertNotIn('workstation theme', rc.read_text() if rc.exists() else '')
         self.assertFalse(self.exists('/home/ben/.local/share/workstation/theme-owned.json'))
+
+    EXT = '/home/ben/.var/app/com.visualstudio.code/data/vscode/extensions/workstation.retro-space-1.0.0'
+    SETTINGS = '/home/ben/.var/app/com.visualstudio.code/config/Code/User/settings.json'
+
+    def test_vscode_theme_and_settings_are_written(self):
+        self.run_provision(self.doc(DESK))
+        pkg = json.loads(self.read(self.EXT + '/package.json'))
+        self.assertTrue(pkg['capabilities']['untrustedWorkspaces']['supported'])   # else off in Restricted Mode
+        label = pkg['contributes']['themes'][0]
+        theme = json.loads(self.read(f"{self.EXT}/{label['path'].lstrip('./')}"))
+        self.assertEqual(theme['type'], 'dark')
+        self.assertEqual(theme['colors']['editor.background'].lower(), M['palette']['void'].lower())
+        settings = json.loads(self.read(self.SETTINGS))
+        self.assertEqual(settings['workbench.colorTheme'], label['label'])
+        self.assertIn('Terminus', settings['editor.fontFamily'])
+
+    def test_a_vscode_settings_file_of_the_user_is_never_replaced(self):
+        mine = self.root / self.SETTINGS.lstrip('/')
+        mine.parent.mkdir(parents=True)
+        mine.write_text('{"editor.fontSize": 20}\n')
+        self.run_provision(self.doc(DESK))
+        self.assertEqual(mine.read_text(), '{"editor.fontSize": 20}\n')
+        self.assertTrue(self.exists(self.EXT + '/package.json'))
+        self.run_provision(document())
+        self.assertEqual(mine.read_text(), '{"editor.fontSize": 20}\n')
+        self.assertFalse(self.exists(self.EXT + '/package.json'))
+
+    def test_vscode_part_switches_off_cleanly(self):
+        self.run_provision(self.doc(DESK))
+        self.run_provision(self.doc({'theme': 'retro-space', 'editor': False}))
+        self.assertFalse(self.exists(self.EXT + '/package.json'))
+        self.assertFalse(self.exists(self.SETTINGS))
+        self.assertTrue(self.exists('/home/ben/.config/gtk-3.0/gtk.css'))
+
+    def test_icons_of_the_users_apps_reach_the_icon_theme(self):
+        self.run_provision(self.doc(DESK, apps=[{'id': 'claude', 'flatpak': ['com.anthropic.Claude'],
+                                                  'dock': 'com.anthropic.Claude.desktop'}]))
+        self.assertTrue(self.exists('/usr/share/icons/RetroSpace/scalable/apps/com.anthropic.Claude.svg'))
 
     def test_switching_one_part_off_removes_only_its_files(self):
         self.run_provision(self.doc(DESK))
