@@ -2,6 +2,7 @@
 """Put app launchers into the bottom dock of the Xfce panel of the user running this (idempotent).
 
     dock.py add FILE.desktop...    FILE is a desktop file id from /usr/share/applications or the Flatpak exports
+    dock.py sync FILE.desktop...   make the launchers of the dock exactly these, in this order (no duplicates)
 
 Run as the user. With a running session the change reaches the live panel (the session's bus is used);
 without one a private bus writes the user's panel settings for the next login.
@@ -85,8 +86,53 @@ def add(files: list[str], env: dict) -> list[str]:
     return added
 
 
+def sync(files: list[str], env: dict) -> list[str]:
+    """Replace the launchers of the dock by exactly these (the panel's own defaults included: no browser twice)."""
+    props = xq('-lv', env=env).splitlines()
+    types = {m.group(1): m.group(2) for line in props if (m := re.match(r'^/plugins/plugin-(\d+)\s+(\S+)$', line))}
+    panels = {m.group(1): ints(xq('-p', f'/panels/panel-{m.group(1)}/plugin-ids', env=env))
+              for line in props if (m := re.match(r'^/panels/panel-(\d+)/plugin-ids\s', line))}
+    launchers = lambda ids: [i for i in ids if types.get(str(i)) == 'launcher']  # noqa: E731
+    dock = max(panels, key=lambda k: len(launchers(panels[k])), default=None)
+    if dock is None:
+        raise RuntimeError('no dock panel found')
+    ids = panels[dock]
+    at = min((ids.index(i) for i in launchers(ids)), default=len(ids))
+    keep = [i for i in ids if i not in launchers(ids)]
+    for i in launchers(ids):   # forget the old launchers (and their copies of the desktop files)
+        subprocess.run(['xfconf-query', '-c', CHANNEL, '-r', '-R', '-p', f'/plugins/plugin-{i}'], env=env, capture_output=True)
+        shutil.rmtree(Path.home() / '.config/xfce4/panel' / f'launcher-{i}', ignore_errors=True)
+    new_id = max([int(k) for k in types] + [0]) + 1
+    placed, added = [], []
+    for name in files:
+        src = find_desktop(name)
+        if src is None:
+            continue
+        target = Path.home() / '.config/xfce4/panel' / f'launcher-{new_id}'
+        target.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, target / name)
+        xq('--create', '-p', f'/plugins/plugin-{new_id}', '-t', 'string', '-s', 'launcher', env=env)
+        xq('--create', '-p', f'/plugins/plugin-{new_id}/items', '-t', 'string', '-s', name, '--force-array', env=env)
+        placed.append(new_id)
+        added.append(name)
+        new_id += 1
+    ids = keep[:at] + placed + keep[at:]
+    args = ['-p', f'/panels/panel-{dock}/plugin-ids']
+    for i in ids:
+        args += ['-t', 'int', '-s', str(i)]
+    xq(*args, env=env)
+    return added
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) < 3 or argv[1] != 'add' or not all(DESKTOP_RE.fullmatch(a) for a in argv[2:]):
+    if len(argv) >= 2 and argv[1] == 'sync':
+        verb = sync
+    elif len(argv) >= 2 and argv[1] == 'add':
+        verb = add
+    else:
+        print(__doc__)
+        return 2
+    if len(argv) < 3 or not all(DESKTOP_RE.fullmatch(a) for a in argv[2:]):
         print(__doc__)
         return 2
     env = dict(os.environ)
@@ -98,8 +144,8 @@ def main(argv: list[str]) -> int:
             return 1
     if bus:
         env['DBUS_SESSION_BUS_ADDRESS'] = bus
-        added = add(argv[2:], env)
-        if added:  # the panel picks up new launchers only after a restart
+        added = verb(argv[2:], env)
+        if added or verb is sync:  # the panel picks up new launchers only after a restart
             subprocess.run(['xfce4-panel', '-r'], env=env, capture_output=True)
     else:  # no session: a private bus; xfconfd writes the user's files on exit
         env[PRIVATE_BUS] = '1'  # the second run must not start yet another bus (that loop was a fork bomb)

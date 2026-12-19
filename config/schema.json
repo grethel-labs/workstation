@@ -65,6 +65,130 @@
           ]
         }
       }
+    },
+    "desktop": {
+      "description": "A desktop theme (guest/themes/<name>/theme.json) with every part switchable; false or null: no theme. Unknown keys are refused.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "const": false
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "theme"
+          ],
+          "properties": {
+            "theme": {
+              "enum": [
+                "retro-space"
+              ]
+            },
+            "wallpaper": {
+              "oneOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "scene": {
+                      "enum": [
+                        "city",
+                        "space"
+                      ],
+                      "default": "city"
+                    },
+                    "animated": {
+                      "type": "boolean",
+                      "default": true
+                    },
+                    "fps": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 12,
+                      "default": 4
+                    }
+                  }
+                }
+              ],
+              "description": "false: keep the wallpaper as it is"
+            },
+            "widgets": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "clock",
+                  "sysinfo",
+                  "visualizer",
+                  "bonsai"
+                ]
+              },
+              "default": [
+                "clock",
+                "sysinfo"
+              ]
+            },
+            "greeting": {
+              "oneOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "ascii": {
+                      "type": "boolean",
+                      "default": true
+                    },
+                    "sysinfo": {
+                      "type": "boolean",
+                      "default": true
+                    }
+                  }
+                }
+              ],
+              "description": "what a new terminal shows"
+            },
+            "dock": {
+              "oneOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "apps": {
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "maxItems": 16,
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[^/]+\\.desktop$"
+                      }
+                    }
+                  }
+                }
+              ],
+              "description": "false: leave the dock alone"
+            },
+            "system_theme": {
+              "type": "boolean",
+              "default": true,
+              "description": "style GTK 2/3/4 apps, terminal and launcher too"
+            }
+          }
+        }
+      ]
     }
   },
   "properties": {
@@ -357,13 +481,18 @@
                   "description": "default: true, false for the console user"
                 },
                 "theme": {
-                  "enum": ["retro-space"],
-                  "description": "desktop theme of this user (guest/themes.py); without it the standard look stays"
+                  "enum": [
+                    "retro-space"
+                  ],
+                  "description": "older short form of desktop.theme"
                 },
                 "animated": {
                   "type": "boolean",
                   "default": true,
-                  "description": "theme animation (low fps, small regions); false gives a still picture"
+                  "description": "older short form of desktop.wallpaper.animated"
+                },
+                "desktop": {
+                  "$ref": "#/$defs/desktop"
                 }
               }
             }
@@ -397,7 +526,12 @@
                 "description": "also show the console screen in the browser (kasmxproxy), for TV sessions"
               },
               "quality": {
-                "enum": ["off", "lan", "wan", "mobile"],
+                "enum": [
+                  "off",
+                  "lan",
+                  "wan",
+                  "mobile"
+                ],
                 "default": "wan",
                 "description": "browser stream profile: H.264 frame rate and quality for the network (off keeps KasmVNC's defaults)"
               }
@@ -548,7 +682,9 @@
           },
           "console_users": {
             "type": "array",
-            "items": {"type": "string"},
+            "items": {
+              "type": "string"
+            },
             "uniqueItems": true,
             "description": "users besides the console user who may hold the GPU console, one at a time (bin/service console --set USER); needs an enabled stream"
           },
@@ -569,6 +705,10 @@
                 "type": "boolean"
               }
             }
+          },
+          "desktop": {
+            "$ref": "#/$defs/desktop",
+            "description": "default desktop theme of users without their own desktop"
           }
         },
         "oneOf": [
