@@ -24,7 +24,8 @@ def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str 
     a = ws.ambilight
     return {
         'address': ws.address,
-        'users': [{'name': u.name, 'password': u.password.resolve(), 'console': u.console, 'browser': u.browser}
+        'users': [{'name': u.name, 'password': u.password.resolve(), 'console': u.console, 'browser': u.browser,
+                   'theme': u.theme, 'animated': u.animated}
                   for u in ws.users],
         'screens': ws.screens,
         'browser': {'enabled': ws.browser.enabled, 'allowed_networks': ws.browser.allowed_networks,
@@ -49,6 +50,9 @@ def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str 
         'reverse_path_filter': len(ws.interfaces) > 1,
         'console_resolution': console_resolution,
         'timezone': timezone,
+        'volumes': sorted(ws.volumes),
+        'workspace': ({'group': ws.workspace.group, 'projects': [{'url': x.url, 'path': x.path} for x in ws.workspace.projects]}
+                      if ws.workspace else None),
     }
 
 
