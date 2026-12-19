@@ -1003,7 +1003,8 @@ def end_console_session(name: str) -> None:
     sid = seat_session_id(name)
     if sid is None:
         return
-    run(['runuser', '-u', name, '--', 'env', 'DISPLAY=:0', f'XAUTHORITY={home(name)}/.Xauthority',
+    # the logout command may wait for the session to end: it must not eat the grace period
+    run(['timeout', '3', 'runuser', '-u', name, '--', 'env', 'DISPLAY=:0', f'XAUTHORITY={home(name)}/.Xauthority',
          'xfce4-session-logout', '--logout', '--fast'], check=False)
     deadline = time.monotonic() + GRACE_SECONDS
     while time.monotonic() < deadline:
