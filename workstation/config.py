@@ -104,6 +104,8 @@ class OpenBao:
     token: 'SecretRef | None'
     role_id: 'SecretRef | None'
     secret_id: 'SecretRef | None'
+    writer_role_id: 'SecretRef | None' = None  # the writer AppRole of OpsTend's app access; used by vault-password only
+    writer_secret_id: 'SecretRef | None' = None
 
 
 @dataclass(frozen=True)
@@ -684,6 +686,7 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
         workspace = Workspace()
     if workspace is not None and workspace.group in {u.name for u in users} | {'root', 'wsadmin'}:
         raise ConfigError(f'{w}.workspace.group: must not be the name of a user')
+    apps = [_app_secrets(a, f'{w}.apps') for a in apps]
     return Workstation(
         name=_str(d['name'], f'{w}.name', NAME_RE),
         vmid=_int(d['vmid'], f'{w}.vmid', 100, 999999999 - HOLDER_OFFSET),
@@ -767,6 +770,19 @@ def _sources_of(items: Any) -> list[str]:
     return out
 
 
+def _app_secrets(app: dict, where: str) -> dict:
+    """Replace the secret references of an app's options (the AI gateway's key and authority) by SecretRef
+    objects; they are read only when the guest document is made, never stored in a plan or log."""
+    gw = (app.get('options') or {}).get('gateway')
+    if not isinstance(gw, dict):
+        return app
+    gw = dict(gw)
+    gw['keys'] = {u: _secret(k, f'{where}[{app["id"]}].gateway.keys.{u}') if isinstance(k, dict) else k for u, k in gw['keys'].items()}
+    if isinstance(gw.get('ca'), dict):
+        gw['ca'] = _secret(gw['ca'], f'{where}[{app["id"]}].gateway.ca')
+    return {**app, 'options': {**app['options'], 'gateway': gw}}
+
+
 def _usb(value: Any, where: str) -> Usb:
     d = _obj(value, where, set(), {'host_devices', 'remote'})
     ids = [_str(i, f'{where}.host_devices', USB_ID_RE) for i in _list(d.get('host_devices', []), f'{where}.host_devices', 0, 4)]
@@ -795,7 +811,7 @@ def _ambilight(value: Any, where: str) -> Ambilight:
 
 
 def _openbao(value: Any) -> OpenBao:
-    d = _obj(value, 'openbao', {'url'}, {'tls_ca', 'tls_fingerprint', 'token', 'approle'})
+    d = _obj(value, 'openbao', {'url'}, {'tls_ca', 'tls_fingerprint', 'token', 'approle', 'writer'})
     url = _str(d['url'], 'openbao.url')
     if not re.fullmatch(r'https://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?/?', url):
         raise ConfigError('openbao.url: expected https://host[:port]')
@@ -815,10 +831,15 @@ def _openbao(value: Any) -> OpenBao:
     else:
         a = _obj(d['approle'], 'openbao.approle', {'role_id', 'secret_id'})
         role, secret = _secret(a['role_id'], 'openbao.approle.role_id'), _secret(a['secret_id'], 'openbao.approle.secret_id')
-    for ref in (token, role, secret):
+    w_role = w_secret = None
+    if 'writer' in d:
+        w = _obj(d['writer'], 'openbao.writer', {'approle'})
+        a = _obj(w['approle'], 'openbao.writer.approle', {'role_id', 'secret_id'})
+        w_role, w_secret = _secret(a['role_id'], 'openbao.writer.approle.role_id'), _secret(a['secret_id'], 'openbao.writer.approle.secret_id')
+    for ref in (token, role, secret, w_role, w_secret):
         if ref is not None and ref.kind == 'openbao':
             raise ConfigError('openbao: its own credentials cannot come from OpenBao')
-    return OpenBao(url.rstrip('/'), ca, fingerprint, token, role, secret)
+    return OpenBao(url.rstrip('/'), ca, fingerprint, token, role, secret, w_role, w_secret)
 
 
 def parse_config(data: Any, path: str = '') -> Config:

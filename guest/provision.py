@@ -372,17 +372,29 @@ def validate(doc: dict) -> dict:
 
 # --- steps ----------------------------------------------------------------------------
 
+def open_url(url: str):
+    """Some download networks refuse Python's default client name; say who asks."""
+    return urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'workstation-provisioning/1.0'}),
+                                  timeout=120)  # noqa: S310 (fixed https URL)
+
+
 def fetch_checked(url: str, sha256: str, target: str) -> None:
+    """Download to a file, hashing on the way (a large package does not have to fit in memory), keep it only when
+    the checksum is the expected one."""
     if DRYRUN:
         run(['download', url, target])
         return
-    with urllib.request.urlopen(url, timeout=120) as resp:  # noqa: S310 (fixed https URL)
-        data = resp.read()
-    digest = hashlib.sha256(data).hexdigest()
-    if digest != sha256:
-        raise RuntimeError(f'{url} has checksum {digest}, expected {sha256}')
     p(target).parent.mkdir(parents=True, exist_ok=True)
-    p(target).write_bytes(data)
+    tmp = p(target).with_name(p(target).name + '.part')
+    digest = hashlib.sha256()
+    with open_url(url) as resp, open(tmp, 'wb') as out:
+        while chunk := resp.read(1 << 20):
+            digest.update(chunk)
+            out.write(chunk)
+    if digest.hexdigest() != sha256:
+        tmp.unlink()
+        raise RuntimeError(f'{url} has checksum {digest.hexdigest()}, expected {sha256}')
+    os.replace(tmp, p(target))
 
 
 def set_timezone(tz: str | None) -> None:
@@ -457,6 +469,10 @@ def install_packages(doc: dict | None = None) -> None:
             if 'install ok installed' not in installed:
                 fetch_checked(deb['url'], deb['sha256'], f'{cache}/{deb["package"]}.deb')
                 run(['apt-get', 'install', '-y', '-q', f'{cache}/{deb["package"]}.deb'])
+    install_binaries(app_specs)
+    upgrade = [pkg for spec in app_specs if spec['update'] for pkg in spec['apt']]
+    if upgrade:
+        run(['apt-get', 'install', '-y', '-q', '--only-upgrade', *upgrade])
     for pin in PINS.values():
         installed = '' if DRYRUN else run(['dpkg-query', '-W', '-f', '${Version}', pin['package']], check=False)
         if installed.startswith(pin['version']):
@@ -473,6 +489,39 @@ def install_packages(doc: dict | None = None) -> None:
             p(deb).write_bytes(data)
         run(['apt-get', 'install', '-y', '-q', deb])
     run(['systemctl', 'enable', '--now', 'qemu-guest-agent.service'])
+
+
+def install_binaries(app_specs: list[dict]) -> None:
+    """Release binaries for everybody: checked by SHA-256, one member taken from a .tar.gz, replaced when the pin changed."""
+    import io
+    import tarfile
+    for spec in app_specs:
+        for item in spec['binary']:
+            dest = f'{appslib.BIN_DIRS[item["dir"]]}/{item["name"]}'
+            marker = f'/var/lib/workstation/apps/bin-{item["name"]}.sha256'
+            if (DRYRUN or p(dest).exists()) and p(marker).exists() and p(marker).read_text().strip() == item['sha256']:
+                continue
+            if DRYRUN:
+                run(['download', item['url'], dest])
+                write(marker, item['sha256'] + '\n')
+                continue
+            with open_url(item['url']) as resp:
+                data = resp.read()
+            digest = hashlib.sha256(data).hexdigest()
+            if digest != item['sha256']:
+                raise RuntimeError(f'{item["url"]} has checksum {digest}, expected {item["sha256"]}')
+            if item['member']:
+                with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as tar:
+                    info = tar.getmember(item['member'])
+                    if not info.isreg():
+                        raise RuntimeError(f'{item["member"]} in {item["url"]} is not a regular file')
+                    data = tar.extractfile(info).read()
+            p(dest).parent.mkdir(parents=True, exist_ok=True)
+            tmp = p(dest).with_name(p(dest).name + '.new')
+            tmp.write_bytes(data)
+            tmp.chmod(0o755)
+            os.replace(tmp, p(dest))
+            write(marker, item['sha256'] + '\n')
 
 
 APPS_STATE = '/var/lib/workstation/apps'
@@ -601,7 +650,10 @@ def setup_apps(doc: dict) -> None:
     A step with when=change runs again only when the app's definition (packages, steps, users, options)
     changed since its last success; when=always runs on every apply. Nothing runs after a failure."""
     for spec in doc.get('apps') or []:
-        digest = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
+        public = json.loads(json.dumps(spec))
+        if spec['hook'] == 'opencode' and public['options'].get('gateway'):
+            public['options']['gateway']['keys'] = sorted(public['options']['gateway']['keys'])  # users, never the keys
+        digest = hashlib.sha256(json.dumps(public, sort_keys=True).encode()).hexdigest()
         marker = f'{APPS_STATE}/{spec["id"]}.sha256'
         unchanged = p(marker).exists() and p(marker).read_text().strip() == digest
         if spec['hook'] == 'chrome':
@@ -609,6 +661,8 @@ def setup_apps(doc: dict) -> None:
             render_chrome(spec['options'])
             for user, st in render_profiles(spec).items():
                 app_log(spec['id'], f'bookmark sets for {user}: {st}')
+        elif spec['hook'] == 'opencode':
+            setup_opencode(spec)
         elif spec['hook'] == 'minecraft':
             updates = appslib.prism_config_updates(spec['options'])
             for user in spec['users']:
@@ -617,6 +671,8 @@ def setup_apps(doc: dict) -> None:
                 write(cfg, ini_set(old, 'General', updates), 0o644, owner=user)
                 for inst in spec['options']['instances']:
                     setup_instance(user, inst, spec['options']['memory_mib'])
+        if spec['launcher']:
+            write(f'/usr/share/applications/ws-{spec["id"]}.desktop', appslib.desktop_entry(spec['id'], spec['launcher']))
         for i, step in enumerate(spec['setup']):
             if unchanged and step['when'] == 'change':
                 continue
@@ -676,6 +732,40 @@ def setup_dock(doc: dict) -> None:
         if not DRYRUN and not p(f'{home(user)}/.config/xfce4').exists():
             continue  # the user never logged in: the panel does not exist yet; the next apply adds the launchers
         run(['python3', '-I', f'{LIB}/dock.py', 'add', *files], user=user, check=False)
+
+
+def gateway_models(gw: dict, key: str) -> list[str]:
+    """The model ids the gateway offers this key (asked now), or the configured list."""
+    if gw['models']:
+        return gw['models']
+    if DRYRUN:
+        return []
+    ctx = ssl.create_default_context(cadata=gw['ca']) if gw['ca'] else ssl.create_default_context()
+    req = urllib.request.Request(f'{gw["url"]}/v1/models', headers={'Authorization': f'Bearer {key}'})
+    try:
+        with urllib.request.urlopen(req, context=ctx, timeout=20) as resp:  # noqa: S310 (configured internal https URL)
+            return sorted(m['id'] for m in json.loads(resp.read())['data'])[:100]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise RuntimeError(f'opencode: cannot read the model list from {gw["url"]} ({exc}); set gateway.models') from None
+
+
+def setup_opencode(spec: dict) -> None:
+    """OpenCode wired to the gateway for the users that hold a key: wrapper with the gateway's authority,
+    one config per user (mode 0600, the key lives only there). Users without a key get nothing."""
+    gw = spec['options'].get('gateway')
+    ca = bool(gw and gw['ca'])
+    if ca:
+        write('/etc/workstation/ai/gateway-ca.pem', gw['ca'].strip() + '\n')
+    write('/usr/local/bin/opencode', '#!/bin/sh\n# OpenCode; trusts the AI gateway\'s own authority (and nothing else) when one is set up.\n'
+          + ('export NODE_EXTRA_CA_CERTS=/etc/workstation/ai/gateway-ca.pem\n' if ca else '')
+          + 'exec /usr/local/lib/workstation/bin/opencode "$@"\n', 0o755)
+    if not gw:
+        return
+    for user, key in gw['keys'].items():
+        if user not in spec['users']:
+            continue
+        config = appslib.opencode_config(gw, key, gateway_models(gw, key))
+        write(f'{home(user)}/.config/opencode/opencode.json', json.dumps(config, indent=2) + '\n', 0o600, owner=user)
 
 
 def refresh_dynamic(name: str, items: object) -> dict:
@@ -1433,6 +1523,21 @@ def _remove_theme(name: str, keep: set[str]) -> bool:
     return changed
 
 
+def _seeds(name: str, desktop: dict) -> dict[str, str]:
+    """Settings files of the user that the theme only creates: not when the user has changed or made their own."""
+    raw = read_owned(f'{home(name)}/{THEME_STATE}', name)
+    try:
+        ours = json.loads(raw)['files'] if raw else {}
+    except (ValueError, KeyError):
+        ours = {}
+    out = {}
+    for path, content in themelib.user_seeds(name, desktop).items():
+        current = read_owned(path, name)
+        if current is None or _sha(current) in (_sha(content), ours.get(path)):
+            out[path] = content
+    return out
+
+
 def setup_theme(doc: dict) -> list[str]:
     """Write the theme of every themed user and take it away from users who no longer have one.
 
@@ -1445,11 +1550,12 @@ def setup_theme(doc: dict) -> list[str]:
     changed = []
     if wanted:
         install_lib()
-        for path, content in themelib.system_files(list(wanted.values())).items():
+        for path, content in themelib.system_files(list(wanted.values()), sorted({i for s in doc.get('apps') or [] for i in s.get('icons', [])})).items():
             write(path, content)
     setup_greeter(doc, wanted)
     for name, desktop in wanted.items():
         files = themelib.user_files(name, desktop, _app_docks(doc, name))
+        files.update(_seeds(name, desktop))
         blocks = themelib.user_blocks(name, desktop)
         keep = set(files) | set(blocks)
         did = _remove_theme(name, keep)   # parts that were switched off since the last apply
@@ -2011,6 +2117,7 @@ KASM_UNIT = """[Unit]
 Description=KasmVNC browser session of %i (workstation)
 After=network-online.target
 Wants=network-online.target
+RequiresMountsFor=/home
 
 [Service]
 Type=forking

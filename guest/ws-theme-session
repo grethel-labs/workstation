@@ -71,6 +71,18 @@ def off():
     return 0
 
 
+def animator():
+    """Start the animated desktop; xfdesktop is replaced only once the animator is up (else it stays)."""
+    log = open(Path.home() / '.cache' / 'ws-retro-desktop.log', 'w')
+    proc = subprocess.Popen(['python3', f'{LIB}/retro_desktop.py'], stdout=log, stderr=log, start_new_session=True)
+    for _ in range(12):
+        time.sleep(0.5)
+        if proc.poll() is not None:
+            return False
+    subprocess.run(['pkill', '-u', ME, '-x', 'xfdesktop'], capture_output=True)
+    return True
+
+
 def bonsai():
     """cbonsai in a small frameless terminal at the lower left, below all windows."""
     w, h = screen_size()
@@ -123,14 +135,13 @@ def main():
     stop_extras()
     wall = s.get('wallpaper')
     if wall and (wall['animated'] or s.get('widgets')):
-        subprocess.run(['pkill', '-u', ME, '-x', 'xfdesktop'], capture_output=True)
-        time.sleep(0.3)
-        log = open(Path.home() / '.cache' / 'ws-retro-desktop.log', 'w')
-        subprocess.Popen(['python3', f'{LIB}/retro_desktop.py'], stdout=log, stderr=log, start_new_session=True)
-        if 'bonsai' in s.get('widgets', []):
-            bonsai()
-        return 0
-    if not wall:
+        if animator():
+            if 'bonsai' in s.get('widgets', []):
+                bonsai()
+            return 0
+        print('ws-theme-session: the animated desktop did not start (see ~/.cache/ws-retro-desktop.log); '
+              'keeping xfdesktop with a still wallpaper', file=sys.stderr)
+    elif not wall:
         start_xfdesktop()
         return 0
     img = still_wallpaper(s)

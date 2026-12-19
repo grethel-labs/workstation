@@ -185,6 +185,11 @@
               "type": "boolean",
               "default": true,
               "description": "style GTK 2/3/4 apps, terminal and launcher too"
+            },
+            "editor": {
+              "type": "boolean",
+              "default": true,
+              "description": "VS Code colour theme in the palette of the theme (Flatpak VS Code); settings.json only when the user has none"
             }
           }
         }

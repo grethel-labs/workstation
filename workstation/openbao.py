@@ -65,6 +65,21 @@ def _token(bao: OpenBao) -> str:
     return _TOKENS[key]
 
 
+def _writer_token(bao: OpenBao) -> str:
+    """Token of the writer role (OpsTend's app access, write permission on); only writing uses it."""
+    if bao.writer_role_id is None or bao.writer_secret_id is None:
+        raise ConfigError('OpenBao: no writer role configured. Switch on the write permission in the app access of '
+                          'OpsTend and put the writer role under openbao.writer.approle')
+    key = -id(bao)
+    if key not in _TOKENS:
+        auth = _call(bao, 'POST', 'auth/approle/login',
+                     body={'role_id': bao.writer_role_id.resolve(), 'secret_id': bao.writer_secret_id.resolve()}).get('auth') or {}
+        if not auth.get('client_token'):
+            raise ConfigError('OpenBao writer login gave no token')
+        _TOKENS[key] = auth['client_token']
+    return _TOKENS[key]
+
+
 def read_secret(bao: OpenBao | None, ref: str) -> str:
     """Return FIELD of the KV v2 secret MOUNT/PATH, for a reference MOUNT/PATH#FIELD."""
     if bao is None:
@@ -79,9 +94,12 @@ def read_secret(bao: OpenBao | None, ref: str) -> str:
 
 
 def write_secret_field(bao: OpenBao | None, ref: str, value: str) -> None:
-    """Set FIELD of the KV v2 secret MOUNT/PATH and keep its other fields (KV v2 writes replace the whole secret)."""
+    """Set FIELD of the KV v2 secret MOUNT/PATH and keep its other fields (KV v2 writes replace the whole secret).
+
+    The old fields are read with the read role; the write goes through the writer role, which can only write."""
     if bao is None:
         raise ConfigError(f'secret <secret openbao:{ref}>: no openbao section')
+    _writer_token(bao)  # fail with the clear message before anything is read
     location, _, field = ref.partition('#')
     mount, _, path = location.partition('/')
     url = f'{urllib.parse.quote(mount)}/data/{urllib.parse.quote(path)}'
@@ -91,4 +109,4 @@ def write_secret_field(bao: OpenBao | None, ref: str, value: str) -> None:
         if 'HTTP 404' not in str(exc):
             raise
         current = {}
-    _call(bao, 'POST', url, token=_token(bao), body={'data': {**current, field: value}})
+    _call(bao, 'POST', url, token=_writer_token(bao), body={'data': {**current, field: value}})
