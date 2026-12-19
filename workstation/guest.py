@@ -45,6 +45,7 @@ def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str 
         'cec': ws.cec,
         'console_users': ws.console_users,
         'follow_console': ws.follow_console,
+        'one_desktop': ws.one_desktop,
         'stream': {'enabled': ws.stream.enabled, 'allowed_networks': ws.stream.allowed_networks},
         'source_network': prov.source_network,
         'reverse_path_filter': len(ws.interfaces) > 1,
@@ -114,10 +115,10 @@ class Guest:
         return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', 'mood'],
                                      stdin=json.dumps(doc), timeout=300))
 
-    def set_console(self, user: str) -> dict:
+    def set_console(self, user: str, force: bool = False) -> dict:
         """Give the GPU console to USER now (the guest ends the current console session)."""
         self._upload()
-        return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', 'console', user], timeout=120))
+        return self._plain(['console', user, *(['--force'] if force else [])], timeout=180)
 
     def set_dynamic(self, name: str, items: list[dict]) -> dict:
         """Store a dynamic bookmark list in the guest (Chrome's policy is rendered again)."""

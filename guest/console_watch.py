@@ -7,6 +7,7 @@ up for a while and the console holder has no session on the seat twice in a row,
 """
 from __future__ import annotations
 
+import fcntl
 import re
 import subprocess
 import sys
@@ -14,12 +15,16 @@ from pathlib import Path
 
 LIGHTDM_CONF = '/etc/lightdm/lightdm.conf.d/50-workstation.conf'
 STATE = '/run/workstation-console-watch'
+LOCK = '/run/workstation-console.lock'  # held while the console changes hands
 SETTLE_SECONDS = 45  # lightdm is still logging the person in before this
 LOOKS = 2  # misses in a row before a restart
 
 
-def decide(has_session: bool, lightdm_active: bool, lightdm_age: float, misses: int) -> tuple[bool, int]:
-    """(restart lightdm now, misses to remember)."""
+def decide(has_session: bool, lightdm_active: bool, lightdm_age: float, misses: int,
+           locked: bool = False) -> tuple[bool, int]:
+    """(restart lightdm now, misses to remember). A switch in progress is no outage."""
+    if locked:
+        return False, misses
     if has_session or not lightdm_active or lightdm_age < SETTLE_SECONDS:
         return False, 0
     misses += 1
@@ -46,11 +51,17 @@ def main() -> int:
               _out(['loginctl', 'list-sessions', '--no-legend']).splitlines()) if len(c) >= 4)
     state = Path(STATE)
     misses = int(state.read_text() or 0) if state.exists() else 0
-    restart, misses = decide(has, active, age, misses)
-    state.write_text(str(misses))
-    if restart:
-        print(f'console of {holder} has no session: restarting lightdm', flush=True)
-        subprocess.run(['systemctl', 'restart', 'lightdm.service'], check=False)
+    with open(LOCK, 'a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            locked = False
+        except OSError:
+            locked = True
+        restart, misses = decide(has, active, age, misses, locked)
+        state.write_text(str(misses))
+        if restart:
+            print(f'console of {holder} has no session: restarting lightdm', flush=True)
+            subprocess.run(['systemctl', 'restart', 'lightdm.service'], check=False)
     return 0
 
 

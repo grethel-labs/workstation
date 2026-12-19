@@ -160,8 +160,8 @@ class World:
                 return {'console_user': 'anna', 'console_session': True, 'sunshine': True, 'clients': ['Timo Mac'],
                         'addresses': {'eth1': ['10.10.111.78/16']}}
 
-            def set_console(self, user):
-                world.consoles[self.ws.name] = user
+            def set_console(self, user, force=False):
+                world.consoles[self.ws.name] = user if not force else user + '!'
                 return {'console': user, 'changed': True}
 
             def set_mood(self, doc):
@@ -392,6 +392,12 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('ws-games: console: no session', out['problems'])
         self.assertIn('ws-games: sunshine: down', out['problems'])
+
+    def test_console_force(self):
+        w = World()
+        run_cli(w, 'apply')
+        code, out = run_cli(w, 'console', '--set', 'ben', '--force')
+        self.assertEqual((code, w.consoles), (0, {'ws-games': 'ben!'}))
 
     def test_mirror_url_scales(self):
         from workstation.apply import browser_entries
