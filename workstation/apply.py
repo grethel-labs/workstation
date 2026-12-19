@@ -171,7 +171,8 @@ def status(cfg: Config, pve, host, guest_factory, kiosk_in_scope: bool) -> dict:
                 if h.get('volumes'):
                     entry['volumes'] = h['volumes']
                 entry.update(renderer=h.get('renderer'), vulkan=h.get('vulkan'), sunshine=h.get('sunshine'),
-                             console=h.get('console'), browser=browser_entries(ws, sessions))
+                             console=h.get('console'), console_user=h.get('console_user'),
+                             console_session=h.get('console_session'), browser=browser_entries(ws, sessions))
                 if h.get('addresses'):
                     entry['addresses'] = h['addresses']
         out['workstations'][ws.name] = entry
@@ -197,8 +198,11 @@ def health_problems(cfg: Config, st: dict) -> list[str]:
         for b in e.get('browser', []):
             if not b.get('ok'):
                 problems.append(f'{ws.name}: browser session of {b["user"]} does not answer')
-        if ws.stream.enabled and any(u.console for u in ws.users) and e.get('sunshine') is not True:
-            problems.append(f'{ws.name}: Sunshine is not running')
+        if ws.stream.enabled and any(u.console for u in ws.users):
+            if e.get('console_session') is False:
+                problems.append(f'{ws.name}: console: no session')
+            if e.get('sunshine') is not True:
+                problems.append(f'{ws.name}: sunshine: down')
         for vol, mounted in (e.get('volumes') or {}).items():
             if not mounted:
                 problems.append(f'{ws.name}: the {vol} volume is not mounted')

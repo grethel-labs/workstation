@@ -518,6 +518,22 @@ class ProvisionDryRun(unittest.TestCase):
         for bad in ('carl', 'ben; id', '../x'):
             self.assertEqual(self.console_cmd(bad).returncode, 2, bad)
 
+    def test_console_watchdog_installed_with_a_stream(self):
+        self.run_provision(document())
+        self.assertIn('console_watch.py', self.read('/etc/systemd/system/workstation-console-watch.service'))
+        self.assertIn('OnUnitActiveSec=15', self.read('/etc/systemd/system/workstation-console-watch.timer'))
+        self.assertTrue(self.exists('/usr/local/lib/workstation/console_watch.py'))
+        enabled = [c['argv'] for c in self.commands() if c['argv'][:2] == ['systemctl', 'enable']]
+        self.assertIn(['systemctl', 'enable', '--now', 'workstation-console-watch.timer'], enabled)
+
+    def test_no_console_watchdog_without_a_stream(self):
+        doc = document()
+        doc['stream'] = {'enabled': False, 'allowed_networks': []}
+        self.run_provision(doc)
+        self.assertFalse(self.exists('/etc/systemd/system/workstation-console-watch.timer'))
+        off = [c['argv'] for c in self.commands() if c['argv'][:2] == ['systemctl', 'disable']]
+        self.assertIn(['systemctl', 'disable', '--now', 'workstation-console-watch.timer'], off)
+
     def test_console_user_with_browser(self):
         doc = document()
         doc['users'][0]['browser'] = True
@@ -815,6 +831,88 @@ class WaitReadyTest(unittest.TestCase):
         self.assertIn('host key', str(ctx.exception))
 
 
+class MoonlightGuestTest(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('ws_provision_ml', PROVISION)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / 'etc/lightdm/lightdm.conf.d').mkdir(parents=True)
+        (self.root / 'etc/lightdm/lightdm.conf.d/50-workstation.conf').write_text('[Seat:*]\nautologin-user=tgrethel\n')
+        self.mod.ROOT = str(self.root)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def fake_run(self, sessions, sunshine):
+        def run(argv, stdin=None, check=True, user=None):
+            if argv[:2] == ['loginctl', 'list-sessions']:
+                return sessions
+            if argv[:1] == ['systemctl'] and 'is-active' in argv:
+                return 'active\n' if sunshine else 'inactive\n'
+            return ''
+        return run
+
+    def test_console_session_is_the_holder_on_seat0(self):
+        text = ('      1 1001 anna     seat0 tty7\n     c2 1002 tgrethel -     -\n     c3 1002 tgrethel seat0 tty7\n')
+        self.assertTrue(self.mod.console_session(text, 'tgrethel'))  # a browser session has no seat
+        self.assertFalse(self.mod.console_session('c2 1002 tgrethel - -\n', 'tgrethel'))
+        self.assertFalse(self.mod.console_session('', 'tgrethel'))
+        self.assertFalse(self.mod.console_session('1 1001 anna seat0 tty7\n', 'tgrethel'))
+
+    def test_sunshine_down_without_console_session(self):
+        with mock.patch.object(self.mod, 'run', self.fake_run('c2 1002 tgrethel - -\n', False)):
+            with self.assertRaises(RuntimeError) as ctx:
+                self.mod.require_sunshine()
+        self.assertEqual(str(ctx.exception), 'Sunshine is not running: console has no session')
+
+    def test_sunshine_down_with_console_session(self):
+        with mock.patch.object(self.mod, 'run', self.fake_run('c3 1002 tgrethel seat0 tty7\n', False)):
+            with self.assertRaises(RuntimeError) as ctx:
+                self.mod.require_sunshine()
+        self.assertIn('console has a session', str(ctx.exception))
+
+    def test_sunshine_up_passes(self):
+        with mock.patch.object(self.mod, 'run', self.fake_run('c3 1002 tgrethel seat0 tty7\n', True)):
+            self.mod.require_sunshine()
+
+    def test_no_pending_pairing_message(self):
+        self.mod.SUNSHINE_WAIT = 0.2
+        (self.root / 'etc/workstation').mkdir(parents=True)
+        (self.root / 'etc/workstation/sunshine-admin').write_text('admin\nsecret\n')
+        self.mod.require_sunshine = lambda: None
+        calls = lambda m, path, body=None: {'pairings': []}  # noqa: E731
+        with mock.patch.object(self.mod, 'sunshine_api', lambda: (calls, self.mod.time.monotonic() + 0.1)), \
+                mock.patch('time.sleep'):
+            with self.assertRaises(RuntimeError) as ctx:
+                self.mod.sunshine_accept('1234', 'Timo Mac')
+        self.assertIn('no pending pairing: start pairing in Moonlight first', str(ctx.exception))
+
+    def test_list(self):
+        (self.root / 'etc/workstation').mkdir(parents=True, exist_ok=True)
+        clients = {'named_certs': [{'name': 'Timo Mac', 'uuid': 'u1'}, {'name': 'kiosk', 'uuid': 'u2'}]}
+        api = lambda m, path, body=None: clients  # noqa: E731
+        with mock.patch.object(self.mod, 'run', self.fake_run('c3 1002 tgrethel seat0 tty7\n', True)), \
+                mock.patch.object(self.mod, 'sunshine_api', lambda: (api, 0)), \
+                mock.patch.object(self.mod, 'addresses', lambda out: {'eth1': ['10.10.111.78/16']}):
+            out = self.mod.moonlight_list()
+        self.assertEqual(out, {'console_user': 'tgrethel', 'console_session': True, 'sunshine': True,
+                               'clients': ['Timo Mac', 'kiosk'], 'addresses': {'eth1': ['10.10.111.78/16']}})
+
+    def test_list_while_sunshine_is_down_still_answers(self):
+        with mock.patch.object(self.mod, 'run', self.fake_run('', False)), \
+                mock.patch.object(self.mod, 'addresses', lambda out: {}):
+            out = self.mod.moonlight_list()
+        self.assertEqual((out['console_session'], out['sunshine'], out['clients']), (False, False, None))
+
+    def test_health_reports_console_session(self):
+        with mock.patch.object(self.mod, 'run', self.fake_run('c2 1002 tgrethel - -\n', False)):
+            out = self.mod.health()
+        self.assertEqual((out['console_user'], out['console_session']), ('tgrethel', False))
+
+
 class SunshineAcceptTest(unittest.TestCase):
     def setUp(self):
         import importlib.util
@@ -829,6 +927,7 @@ class SunshineAcceptTest(unittest.TestCase):
         (root / 'etc/lightdm/lightdm.conf.d/50-workstation.conf').write_text('[Seat:*]\nautologin-user=anna\n')
         self.mod.ROOT = str(root)
         self.mod.SUNSHINE_WAIT = 0.2
+        self.mod.require_sunshine = lambda: None  # tested in MoonlightGuestTest
 
     def tearDown(self):
         self.tmp.cleanup()
