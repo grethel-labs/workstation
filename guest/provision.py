@@ -96,7 +96,10 @@ HYPERHDR = {
     'key_sha256': 'b471162d3a23d3ed45c181e0c946f8aa216ca752c22ff7ff421e4afcb89be533',
     'repo': 'https://awawa-dev.github.io',
 }
-GROUPS = 'render,video,input,ssl-cert'
+GROUPS = 'render,video,ssl-cert'
+# /dev/input/event* and /dev/uinput belong to this group: a member reads every keyboard of the GPU
+# console (and Moonlight's) and can type into it. Only people who may hold the console need it.
+INPUT_GROUP = 'input'
 
 
 class Invalid(ValueError):
@@ -677,12 +680,27 @@ def refresh_dynamic(name: str, items: object) -> dict:
     return {'list': name, 'entries': len(clean), 'changed': changed, **({'profiles': profiles} if cfg.exists() else {})}
 
 
-def create_users(users: list[dict]) -> None:
+def unix_group_members(group: str) -> set[str]:
+    path = p('/etc/group')
+    for line in path.read_text().splitlines() if path.exists() else []:
+        parts = line.split(':')
+        if len(parts) == 4 and parts[0] == group:
+            return {m for m in parts[3].split(',') if m}
+    return set()
+
+
+def create_users(users: list[dict], holders: list[str]) -> None:
+    """Console holders get the input group; anyone else loses it, so a browser-only person can
+    neither read the console's keyboard nor type into it."""
+    readers = unix_group_members(INPUT_GROUP)
     for u in users:
+        groups = f'{GROUPS},{INPUT_GROUP}' if u['name'] in holders else GROUPS
         if user_exists(u['name']):
-            run(['usermod', '-aG', GROUPS, u['name']])
+            run(['usermod', '-aG', groups, u['name']])
         else:
-            run(['useradd', '--create-home', '--shell', '/bin/bash', '--groups', GROUPS, u['name']])
+            run(['useradd', '--create-home', '--shell', '/bin/bash', '--groups', groups, u['name']])
+        if u['name'] not in holders and u['name'] in readers:
+            run(['gpasswd', '-d', u['name'], INPUT_GROUP])
 
 
 def set_passwords(users: list[dict]) -> None:
@@ -1286,7 +1304,7 @@ def apply(doc: dict) -> dict:
     console = current_console(users, doc)
     install_packages(doc)
     set_timezone(doc.get('timezone'))
-    create_users(users)
+    create_users(users, console_holders(users, doc))
     sunshine_credentials(console, doc)
     set_passwords(users)
     cert, tls_changed = setup_tls(doc)
