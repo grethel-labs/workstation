@@ -131,6 +131,12 @@ Every operation and exit code: [service contract](docs/contract.md).
   paired Moonlight client uses that desktop. Put it on a display you control, or turn the
   stream off and the console locks as usual. Details and reporting: [SECURITY.md](SECURITY.md).
 
+## Data volumes
+
+`volumes` and `workspace` give a workstation a persistent `/home` and a shared, group-writable
+`/workspace` (with git projects) on their own disks, kept across a rebuild of the VM:
+[docs/volumes.md](docs/volumes.md).
+
 ## Tests
 
 ```sh
