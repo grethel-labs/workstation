@@ -188,3 +188,57 @@ Mods and shader packs always carry a SHA-256 and come from an https `url` or a `
 Each app can put a launcher into the bottom dock of the Xfce panel (`dock`: the catalog sets it for Chrome,
 VS Code, Discord, Prism and the store; `"dock": false` turns it off, `"dock": "x.desktop"` sets another).
 `app-store` installs GNOME Software with the Flathub source, so users can install Flathub apps themselves.
+
+## AI tools: Claude, Codex, OpenCode
+
+| App id | What | Source (official only) | Checked by |
+| --- | --- | --- | --- |
+| `claude-code` | CLI `claude` for everybody (`/usr/bin`), launcher "Claude Code" in the menu | Anthropic's apt repository (stable channel) | signing key pinned by SHA-256; apt verifies the packages |
+| `claude-desktop` | Claude desktop app (Linux beta: Chat, Cowork, Claude Code), dock icon | Anthropic's apt repository | same key |
+| `codex` | CLI `codex` for everybody (`/usr/local/bin`), launcher "Codex" | OpenAI's release on GitHub | SHA-256 of the archive pinned in the catalog |
+| `chatgpt-desktop` | ChatGPT desktop app for Linux (preview, with Codex), dock icon | OpenAI's `.deb` | SHA-256 pinned in the catalog |
+| `opencode` | CLI `opencode`, launcher "OpenCode", optional wiring to the AI gateway | OpenCode's release on GitHub | SHA-256 pinned in the catalog |
+
+There is no unofficial repackaging in here: both desktop apps are the vendors' own Linux builds (checked
+2026-12-19: Claude Desktop Linux beta since 2026-06-30 on Ubuntu 22.04+/Debian 12+; the ChatGPT desktop app for
+Linux in preview since 2026-08-11 on Ubuntu 24.04/26.04). Cowork in Claude Desktop needs KVM; the workstation VM
+has no nested virtualization, so there Chat and Claude Code work but Cowork reports "requires hardware
+virtualization".
+
+**Sign-in (nothing secret in the VM or the configuration).** Every user signs in once themselves:
+`claude` and `codex` print a link (or open Chrome); log in with the subscription account in the browser and
+return. The desktop apps open a sign-in page the same way. The tokens stay in the user's own home directory,
+written by the tools; the workstation never sees or stores them.
+
+**Updates.** `claude-code` and `claude-desktop` come from apt: they update with `apt upgrade`, or set
+`"update": true` on the app and every `apply` upgrades them. The three binaries and the ChatGPT `.deb` are
+pinned in `guest/apps.py`: a newer workstation release carries newer pins and the next `apply` replaces the
+file (a changed pin is detected by its checksum). The ChatGPT address always serves the newest build, so its pin
+can go stale: `apply` then stops with a checksum message instead of installing something unchecked; update the
+pin from the new file's SHA-256. The tools' own auto-updaters stay out of it (the files belong to root).
+
+### OpenCode on the AI gateway
+
+`opencode` with `options.gateway` writes a ready `~/.config/opencode/opencode.json` (mode 0600) for the users
+listed in `keys`, nobody else, so OpenCode works at the first start without typing a key. The provider is the
+gateway's OpenAI-compatible API (`<url>/v1`); the models are the ones the key may use (asked at apply, or the
+list in `models`).
+
+```json
+{"id": "opencode", "users": ["tgrethel"], "options": {"gateway": {
+  "url": "https://10.10.1.3:9445",
+  "ca": {"ref": "file:/etc/workstation/gateway-ca.pem"},
+  "keys": {"tgrethel": {"ref": "openbao:opstend/apps/workstation/ws-main/tgrethel-gateway#key"}},
+  "default_model": "qwen4"}}}
+```
+
+* The key is one **client key** of the gateway (`gwk_...`) per workstation user, made with the gateway's own
+  action "Make a key for a client" (scope `subscription` reaches local models and the subscriptions behind the
+  gateway, `local` only local models). It is read from the secret reference on the host when the guest
+  document is made and ends in that user's config file only; never in the JSON configuration, Git, a plan, a log
+  or the state of the app. Revoke it with the gateway's action "Switch off a client's key".
+* `ca` is the gateway's own authority (from its action "Show connection data"); OpenCode gets it through a small
+  wrapper (`NODE_EXTRA_CA_CERTS`), the system trust store is not changed.
+* The gateway is reached on the internal network only (the VM's LAN address, e.g. `https://10.10.1.3:9445`);
+  nothing is published.
+* Users without an entry in `keys` (anna, ben, ...) get the program but no access.
