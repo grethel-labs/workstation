@@ -41,6 +41,8 @@ VOLUMES = {'home': ('scsi1', 'WSHOME', '/home'), 'workspace': ('scsi2', 'WSWORKS
 WORKSPACE_GROUP_RE = re.compile(r'^[a-z][a-z0-9_-]{0,30}$')
 PROJECT_URL_RE = re.compile(r'^https://[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~%+-]+){1,8}/?$')
 PROJECT_PATH_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._-]{0,63}){0,3}$')
+DIR_REALM_RE = re.compile(r'^[A-Z][A-Z0-9.-]{1,62}$')
+DIR_HOST_RE = re.compile(r'^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?){1,6}$')
 HOLDER_OFFSET = 100000  # the config-only VM that keeps a destroyed workstation's volumes
 USB_ID_RE = re.compile(r'^[0-9a-f]{4}:[0-9a-f]{4}$')
 TIMEZONE_RE = re.compile(r'^(UTC|[A-Z][A-Za-z_-]{1,30}(/[A-Z][A-Za-z0-9_+-]{1,30}){1,2})$')
@@ -117,13 +119,14 @@ class SecretRef:
 @dataclass(frozen=True)
 class User:
     name: str
-    password: SecretRef
+    password: 'SecretRef | None'  # None: a Directory user, who has no local password
     console: bool
     browser: bool
     theme: str | None = None  # a desktop theme of guest/themes.py; None keeps the standard look
     animated: bool = True  # theme animation (cheap, low fps); false: still picture
     vault_unlock: str = 'off'  # 'auto': the password manager opens without typing (see docs/apps.md)
     vault_password: 'SecretRef | None' = None  # openbao: reference of the user's master password (auto only)
+    directory: bool = False  # the person comes from the Directory (FreeIPA), not from a local account
 
 
 @dataclass(frozen=True)
@@ -196,6 +199,19 @@ class Ambilight:
 
 
 @dataclass(frozen=True)
+class DirectoryJoin:
+    realm: str  # Kerberos realm, e.g. IPA.HOME.ARPA
+    server: str  # the Directory server's name
+    address: str  # its address (the guest asks it for the zone)
+    otp: 'SecretRef | None' = None  # one-time enrollment password; only read while the VM is not enrolled
+    domain: str = ''  # DNS domain, default the realm in lower case
+
+    @property
+    def zone(self) -> str:
+        return self.domain or self.realm.lower()
+
+
+@dataclass(frozen=True)
 class Project:
     url: str
     path: str
@@ -234,6 +250,12 @@ class Workstation:
     apps: list[dict] = field(default_factory=list)
     volumes: dict[str, int] = field(default_factory=dict)  # volume name -> size in GiB (see VOLUMES)
     workspace: Workspace | None = None
+    directory: DirectoryJoin | None = None
+
+    @property
+    def fqdn(self) -> str:
+        """The VM's name in the Directory domain (ipa-client-install needs a fully qualified name)."""
+        return f'{self.name}.{self.directory.zone}' if self.directory else self.name
 
     @property
     def holder_vmid(self) -> int:
@@ -540,7 +562,7 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
     w = f'workstations[{i}]'
     d = _obj(value, w, {'name', 'vmid', 'cores', 'memory_mib', 'disk_gib', 'gpu', 'users', 'browser', 'stream'},
              {'network', 'interfaces', 'screens', 'reserved_cores', 'memory_min_mib', 'session', 'bundles', 'mood', 'usb',
-              'tv', 'ambilight', 'cec', 'console_users', 'follow_console', 'apps', 'volumes', 'workspace'})
+              'tv', 'ambilight', 'cec', 'console_users', 'follow_console', 'apps', 'volumes', 'workspace', 'directory'})
     if ('network' in d) == ('interfaces' in d):
         raise ConfigError(f'{w}: set network or interfaces, not both' if 'network' in d else f'{w}: set network or interfaces')
     if 'network' in d:
@@ -560,7 +582,10 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
     users = []
     for j, u in enumerate(_list(d['users'], f'{w}.users', 1, 16)):
         uw = f'{w}.users[{j}]'
-        u = _obj(u, uw, {'name', 'password'}, {'console', 'browser', 'theme', 'animated', 'vault_unlock', 'vault_password'})
+        u = _obj(u, uw, {'name'}, {'password', 'directory', 'console', 'browser', 'theme', 'animated', 'vault_unlock', 'vault_password'})
+        from_directory = _bool(u.get('directory', False), f'{uw}.directory')
+        if from_directory == ('password' in u):
+            raise ConfigError(f'{uw}: set password (local user) or directory: true (no password), not both or neither')
         console = _bool(u.get('console', False), f'{uw}.console')
         browser = _bool(u.get('browser', not console), f'{uw}.browser')
         theme = None
@@ -582,8 +607,8 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
                 raise ConfigError(f'{uw}.vault_password: expected an openbao: reference')
         elif 'vault_password' in u:
             raise ConfigError(f'{uw}.vault_password: only with vault_unlock: auto')
-        users.append(User(name, _secret(u['password'], f'{uw}.password'), console, browser,
-                          theme, _bool(u.get('animated', True), f'{uw}.animated'), unlock, vault_password))
+        users.append(User(name, None if from_directory else _secret(u['password'], f'{uw}.password'), console, browser,
+                          theme, _bool(u.get('animated', True), f'{uw}.animated'), unlock, vault_password, from_directory))
     if len({u.name for u in users}) != len(users):
         raise ConfigError(f'{w}.users: names must be unique')
     if sum(u.console for u in users) > 1:
@@ -651,6 +676,15 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
     if any(u.vault_unlock == 'auto' for u in users) and not any(
             a.get('id') == 'google-chrome' and (a.get('options') or {}).get('bitwarden_server') for a in apps):
         raise ConfigError(f'{w}.users: vault_unlock auto needs the google-chrome app with options.bitwarden_server')
+    directory = _directory(d['directory'], f'{w}.directory') if 'directory' in d else None
+    if any(u.directory for u in users):
+        if directory is None:
+            raise ConfigError(f'{w}.users: users from the Directory need the directory section')
+        ba = _access(d['browser'], f'{w}.browser', tls=True)
+        if any(u.browser for u in users if u.directory) and not (ba.enabled and ba.sign_in):
+            raise ConfigError(f'{w}.users: a Directory user has no local password, so browser sessions need browser.sign_in')
+    if directory is not None and not any(u.directory for u in users):
+        raise ConfigError(f'{w}.directory: no user comes from the Directory (directory: true)')
     volumes = _volumes(d['volumes'], f'{w}.volumes') if 'volumes' in d else {}
     workspace = _workspace(d['workspace'], f'{w}.workspace') if 'workspace' in d else None
     if workspace is None and 'workspace' in volumes:
@@ -683,7 +717,16 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
         apps=apps,
         volumes=volumes,
         workspace=workspace,
+        directory=directory,
     )
+
+
+def _directory(value: Any, where: str) -> DirectoryJoin:
+    d = _obj(value, where, {'realm', 'server', 'address'}, {'otp', 'domain'})
+    realm = _str(d['realm'], f'{where}.realm', DIR_REALM_RE)
+    domain = _str(d['domain'], f'{where}.domain', DIR_HOST_RE) if 'domain' in d else realm.lower()
+    return DirectoryJoin(realm, _str(d['server'], f'{where}.server', DIR_HOST_RE), _addr(d['address'], f'{where}.address'),
+                         _secret(d['otp'], f'{where}.otp') if 'otp' in d else None, domain)
 
 
 def _volumes(value: Any, where: str) -> dict[str, int]:

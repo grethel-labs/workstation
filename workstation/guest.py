@@ -5,7 +5,7 @@ import json
 import time
 from pathlib import Path
 
-from .config import Provisioning, Workstation, palette
+from .config import ConfigError, Provisioning, Workstation, palette
 from .ssh import RemoteError, SshRunner
 
 GUEST_DIR = Path(__file__).resolve().parents[1] / 'guest'
@@ -18,13 +18,24 @@ def mood_document(mood_id: str, revision: int = 1) -> dict:
             'motion': dict(entry['motion']), 'revision': revision}
 
 
+def _otp(ref) -> str | None:
+    """The one-time enrollment password, or None when it is not (any more) there: only an unenrolled VM needs it."""
+    if ref is None:
+        return None
+    try:
+        return ref.resolve()
+    except ConfigError:
+        return None
+
+
 def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str = '1920x1080',
                    timezone: str | None = None) -> dict:
     """The JSON document provision.py reads on stdin; resolves the secrets."""
     a = ws.ambilight
     return {
         'address': ws.address,
-        'users': [{'name': u.name, 'password': u.password.resolve(), 'console': u.console, 'browser': u.browser,
+        'users': [{'name': u.name, 'password': u.password.resolve() if u.password else None, 'directory': u.directory,
+                   'console': u.console, 'browser': u.browser,
                    'theme': u.theme, 'animated': u.animated, 'vault_unlock': u.vault_unlock}
                   for u in ws.users],
         'screens': ws.screens,
@@ -50,6 +61,9 @@ def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str 
         'reverse_path_filter': len(ws.interfaces) > 1,
         'console_resolution': console_resolution,
         'timezone': timezone,
+        'directory': ({'realm': ws.directory.realm, 'domain': ws.directory.zone, 'server': ws.directory.server,
+                       'address': ws.directory.address, 'fqdn': ws.fqdn,
+                       'otp': _otp(ws.directory.otp)} if ws.directory else None),
         'volumes': sorted(ws.volumes),
         'workspace': ({'group': ws.workspace.group, 'projects': [{'url': x.url, 'path': x.path} for x in ws.workspace.projects]}
                       if ws.workspace else None),

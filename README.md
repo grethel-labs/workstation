@@ -140,6 +140,11 @@ Every operation and exit code: [service contract](docs/contract.md).
   paired Moonlight client uses that desktop. Put it on a display you control, or turn the
   stream off and the console locks as usual. Details and reporting: [SECURITY.md](SECURITY.md).
 
+## Users from the Directory
+
+`users[].directory: true` and a `directory` section join the VM to the Directory (FreeIPA) and let
+people log in with their Directory account, with no local password: [docs/directory.md](docs/directory.md).
+
 ## Data volumes
 
 `volumes` and `workspace` give a workstation a persistent `/home` and a shared, group-writable
@@ -166,7 +171,7 @@ commit the result.
 
 ## Related
 
-[directory](https://github.com/grethel-labs/directory) · [gateway](https://github.com/grethel-labs/gateway) · [OpsTend](https://github.com/grethel-labs/opstend). No integration with them is implemented here.
+[directory](https://github.com/grethel-labs/directory) · [gateway](https://github.com/grethel-labs/gateway) · [OpsTend](https://github.com/grethel-labs/opstend). The workstation can take its users from the Directory ([docs/directory.md](docs/directory.md)); no other integration with them is implemented here.
 
 Upstream software installed by this service keeps its own licence: KasmVNC (GPL-2.0),
 Sunshine (GPL-3.0), Moonlight (GPL-3.0), cage (MIT), virglrenderer (MIT), virt-viewer

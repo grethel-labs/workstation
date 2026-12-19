@@ -37,6 +37,7 @@ import apps as appslib  # noqa: E402
 import bundles  # noqa: E402
 import mood as moodlib  # noqa: E402
 import volumes as vollib  # noqa: E402
+import directory as dirlib  # noqa: E402
 import themes as themelib  # noqa: E402
 
 ROOT = os.environ.get('WS_GUEST_ROOT', '')
@@ -298,7 +299,11 @@ def validate(doc: dict) -> dict:
     for u in users:
         if not isinstance(u, dict) or not USER_RE.fullmatch(str(u.get('name', ''))) or u['name'] in ('root', 'wsadmin'):
             raise Invalid('bad user name')
-        if not isinstance(u.get('password'), str) or not u['password'] or '\n' in u['password'] or ':' in u['name']:
+        u['directory'] = bool(u.get('directory', False))
+        if u['directory']:
+            if u.get('password') is not None:
+                raise Invalid(f'{u["name"]} comes from the Directory and has no local password')
+        elif not isinstance(u.get('password'), str) or not u['password'] or '\n' in u['password'] or ':' in u['name']:
             raise Invalid(f'bad password for {u["name"]}')
         if u.get('theme') is not None and u['theme'] not in themelib.THEMES:
             raise Invalid(f'bad theme for {u["name"]}')
@@ -358,6 +363,10 @@ def validate(doc: dict) -> dict:
     if not set(doc['console_users']) <= names or not all(re.fullmatch(r'[a-z_][a-z0-9_-]{0,30}', n) for n in doc['console_users']):
         raise Invalid('console_users: expected names of users')
     try:
+        dirlib.validate(doc)
+    except dirlib.Invalid as exc:
+        raise Invalid(str(exc)) from None
+    try:
         vollib.validate(doc)
     except vollib.Invalid as exc:
         raise Invalid(str(exc)) from None
@@ -415,6 +424,8 @@ def install_packages(doc: dict | None = None) -> None:
         extra = extra + [x for x in themelib.APT if x not in extra]
     if (doc.get('browser') or {}).get('sign_in'):
         extra = extra + ['caddy']
+    if doc.get('directory'):
+        extra = extra + ['freeipa-client', 'sssd-tools']
     if (doc.get('browser') or {}).get('quality', 'wan') != 'off':
         extra = extra + list(H264_PACKAGES)
     app_specs = doc.get('apps') or []
@@ -876,12 +887,98 @@ def unix_group_members(group: str) -> set[str]:
     return set()
 
 
+DIR_MIGRATIONS = '/var/lib/workstation/directory-migrations.json'
+
+
+def local_ids(name: str) -> tuple[int, int] | None:
+    """uid and gid of a machine-local account (from /etc/passwd itself, not from the Directory)."""
+    path = p('/etc/passwd')
+    return dirlib.passwd_entry(path.read_text() if path.exists() else '', name)
+
+
+def directory_ids(name: str) -> tuple[int, int] | None:
+    if DRYRUN:
+        return (3000001, 3000001)
+    return dirlib.getent_ids(run(['getent', '-s', 'sss', 'passwd', name], check=False))
+
+
+def local_mounts() -> list[str]:
+    out = run(['findmnt', '-rn', '-o', 'TARGET', '-t', 'ext4,xfs,btrfs'], check=False).split()
+    return out or ['/']
+
+
+def migrate_local_user(name: str, old: tuple[int, int], new: tuple[int, int]) -> dict:
+    """The local account NAME becomes the Directory account of the same name: end its sessions, drop the local
+    entry (the home stays), give everything the old ids owned to the new ids on every file system, then verify."""
+    units = [u.split()[0] for u in run(['systemctl', 'list-units', '--state=active', '--plain', '--no-legend', *MIGRATE_UNITS],
+                                       check=False).splitlines() if u.split()]
+    run(['loginctl', 'terminate-user', name], check=False)
+    for unit in units + [f'workstation-kasm@{name}.service']:
+        run(['systemctl', 'stop', unit], check=False)
+    run(['userdel', name])  # no -r: the home and everything else stays where it is
+    left = 0
+    for mount in local_mounts():
+        run(['find', mount, '-xdev', '-uid', str(old[0]), '-exec', 'chown', '-h', f'{new[0]}:{new[1]}', '{}', '+'])
+        run(['find', mount, '-xdev', '-gid', str(old[1]), '-exec', 'chgrp', '-h', str(new[1]), '{}', '+'])
+        left += len([ln for ln in run(['find', mount, '-xdev', '(', '-uid', str(old[0]), '-o', '-gid', str(old[1]), ')',
+                                       '-print', '-quit'], check=False).splitlines() if ln])
+    for unit in units:
+        run(['systemctl', 'start', unit], check=False)
+    if left:
+        raise RuntimeError(f'{name}: files with the old ids are left after the move to the Directory ids')
+    return {'from': list(old), 'to': list(new)}
+
+
+def setup_directory(doc: dict) -> dict:
+    """Join the Directory (once), make its zone resolvable, and turn same-named local accounts into Directory ones."""
+    d = doc.get('directory')
+    if d is None:
+        return {}
+    out: dict = {}
+    if write(dirlib.RESOLVED_DROPIN, dirlib.resolved_dropin(d['domain'], d['address'])):
+        run(['systemctl', 'restart', 'systemd-resolved'], check=False)
+    hosts = p('/etc/hosts')
+    write('/etc/hosts', dirlib.merge_hosts(hosts.read_text() if hosts.exists() else '', d['address'], d['server']))
+    if run(['hostname', '-f'], check=False).strip() != d['fqdn']:
+        run(['hostnamectl', 'set-hostname', d['fqdn']])
+    if not p('/etc/ipa/default.conf').exists():
+        if not d.get('otp'):
+            raise RuntimeError('this VM is not in the Directory yet and directory.otp is not available: '
+                               'create a host entry with a one-time password (ipa host-add --random) and point directory.otp at it')
+        # ipa-join takes the one-time password only as an argument; it is visible to local users for the seconds this runs
+        run(['ipa-client-install', '--unattended', '--domain', d['domain'], '--realm', d['realm'], '--server', d['server'],
+             '--hostname', d['fqdn'], '--password', d['otp'], '--no-ntp', '--mkhomedir', '--force-join'])
+        out['joined'] = True
+    migrated = {}
+    for u in doc['users']:
+        if not u['directory']:
+            continue
+        new = directory_ids(u['name'])
+        if new is None:
+            raise RuntimeError(f'{u["name"]} is not known in the Directory (no such user, or it cannot be reached)')
+        old = local_ids(u['name'])
+        if old is not None and old != new:
+            migrated[u['name']] = migrate_local_user(u['name'], old, new)
+        elif old is not None:
+            run(['userdel', u['name']], check=False)
+    if migrated:
+        out['migrated'] = migrated
+    return out
+
+
 def create_users(users: list[dict], holders: list[str]) -> None:
     """Console holders get the input group; anyone else loses it, so a browser-only person can
     neither read the console's keyboard nor type into it."""
     readers = unix_group_members(INPUT_GROUP)
     for u in users:
         groups = f'{GROUPS},{INPUT_GROUP}' if u['name'] in holders else GROUPS
+        if u['directory']:
+            # the account lives in the Directory; only the machine-local groups are ours to set
+            for group in groups.split(','):
+                run(['gpasswd', '-a', u['name'], group])
+            if u['name'] not in holders and u['name'] in readers:
+                run(['gpasswd', '-d', u['name'], INPUT_GROUP])
+            continue
         if user_exists(u['name']):
             run(['usermod', '-aG', groups, u['name']])
         else:
@@ -891,7 +988,9 @@ def create_users(users: list[dict], holders: list[str]) -> None:
 
 
 def set_passwords(users: list[dict]) -> None:
-    run(['chpasswd'], stdin=''.join(f'{u["name"]}:{u["password"]}\n' for u in users))
+    local = [u for u in users if not u['directory']]
+    if local:
+        run(['chpasswd'], stdin=''.join(f'{u["name"]}:{u["password"]}\n' for u in local))
 
 
 def console_only(commands: str) -> str:
@@ -1498,7 +1597,9 @@ def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = F
             httpd=httpd), 0o644, owner=name)
         changed |= write(f'{vnc}/xstartup', MIRROR_XSTARTUP if u.get('mirror') else XSTARTUP, 0o755, owner=name)
         changed |= write(f'{vnc}/.de-was-selected', '', 0o644, owner=name)
-        run(['kasmvncpasswd', '-u', name, '-w', f'{home(name)}/.kasmpasswd'], stdin=f'{u["password"]}\n{u["password"]}\n',
+        # a Directory user has no local password; behind the sign-in gate KasmVNC's own login is off anyway
+        kasm_pw = u['password'] or secrets.token_urlsafe(24)
+        run(['kasmvncpasswd', '-u', name, '-w', f'{home(name)}/.kasmpasswd'], stdin=f'{kasm_pw}\n{kasm_pw}\n',
             user=name)
         run(['systemctl', 'enable', f'workstation-kasm@{name}.service'])
         # KasmVNC rereads its password file, so a new password needs no restart.
@@ -1582,6 +1683,7 @@ def apply(doc: dict) -> dict:
     install_packages(doc)
     set_timezone(doc.get('timezone'))
     volumes = setup_volumes(doc)
+    directory = setup_directory(doc)
     create_users(users, console_holders(users, doc))
     workspace = setup_workspace(doc)
     sunshine_credentials(console, doc)
@@ -1603,7 +1705,7 @@ def apply(doc: dict) -> dict:
     return {'kasm': [{'user': s['user'], 'port': s['port'], 'fingerprint': fp, **({'mirror': True} if s.get('mirror') else {})}
                      for s in sessions],
             'sunshine': sunshine, **({'volumes': volumes} if volumes else {}),
-            **({'workspace': workspace} if doc.get('workspace') else {}), **gpu_report()}
+            **({'workspace': workspace} if doc.get('workspace') else {}), **({'directory': directory} if doc.get('directory') else {}), **gpu_report()}
 
 
 def tcp_answers(port: int) -> bool:
