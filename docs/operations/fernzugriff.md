@@ -117,7 +117,8 @@ Voraussetzung: Das Gerät ist im selben Netz wie die VM (oder im VPN, das dieses
    `no pending pairing: start pairing in Moonlight first`.
 4. **Desktop wählen:** In Moonlight erscheint „Desktop (tgrethel)“ (bei `follow_console` je Benutzer ein Eintrag).
    Starten. Gehört die Konsole gerade jemand anderem, schlägt der erste Start einmal fehl; nach etwa
-   20 Sekunden erneut starten.
+   20 Sekunden erneut starten. Läuft beim geplanten Wechsel ein Moonlight-Stream, bleibt die Konsole
+   bei der Person, die gerade streamt.
 5. **Empfohlene Einstellungen** (Zahnrad in Moonlight): 1080p, 60 fps, Codec H.264, Bitrate 20 Mbit/s im
    Heimnetz; bei schwachem WLAN 30 fps und 8–10 Mbit/s. Videodekoder auf „Automatisch“.
 

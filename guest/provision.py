@@ -1107,24 +1107,28 @@ def end_console_session(name: str) -> None:
     run(['loginctl', 'terminate-session', sid], check=False)
 
 
-def finish_switch(name: str) -> dict:
+def finish_switch(name: str, *, force: bool = False) -> dict:
     """The hand-over itself: end the old holder's session, move the shared Sunshine state, restart lightdm.
     The lock keeps the watchdog from seeing the gap as an outage."""
     import fcntl
-    conf = p(LIGHTDM_CONF)
-    text = conf.read_text() if conf.exists() else ''
-    m = re.search(r'^autologin-user=(\S+)$', text, re.M)
-    before = m.group(1) if m else None
     p(CONSOLE_LOCK).parent.mkdir(parents=True, exist_ok=True)
     with open(p(CONSOLE_LOCK), 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if before and before != name:
+        conf = p(LIGHTDM_CONF)
+        text = conf.read_text() if conf.exists() else ''
+        m = re.search(r'^autologin-user=(\S+)$', text, re.M)
+        before = m.group(1) if m else None
+        if before == name:
+            return {'console': name, 'changed': False}
+        if before:
+            if not force and sunshine_busy():
+                raise RuntimeError(f'{before} streams right now; end that stream first or use --force')
             end_console_session(before)
         run(['chown', '-R', f'{name}:{name}', SUNSHINE_SHARED])
         write(LIGHTDM_CONF, re.sub(r'^autologin-user=\S+$', f'autologin-user={name}', text, flags=re.M))
         write(CONSOLE_STATE, f'{name}\n')
         run(['systemctl', 'restart', 'lightdm.service'])
-    return {'console': name, 'changed': before != name, 'from': before}
+    return {'console': name, 'changed': True, 'from': before}
 
 
 def switch_console(name: str, launch: bool = False, force: bool = False) -> tuple[dict, int]:
@@ -1136,6 +1140,8 @@ def switch_console(name: str, launch: bool = False, force: bool = False) -> tupl
     allowed = p(CONSOLE_USERS).read_text().split() if p(CONSOLE_USERS).exists() else []
     if name not in allowed:
         raise Invalid(f'{name} may not hold the console')
+    if not launch:
+        return finish_switch(name, force=force), 0
     conf = p(LIGHTDM_CONF)
     text = conf.read_text() if conf.exists() else ''
     m = re.search(r'^autologin-user=(\S+)$', text, re.M)
@@ -1144,11 +1150,12 @@ def switch_console(name: str, launch: bool = False, force: bool = False) -> tupl
         return {'console': name, 'changed': False}, 0
     if not force and before and sunshine_busy():
         raise RuntimeError(f'{before} streams right now; end that stream first or use --force')
-    if launch:
-        run(['systemd-run', '--on-active=3', '--unit=ws-console-switch', 'python3', '-B', f'{LIB}/provision.py',
-             'console-finish', name])
-        return {'console': name, 'changed': True, 'from': before, 'note': 'connect again in about 20 seconds'}, 3
-    return finish_switch(name), 0
+    command = ['systemd-run', '--on-active=3', '--unit=ws-console-switch', 'python3', '-B', f'{LIB}/provision.py',
+               'console-finish', name]
+    if force:
+        command.append('--force')
+    run(command)
+    return {'console': name, 'changed': True, 'from': before, 'note': 'connect again in about 20 seconds'}, 3
 
 
 def is_browser_login(line: str) -> bool:
@@ -2267,11 +2274,11 @@ def main(argv: list[str]) -> int:
             result, code = switch_console(argv[2], launch='--launch' in flags, force='--force' in flags)
             print(json.dumps(result))
             return code
-        elif cmd == 'console-finish' and len(argv) == 3:
+        elif cmd == 'console-finish' and (len(argv) == 3 or (len(argv) == 4 and argv[3] == '--force')):
             if not re.fullmatch(r'[a-z_][a-z0-9_-]{0,30}', argv[2]) or argv[2] not in (
                     p(CONSOLE_USERS).read_text().split() if p(CONSOLE_USERS).exists() else []):
                 raise Invalid('bad user name')
-            result = finish_switch(argv[2])
+            result = finish_switch(argv[2], force=len(argv) == 4)
         elif cmd == 'dynamic' and len(argv) == 3:
             result = refresh_dynamic(argv[2], json.loads(sys.stdin.read()))
         elif cmd == 'moonlight-list' and len(argv) == 2:

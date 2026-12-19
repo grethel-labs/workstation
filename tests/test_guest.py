@@ -525,13 +525,14 @@ class ProvisionDryRun(unittest.TestCase):
         doc['browser']['mirror_console'] = False
         return doc
 
-    def test_lib_holds_every_module_the_helper_imports(self):
-        # the root helper runs provision.py from the lib directory: a module missing there crashes every switch
+    def test_installed_moonlight_helper_starts(self):
         self.run_provision(self.multi_console_document())
-        text = (ROOT / 'guest/provision.py').read_text()
-        import re as _re
-        for mod in _re.findall(r'^import (\w+) +# noqa: E402', text, _re.M):
-            self.assertTrue(self.exists(f'/usr/local/lib/workstation/{mod}.py'), mod)
+        installed = self.root / 'usr/local/lib/workstation/provision.py'
+        env = dict(os.environ, WS_GUEST_ROOT=str(self.root), WS_GUEST_DRYRUN='1', WS_GUEST_CMDLOG=str(self.log))
+        p = subprocess.run([sys.executable, '-I', '-B', str(installed), 'console', 'anna', '--launch'],
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(json.loads(p.stdout), {'console': 'anna', 'changed': False})
 
     def test_one_desktop_holders_get_a_mirror_session(self):
         result = self.run_provision(self.one_desktop_document())
@@ -578,6 +579,21 @@ class ProvisionDryRun(unittest.TestCase):
         self.assertIn('autologin-user=ben', self.read('/etc/lightdm/lightdm.conf.d/50-workstation.conf'))
         argvs = [c['argv'] for c in self.commands()]
         self.assertIn(['systemctl', 'restart', 'lightdm.service'], argvs)
+
+    def test_delayed_console_switch_preserves_a_stream_started_after_launch(self):
+        self.run_provision(self.one_desktop_document())
+        launch = self.console_cmd('ben', '--launch')
+        self.assertEqual(launch.returncode, 3, launch.stdout + launch.stderr)
+        (self.root / 'run').mkdir(exist_ok=True)
+        (self.root / 'run/workstation-sunshine-busy').touch()
+        self.log.unlink()
+        env = dict(os.environ, WS_GUEST_ROOT=str(self.root), WS_GUEST_DRYRUN='1', WS_GUEST_CMDLOG=str(self.log))
+        p = subprocess.run([sys.executable, str(PROVISION), 'console-finish', 'ben'],
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('anna streams right now', p.stdout)
+        self.assertIn('autologin-user=anna', self.read('/etc/lightdm/lightdm.conf.d/50-workstation.conf'))
+        self.assertFalse(self.log.exists())
 
     def test_console_watchdog_installed_with_a_stream(self):
         self.run_provision(document())
