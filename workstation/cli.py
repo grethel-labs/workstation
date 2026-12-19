@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -16,7 +17,8 @@ from .proxmox import ProxmoxClient, PveError
 from .ssh import HostHelper, RemoteError, SshRunner
 
 NAME = 'workstation'
-OPERATIONS = ('validate', 'plan', 'apply', 'status', 'health', 'mood', 'console', 'bookmarks', 'backup', 'restore', 'upgrade', 'destroy')
+CLIENT_NAME_RE = re.compile(r'[A-Za-z0-9 ._-]{1,40}')
+OPERATIONS = ('validate', 'plan', 'apply', 'status', 'health', 'mood', 'console', 'moonlight', 'bookmarks', 'vault-password', 'backup', 'restore', 'upgrade', 'destroy')
 OK, FAILED, INVALID, NOT_IMPLEMENTED, UNSUPPORTED = 0, 1, 2, 3, 4
 
 
@@ -67,8 +69,12 @@ def main(argv: list[str] | None = None, factories=None) -> int:
     parser.add_argument('--format', choices=('human', 'json'), default='human')
     parser.add_argument('--only', metavar='NAME', help='limit to one workstation')
     parser.add_argument('--yes', action='store_true', help='confirm destroy')
+    parser.add_argument('--list', action='store_true', help='moonlight: paired clients, console holder, Sunshine state')
+    parser.add_argument('--pair', metavar='NAME', help='moonlight: accept the pending pairing as NAME (the PIN comes on stdin)')
+    parser.add_argument('--unpair', metavar='NAME', help='moonlight: remove the paired client NAME')
     parser.add_argument('--delete-volumes', action='store_true',
                         help='destroy: also delete the data volumes (otherwise they are kept with a holder VM)')
+    parser.add_argument('--user', metavar='NAME', help='vault-password: the user whose master password is shown')
     parser.add_argument('--set', metavar='MOOD', help='mood: the mood to show now (an id of guest/moods.json)')
     args = parser.parse_args(argv)
     base = {'operation': args.operation, 'service': NAME}
@@ -84,6 +90,23 @@ def main(argv: list[str] | None = None, factories=None) -> int:
     if args.operation == 'validate':
         emit({**base, 'result': 'valid', 'workstations': len(cfg.workstations)}, args.format)
         return OK
+    if args.operation == 'vault-password':
+        from .vault import vault_password
+        if not args.only or not args.user:
+            emit({**base, 'result': 'invalid_config', 'error': 'vault-password needs --only WORKSTATION and --user NAME'}, args.format)
+            return INVALID
+        if args.format == 'json':
+            emit({**base, 'result': 'invalid_config', 'error': 'vault-password prints a secret: use the human format'}, 'human')
+            return INVALID
+        try:
+            password, created = vault_password(cfg, args.only, args.user)
+        except ConfigError as exc:
+            emit({**base, 'result': 'failed', 'error': str(exc)}, args.format)
+            return FAILED
+        print(password)
+        print(('Made just now. ' if created else '') + 'This is the master password of the password manager: set it at the '
+              'first single sign-on login, then keep it only in OpenBao.', file=sys.stderr)
+        return OK
     if args.operation in ('backup', 'restore', 'upgrade'):
         emit({**base, 'result': 'not_implemented'}, args.format)
         return NOT_IMPLEMENTED
@@ -92,6 +115,26 @@ def main(argv: list[str] | None = None, factories=None) -> int:
         if args.set not in palette()['moods']:
             emit({**base, 'result': 'invalid_config', 'error': f'--set: not a mood of the palette: {args.set}'}, args.format)
             return INVALID
+    if args.operation == 'moonlight':
+        actions = [a for a in (args.list, args.pair, args.unpair) if a]
+        if len(actions) != 1 or not args.only:
+            emit({**base, 'result': 'invalid_config', 'error': 'moonlight: give --only NAME and exactly one of --list, '
+                                                              '--pair NAME (PIN on stdin), --unpair NAME'}, args.format)
+            return INVALID
+        for name in (args.pair, args.unpair):
+            if name is not None and not CLIENT_NAME_RE.fullmatch(name):
+                emit({**base, 'result': 'invalid_config', 'error': 'client name: 1 to 40 letters, digits, space, . _ -'}, args.format)
+                return INVALID
+        ws = cfg.workstations[0]
+        if not ws.stream.enabled:
+            emit({**base, 'result': 'invalid_config', 'error': f'{ws.name}: the stream is not enabled (no Sunshine)'}, args.format)
+            return INVALID
+        pin = None
+        if args.pair is not None:
+            pin = sys.stdin.readline().strip()  # not an argument: not visible in ps
+            if not re.fullmatch(r'[0-9]{4}', pin):
+                emit({**base, 'result': 'invalid_config', 'error': 'the PIN (four digits, shown by Moonlight) goes on stdin'}, args.format)
+                return INVALID
     if args.operation == 'console':
         if not args.set or not USER_RE.fullmatch(args.set):
             emit({**base, 'result': 'invalid_config', 'error': '--set: name the user who gets the console'}, args.format)
@@ -140,6 +183,21 @@ def main(argv: list[str] | None = None, factories=None) -> int:
                 else:
                     changed[ws.name] = {'skipped': 'VM is not running'}
             emit({**base, 'result': 'applied', 'mood': args.set, 'workstations': changed}, args.format)
+            return OK
+        if args.operation == 'moonlight':
+            ws = cfg.workstations[0]
+            st = pve.vm(ws.vmid)
+            if not (st and st.get('status') == 'running'):
+                emit({**base, 'result': 'failed', 'error': f'{ws.name}: the VM is not running'}, args.format)
+                return FAILED
+            g = guest(ws)
+            if args.list:
+                result = {'workstations': {ws.name: g.moonlight_list()}}
+            elif args.pair is not None:
+                result = {'workstations': {ws.name: g.sunshine_accept(pin, args.pair)}}
+            else:
+                result = {'workstations': {ws.name: g.sunshine_forget(args.unpair)}}
+            emit({**base, 'result': 'applied', **result}, args.format)
             return OK
         if args.operation == 'console':
             changed = {}

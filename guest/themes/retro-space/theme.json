@@ -1,0 +1,601 @@
+{
+ "name": "retro-space",
+ "label": "Retro Space",
+ "version": 2,
+ "font": "Terminus (TTF)",
+ "apt": [
+  "fonts-terminus"
+ ],
+ "palette": {
+  "void": "#0B0A1E",
+  "deep": "#17103A",
+  "violet": "#2A2260",
+  "purple": "#5A38A8",
+  "lilac": "#7A4CD6",
+  "grey": "#8D86B8",
+  "cream": "#F4ECD8",
+  "magenta": "#D03FA0",
+  "cyan": "#3AD0E0",
+  "ice": "#9BE7EF",
+  "amber": "#FFC857",
+  "orange": "#FF8A3D",
+  "red": "#E5484D",
+  "navy": "#2C3A7A",
+  "green": "#58C46A",
+  "leaf": "#2F7A45",
+  "brown": "#8A5A3C",
+  "earth": "#5A3A28"
+ },
+ "scenes": [
+  "city",
+  "space"
+ ],
+ "widgets": [
+  "clock",
+  "sysinfo",
+  "visualizer",
+  "bonsai"
+ ],
+ "defaults": {
+  "wallpaper": {
+   "scene": "city",
+   "animated": true,
+   "fps": 4
+  },
+  "widgets": [
+   "clock",
+   "sysinfo"
+  ],
+  "greeting": {
+   "ascii": true,
+   "sysinfo": true
+  },
+  "dock": {
+   "apps": null
+  },
+  "system_theme": true,
+  "editor": true
+ },
+ "sprite_colors": {
+  "k": "void",
+  "w": "cream",
+  "g": "grey",
+  "p": "purple",
+  "l": "lilac",
+  "m": "magenta",
+  "c": "cyan",
+  "i": "ice",
+  "y": "amber",
+  "o": "orange",
+  "d": "violet",
+  "r": "red",
+  "n": "navy",
+  "e": "deep",
+  "a": "green",
+  "f": "leaf",
+  "b": "brown",
+  "s": "earth"
+ },
+ "sprites": {
+  "terminal": [
+   "kkkkkkkkkkkkkkkk",
+   "kmmmmmmmmmmmmmmk",
+   "kmwmwmwmmmmmmmmk",
+   "kkkkkkkkkkkkkkkk",
+   "keeeeeeeeeeeeeek",
+   "keceeeeeeeeeeeek",
+   "keiceeeeeeeeeeek",
+   "keeiceeeeeeeeeek",
+   "keeiceeeeeeeeeek",
+   "keiceeeeeeeeeeek",
+   "keceeeyyyyeeeeek",
+   "keeeeeeeeeeeeeek",
+   "keeeeeeeeeeeeeek",
+   "keeeeeeeeeeeeeek",
+   "kkkkkkkkkkkkkkkk",
+   "................"
+  ],
+  "folder": [
+   "................",
+   "................",
+   ".kkkkkk.........",
+   "kyyyyyyk........",
+   "kyoooooykkkkkkk.",
+   "kyoooooyyyyyyyyk",
+   "kyoooooooooooook",
+   "kyooyyyyyyyyyook",
+   "kyoyyyyyyyyyyyok",
+   "kyoyyyyyyyyyyyok",
+   "kyoyyyyyyyyyyyok",
+   "kyoooooooooooook",
+   "kyyyyyyyyyyyyyyk",
+   "kkkkkkkkkkkkkkkk",
+   "................",
+   "................"
+  ],
+  "home": [
+   "................",
+   ".......kk.......",
+   "......kmmk......",
+   ".....kmmmmk.....",
+   "....kmmmmmmk....",
+   "...kmmmmmmmmk...",
+   "..kmmmmmmmmmmk..",
+   ".kkkkkkkkkkkkkk.",
+   "..kwwwwwwwwwwk..",
+   "..kwwwkkkkwwwk..",
+   "..kwwwkyykwwwk..",
+   "..kwwwkykkwwwk..",
+   "..kwwwkyykwwwk..",
+   "..kwwwkyykwwwk..",
+   "..kkkkkkkkkkkk..",
+   "................"
+  ],
+  "globe": [
+   "................",
+   ".....kkkkkk.....",
+   "...kkcccciikk...",
+   "..kccciccciiick.",
+   ".kcccciccciiickk",
+   ".kcnnciccciiiick",
+   "kccnnnccciccicck",
+   "kcccnnccicccccck",
+   "kcciccccccnnncck",
+   "kcciicccccnnnick",
+   ".kcciiccccnnick.",
+   ".kccciicccnncck.",
+   "..kcccciiccckk..",
+   "...kkccccckk....",
+   ".....kkkkkk.....",
+   "................"
+  ],
+  "gear": [
+   "................",
+   ".......kk.......",
+   "....kk.gg.kk....",
+   "...kgg.gg.ggk...",
+   "....kggggggk....",
+   "..kgggkkkkgggk..",
+   ".kgg.kppppk.ggk.",
+   ".kggkkpggpkkggk.",
+   ".kggkkpggpkkggk.",
+   ".kgg.kppppk.ggk.",
+   "..kgggkkkkgggk..",
+   "....kggggggk....",
+   "...kgg.gg.ggk...",
+   "....kk.gg.kk....",
+   ".......kk.......",
+   "................"
+  ],
+  "note": [
+   "................",
+   "..kkkkkkkkkkk...",
+   "..kwwwwwwwwwkk..",
+   "..kwkkkkkkwwwkk.",
+   "..kwwwwwwwwwwwk.",
+   "..kwkkkkkkkkwwk.",
+   "..kwwwwwwwwwwwk.",
+   "..kwkkkkkkkwwwk.",
+   "..kwwwwwwwwwwwk.",
+   "..kwkkkkkwwwwwk.",
+   "..kwwwwwwwwwwwk.",
+   "..kwwwwwwwwwwwk.",
+   "..kwwwwwwwwwwwk.",
+   "..kkkkkkkkkkkkk.",
+   "................",
+   "................"
+  ],
+  "search": [
+   "................",
+   "....kkkkkk......",
+   "...kiiiiiik.....",
+   "..kiccccccik....",
+   "..kicccccccik...",
+   "..kicccccccik...",
+   "..kicccccccik...",
+   "..kiccccccik....",
+   "...kiiiiiikk....",
+   "....kkkkkk.koyk.",
+   ".........koyk...",
+   "..........koyk..",
+   "...........koyk.",
+   "............koyk",
+   "................",
+   "................"
+  ],
+  "desktop": [
+   "................",
+   ".kkkkkkkkkkkkkk.",
+   ".kggggggggggggk.",
+   ".kgeeeeeeeeeegk.",
+   ".kgeeeecccceegk.",
+   ".kgeeccciceeegk.",
+   ".kgeeeeccceeegk.",
+   ".kgeeeeeeeeeegk.",
+   ".kgeeeeeeeeeegk.",
+   ".kggggggggggggk.",
+   ".kkkkkkkkkkkkkk.",
+   ".......kk.......",
+   ".....kkggkk.....",
+   "....kggggggk....",
+   "....kkkkkkkk....",
+   "................"
+  ],
+  "trash": [
+   "................",
+   ".....kkkkkk.....",
+   "..kkkkgggkkkk...",
+   "..kggggggggggk..",
+   "...kkkkkkkkkk...",
+   "...kgkgkgkgkgk..",
+   "...kgkgkgkgkgk..",
+   "...kgkgkgkgkgk..",
+   "...kgkgkgkgkgk..",
+   "...kgkgkgkgkgk..",
+   "...kgkgkgkgkgk..",
+   "...kgkgkgkgkgk..",
+   "...kgggggggggk..",
+   "....kkkkkkkkk...",
+   "................",
+   "................"
+  ],
+  "minecraft": [
+   "................",
+   ".kkkkkkkkkkkkkk.",
+   ".kaaaafaaaafaak.",
+   ".kafaaaaaafaaak.",
+   ".kaaaaffaaaaafk.",
+   ".kafaabaaafaabk.",
+   ".kbbbbbsbbbbbbk.",
+   ".kbsbbbbbbbsbbk.",
+   ".kbbbbsbbbbbbbk.",
+   ".kbbbbbbbsbbbbk.",
+   ".kbsbbbbbbbbbsk.",
+   ".kbbbbbsbbbbbbk.",
+   ".kbbsbbbbbbsbbk.",
+   ".kbbbbbbbbbbbbk.",
+   ".kkkkkkkkkkkkkk.",
+   "................"
+  ],
+  "code": [
+   "................",
+   "kkkkkkkkkkkkkkkk",
+   "knnnnnnnnnnnnnnk",
+   "knnnnnnnnnnnnnnk",
+   "knnnnnnnnnnnnnnk",
+   "knnnnccnmccnnnnk",
+   "knnnccnnmnccnnnk",
+   "knnccnnnmnnccnnk",
+   "knccnnnmnnnnccnk",
+   "knnccnnmnnnccnnk",
+   "knnnccnmnnccnnnk",
+   "knnnnccmnccnnnnk",
+   "knnnnnnnnnnnnnnk",
+   "knnnnnnnnnnnnnnk",
+   "kkkkkkkkkkkkkkkk",
+   "................"
+  ],
+  "chat": [
+   "................",
+   "................",
+   ".kkkkkkkkkkkkkk.",
+   ".kllllllllllllk.",
+   ".kllllllllllllk.",
+   ".kllwwllllwwllk.",
+   ".kllwwllllwwllk.",
+   ".kllllllllllllk.",
+   ".kllllllllllllk.",
+   ".klllkkkkkklllk.",
+   ".kllllllllllllk.",
+   ".kkkkkkkkkkkkkk.",
+   "....kllk........",
+   "....kk..........",
+   "................",
+   "................"
+  ],
+  "bag": [
+   "................",
+   "................",
+   "................",
+   "......kkkk......",
+   ".....k....k.....",
+   ".....k....k.....",
+   "...kkkkkkkkkk...",
+   "...kyyyyyyyyk...",
+   "...kyyyyyyyyk...",
+   "...kyywwwwyyk...",
+   "...kyyyyyyyyk...",
+   "...kyyyyyyyyk...",
+   "...kooooooook...",
+   "...kyyyyyyyyk...",
+   "...kkkkkkkkkk...",
+   "................"
+  ],
+  "planet": [
+   "................",
+   "................",
+   "................",
+   "................",
+   ".....kkkkkk.....",
+   "....kyyyyyyk....",
+   "...kyyyyyyyyk...",
+   "...kyyyyyyyyk...",
+   ".ddlllllllllldd.",
+   "...kooooooook...",
+   "....kooooook....",
+   ".....kkkkkk.....",
+   "................",
+   "................",
+   "................",
+   "................"
+  ],
+  "speaker": [
+   "................",
+   "................",
+   "................",
+   "................",
+   "....kk......c...",
+   "....kwk......c..",
+   "..kkkwk...c..c..",
+   "..kwwwk....c.c..",
+   "..kwwwk....c.c..",
+   "..kkkwk...c..c..",
+   "....kwk......c..",
+   "....kk......c...",
+   "................",
+   "................",
+   "................",
+   "................"
+  ],
+  "speaker_muted": [
+   "................",
+   "................",
+   "................",
+   "................",
+   "....kk..........",
+   "....kwk.........",
+   "..kkkwk...r..r..",
+   "..kwwwk....rr...",
+   "..kwwwk....rr...",
+   "..kkkwk...r..r..",
+   "....kwk.........",
+   "....kk..........",
+   "................",
+   "................",
+   "................",
+   "................"
+  ],
+  "signal": [
+   "................",
+   "................",
+   "...........ii...",
+   "...........ii...",
+   "...........ii...",
+   "........cc.ii...",
+   "........cc.ii...",
+   "........cc.ii...",
+   ".....cc.cc.ii...",
+   ".....cc.cc.ii...",
+   ".....cc.cc.ii...",
+   "..cc.cc.cc.ii...",
+   "..cc.cc.cc.ii...",
+   "..cc.cc.cc.ii...",
+   "................",
+   "................"
+  ]
+ },
+ "icon_names": {
+  "terminal": [
+   "apps",
+   [
+    "utilities-terminal",
+    "org.xfce.terminal",
+    "org.xfce.terminalemulator",
+    "xfce-terminal",
+    "terminal"
+   ]
+  ],
+  "folder": [
+   "places",
+   [
+    "folder",
+    "inode-directory",
+    "system-file-manager",
+    "org.xfce.thunar",
+    "thunar",
+    "org.xfce.filemanager"
+   ]
+  ],
+  "search": [
+   "apps",
+   [
+    "org.xfce.appfinder",
+    "xfce4-appfinder",
+    "system-search",
+    "edit-find",
+    "org.xfce.appfinder.desktop"
+   ]
+  ],
+  "desktop": [
+   "places",
+   [
+    "user-desktop",
+    "preferences-desktop-display",
+    "video-display",
+    "org.xfce.showdesktop",
+    "org.xfce.panel.showdesktop",
+    "show-desktop"
+   ]
+  ],
+  "home": [
+   "places",
+   [
+    "user-home",
+    "folder-home"
+   ]
+  ],
+  "globe": [
+   "apps",
+   [
+    "web-browser",
+    "internet-web-browser",
+    "google-chrome",
+    "chromium",
+    "org.mozilla.firefox",
+    "firefox",
+    "applications-internet",
+    "org.xfce.webbrowser"
+   ]
+  ],
+  "gear": [
+   "apps",
+   [
+    "preferences-system",
+    "org.xfce.settings.manager",
+    "xfce4-settings-manager",
+    "applications-system",
+    "org.xfce.settings.appearance"
+   ]
+  ],
+  "note": [
+   "apps",
+   [
+    "accessories-text-editor",
+    "text-editor",
+    "org.xfce.mousepad",
+    "mousepad",
+    "text-x-generic"
+   ]
+  ],
+  "trash": [
+   "places",
+   [
+    "user-trash",
+    "user-trash-full",
+    "edittrash"
+   ]
+  ],
+  "code": [
+   "apps",
+   [
+    "com.visualstudio.code",
+    "visual-studio-code",
+    "code",
+    "vscode"
+   ]
+  ],
+  "minecraft": [
+   "apps",
+   [
+    "org.prismlauncher.PrismLauncher",
+    "prismlauncher",
+    "minecraft",
+    "minecraft-launcher"
+   ]
+  ],
+  "chat": [
+   "apps",
+   [
+    "com.discordapp.Discord",
+    "discord"
+   ]
+  ],
+  "bag": [
+   "apps",
+   [
+    "org.gnome.Software",
+    "gnome-software",
+    "org.gnome.Software.desktop"
+   ]
+  ],
+  "planet": [
+   "apps",
+   [
+    "org.xfce.panel.applicationsmenu",
+    "xfce4-whiskermenu",
+    "org.xfce.panel.whiskermenu",
+    "start-here",
+    "xfce4-panel-menu"
+   ]
+  ],
+  "speaker": [
+   "status",
+   [
+    "audio-volume-high-symbolic",
+    "audio-volume-medium-symbolic",
+    "audio-volume-low-symbolic",
+    "audio-volume-high",
+    "audio-volume-medium",
+    "audio-volume-low",
+    "audio-speakers",
+    "multimedia-volume-control"
+   ]
+  ],
+  "speaker_muted": [
+   "status",
+   [
+    "audio-volume-muted-symbolic",
+    "audio-volume-muted",
+    "audio-volume-muted-blocking-symbolic"
+   ]
+  ],
+  "signal": [
+   "status",
+   [
+    "network-wireless-signal-excellent-symbolic",
+    "network-wireless-signal-good-symbolic",
+    "network-wireless-signal-ok-symbolic",
+    "network-wireless-signal-weak-symbolic",
+    "network-wireless-signal-none-symbolic",
+    "network-wireless-symbolic",
+    "network-wired-symbolic",
+    "network-idle-symbolic",
+    "network-transmit-receive-symbolic",
+    "network-transmit-symbolic",
+    "network-receive-symbolic",
+    "network-offline-symbolic",
+    "network-wired",
+    "network-wireless",
+    "network-idle"
+   ]
+  ]
+ },
+ "logo": [
+  "     .   *     .      *    .   ",
+  "  *     _.--\"\"\"\"--._     .      ",
+  "     .-'   .   *   '-.   *    ",
+  "   .'  *      .-\"\"-.  '.      ",
+  "=====|======(        )=====|==",
+  "   '.   .    '-.__.-'  .'  *  ",
+  "  .  '-._  *     .  _.-'      ",
+  "   *     '--......--'   .     "
+ ],
+ "dock_defaults": [
+  "xfce4-terminal.desktop",
+  "thunar.desktop",
+  "xfce-settings-manager.desktop",
+  "xfce4-appfinder.desktop"
+ ],
+ "dock_icons": {
+  "xfce4-terminal.desktop": [
+   "org.xfce.terminal",
+   "utilities-terminal",
+   "xfce-terminal"
+  ],
+  "thunar.desktop": [
+   "org.xfce.thunar",
+   "system-file-manager",
+   "thunar"
+  ],
+  "xfce-settings-manager.desktop": [
+   "org.xfce.settings.manager",
+   "preferences-system",
+   "xfce4-settings-manager"
+  ],
+  "xfce4-appfinder.desktop": [
+   "org.xfce.appfinder",
+   "xfce4-appfinder",
+   "system-search"
+  ]
+ }
+}
