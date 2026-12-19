@@ -130,6 +130,7 @@ class Guest:
 
     def _plain(self, args: list[str], stdin: str | None = None, timeout: float = 150) -> dict:
         """Run a guest command; a failure raises with the guest's own sentence (its JSON error), not ssh noise."""
+        self._upload()  # the guest may hold an older program than this command needs
         try:
             return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', *args],
                                          stdin=stdin, timeout=timeout))
