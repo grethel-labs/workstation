@@ -1350,7 +1350,7 @@ def setup_theme(doc: dict) -> list[str]:
     changed = []
     if wanted:
         install_lib()
-        for path, content in themelib.system_files(list(wanted.values())).items():
+        for path, content in themelib.system_files(list(wanted.values()), sorted({i for s in doc.get('apps') or [] for i in s.get('icons', [])})).items():
             write(path, content)
     setup_greeter(doc, wanted)
     for name, desktop in wanted.items():

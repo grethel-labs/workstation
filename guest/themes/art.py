@@ -10,10 +10,14 @@ are written (system parts as root, the files of a user as that user).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import re
 import struct
 import zlib
+
+from .glyphs import GLYPHS as FONT
 
 NAME = 'RetroSpace'
 FONT_FAMILY = ''
@@ -38,8 +42,11 @@ def hex_rgb(color: str) -> tuple[int, int, int]:
     return int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16)
 
 
-def sprite_svg(rows: list[str]) -> str:
-    """Rows of colour letters as crisp SVG rectangles (horizontal runs of one colour become one rect)."""
+def sprite_svg(rows: list[str], colors: dict[str, str] | None = None) -> str:
+    """Rows of colour letters as crisp SVG rectangles (horizontal runs of one colour become one rect).
+
+    colors: letter -> '#RRGGBB'; the sprite colours of the theme when not given."""
+    table = colors or {k: PAL[v] for k, v in SPRITE_COLORS.items()}
     rects = []
     for y, row in enumerate(rows):
         x = 0
@@ -48,24 +55,62 @@ def sprite_svg(rows: list[str]) -> str:
             run = 1
             while x + run < len(row) and row[x + run] == ch:
                 run += 1
-            if ch in SPRITE_COLORS:
-                rects.append(f'<rect x="{x}" y="{y}" width="{run}" height="1" fill="{PAL[SPRITE_COLORS[ch]]}"/>')
+            if ch in table:
+                rects.append(f'<rect x="{x}" y="{y}" width="{run}" height="1" fill="{table[ch]}"/>')
             x += run
     return ('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" '
             'shape-rendering="crispEdges">' + ''.join(rects) + '</svg>\n')
 
 
-def icon_theme() -> dict[str, str]:
-    """Files of the icon theme, relative to /usr/share/icons/RetroSpace; everything else falls back to Papirus."""
+TILE_FILLS = ('purple', 'lilac', 'magenta', 'navy', 'red', 'leaf')
+
+
+def initial(name: str) -> str:
+    """The letter on a generated tile: first letter or digit of the last part of an icon name."""
+    last = [p for p in re.split(r'[.\-_ ]+', name) if p] or ['?']
+    for ch in last[-1].upper():
+        if ch in FONT:
+            return ch
+    return '?'
+
+
+def tile_svg(name: str) -> str:
+    """Icon for an app without a sprite: a tile in the theme colours with the initial in pixel letters."""
+    fill = TILE_FILLS[int(hashlib.sha256(name.encode()).hexdigest(), 16) % len(TILE_FILLS)]
+    grid = [['.'] * 16 for _ in range(16)]
+    for y in range(1, 15):
+        for x in range(1, 15):
+            edge = y in (1, 14) or x in (1, 14)
+            grid[y][x] = 'k' if edge else 'f'
+    for x in range(2, 14):   # a light top edge, like the window frames
+        grid[2][x] = 'h'
+    for dy, row in enumerate(FONT[initial(name)]):
+        for dx, ch in enumerate(row):
+            if ch == '#':
+                grid[4 + dy][5 + dx] = 'w'
+                if grid[5 + dy][6 + dx] == 'f':
+                    grid[5 + dy][6 + dx] = 's'   # one pixel of shadow
+    colors = {'k': PAL['void'], 'f': PAL[fill], 'h': PAL['grey'], 'w': PAL['cream'], 's': PAL['void']}
+    return sprite_svg([''.join(r) for r in grid], colors)
+
+
+def icon_theme(extra_names=()) -> dict[str, str]:
+    """Files of the icon theme, relative to /usr/share/icons/RetroSpace; everything else falls back to Papirus.
+
+    extra_names: icon names of the users' apps; those without a sprite get a generated tile."""
     files = {'index.theme': (
         f'[Icon Theme]\nName={NAME}\nComment=Pixel icons (generated, MIT); other icons come from Papirus-Dark\n'
-        'Inherits=Papirus-Dark,Adwaita,hicolor\nDirectories=scalable/apps,scalable/places\n\n'
+        'Inherits=Papirus-Dark,Adwaita,hicolor\nDirectories=scalable/apps,scalable/places,scalable/status\n\n'
         '[scalable/apps]\nContext=Applications\nSize=48\nMinSize=16\nMaxSize=512\nType=Scalable\n\n'
-        '[scalable/places]\nContext=Places\nSize=48\nMinSize=16\nMaxSize=512\nType=Scalable\n')}
+        '[scalable/places]\nContext=Places\nSize=48\nMinSize=16\nMaxSize=512\nType=Scalable\n\n'
+        '[scalable/status]\nContext=Status\nSize=16\nMinSize=8\nMaxSize=512\nType=Scalable\n')}
     for sprite, (directory, names) in ICON_NAMES.items():
         svg = sprite_svg(SPRITES[sprite])
         for name in names:
             files[f'scalable/{directory}/{name}.svg'] = svg
+    for name in sorted(set(extra_names)):
+        if not any(f'/{name}.svg' in rel for rel in files):
+            files[f'scalable/apps/{name}.svg'] = tile_svg(name)
     return files
 
 

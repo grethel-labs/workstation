@@ -198,12 +198,12 @@ def user_blocks(user: str, d: dict) -> dict[str, str]:
     return {f'/home/{user}/.bashrc': style.bashrc_block(load(d['theme']), d['greeting']['sysinfo'])}
 
 
-def system_files(desktops: list[dict]) -> dict[str, str]:
-    """Files every themed desktop needs (absolute paths, written as root)."""
+def system_files(desktops: list[dict], app_icons=()) -> dict[str, str]:
+    """Files every themed desktop needs (absolute paths, written as root); app_icons: icon names of the apps."""
     out: dict[str, str] = {}
     for d in desktops:
         m = load(d['theme'])
         art.use(m)
-        out.update({f'/usr/share/icons/{art.NAME}/{rel}': t for rel, t in art.icon_theme().items()})
+        out.update({f'/usr/share/icons/{art.NAME}/{rel}': t for rel, t in art.icon_theme(app_icons).items()})
         out.update({f'/usr/share/themes/{art.NAME}/xfwm4/{rel}': t for rel, t in art.xfwm4_theme().items()})
     return out
