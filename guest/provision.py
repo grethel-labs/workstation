@@ -782,13 +782,22 @@ def setup_volumes(doc: dict) -> dict:
     return out
 
 
+def workspace_gid() -> int:
+    """The group id of an existing /workspace (a reattached volume), else the default."""
+    try:
+        gid = os.stat(p('/workspace')).st_gid
+    except OSError:
+        return WORKSPACE_GID
+    return gid if 1000 <= gid < 60000 else WORKSPACE_GID
+
+
 def setup_workspace(doc: dict) -> dict:
     """A group-writable /workspace with default ACLs, and the configured git projects cloned into it."""
     ws = doc.get('workspace')
     if ws is None:
         return {}
     group, base = ws['group'], '/workspace'
-    run(['groupadd', '-f', '-g', str(WORKSPACE_GID), group])  # a fixed id: the files on the volume keep their group
+    run(['groupadd', '-f', '-g', str(workspace_gid()), group])  # the id the volume's files already carry, else a fixed one
     for u in [*(x['name'] for x in doc['users']), 'wsadmin']:
         run(['usermod', '-aG', group, u])
     p(base).mkdir(parents=True, exist_ok=True)

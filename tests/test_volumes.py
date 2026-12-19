@@ -320,6 +320,14 @@ class GuestVolumes(unittest.TestCase):
             self.assertEqual(add[add.index('-u') + 1], str(uid))
             self.assertIn(['groupadd', '-g', str(os.stat(home).st_gid), 'anna'], self.argvs())
 
+    def test_workspace_group_keeps_the_id_of_the_volume(self):
+        (self.root / 'workspace').mkdir(parents=True)
+        gid = os.stat(self.root / 'workspace').st_gid
+        p = self.provision(document(workspace={'group': 'workspace', 'projects': []}))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        want = str(gid if gid >= 1000 else 2500)
+        self.assertIn(['groupadd', '-f', '-g', want, 'workspace'], self.argvs())
+
     def test_no_volumes_changes_nothing(self):
         p = self.provision(document())
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
