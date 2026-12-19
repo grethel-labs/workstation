@@ -1,7 +1,4 @@
-"""Desktop themes: complete looks that a user can choose in the config (`users[].theme`).
-
-Only "retro-space" so far: pixel art, retro Mac/Win95 window borders, a bitmap font, a rofi launcher
-with hard edges and a starfield desktop that may animate (see retro_desktop.py).
+"""Pixel art of the desktop themes: icons, window borders and the wallpaper scenes (drawn from a theme manifest).
 
 Everything here is generated from the code in this file: the pixel icons are small sprites turned into
 SVG, the window borders are XPM text, the wallpaper is computed pixel by pixel. Nothing is copied from
@@ -18,90 +15,27 @@ import math
 import struct
 import zlib
 
-THEMES = ('retro-space',)
-NAME = 'RetroSpace'                      # xfwm4 theme and icon theme directory name
-FONT_FAMILY = 'Terminus (TTF)'           # family name of the Ubuntu package fonts-terminus
-APT = ('fonts-terminus', 'papirus-icon-theme', 'rofi', 'xfce4-whiskermenu-plugin', 'librsvg2-common',
-       'python3-gi', 'python3-gi-cairo', 'gir1.2-gtk-3.0')
-
-PAL = {
-    'void': '#0B0A1E', 'deep': '#17103A', 'violet': '#2A2260', 'purple': '#5A38A8', 'lilac': '#7A4CD6',
-    'grey': '#8D86B8', 'cream': '#F4ECD8', 'magenta': '#D03FA0', 'cyan': '#3AD0E0', 'ice': '#9BE7EF',
-    'amber': '#FFC857', 'orange': '#FF8A3D', 'red': '#E5484D', 'navy': '#2C3A7A',
-}
+NAME = 'RetroSpace'
+FONT_FAMILY = ''
+PAL: dict[str, str] = {}
+SPRITE_COLORS: dict[str, str] = {}
+SPRITES: dict[str, list[str]] = {}
+ICON_NAMES: dict[str, tuple] = {}
 
 
-def hex_rgb(color: str) -> tuple[int, int, int]:
-    return int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16)
+def use(manifest: dict) -> None:
+    """Select the theme the functions of this module draw (its palette, sprites and names)."""
+    global NAME, FONT_FAMILY, PAL, SPRITE_COLORS, SPRITES, ICON_NAMES
+    NAME = ''.join(part.capitalize() for part in manifest['name'].split('-'))
+    FONT_FAMILY = manifest['font']
+    PAL, SPRITE_COLORS, SPRITES = manifest['palette'], manifest['sprite_colors'], manifest['sprites']
+    ICON_NAMES = {k: (v[0], tuple(v[1])) for k, v in manifest['icon_names'].items()}
 
 
 # --- pixel icons: 16x16 sprites -> SVG ---------------------------------------------------------------
 
-SPRITE_COLORS = {'k': 'void', 'w': 'cream', 'g': 'grey', 'p': 'purple', 'l': 'lilac', 'm': 'magenta', 'c': 'cyan',
-                 'i': 'ice', 'y': 'amber', 'o': 'orange', 'd': 'violet', 'r': 'red', 'n': 'navy', 'e': 'deep'}
-
-SPRITES = {
-    'terminal': [
-        'kkkkkkkkkkkkkkkk', 'kmmmmmmmmmmmmmmk', 'kmwmwmwmmmmmmmmk', 'kkkkkkkkkkkkkkkk',
-        'keeeeeeeeeeeeeek', 'keceeeeeeeeeeeek', 'keiceeeeeeeeeeek', 'keeiceeeeeeeeeek',
-        'keeiceeeeeeeeeek', 'keiceeeeeeeeeeek', 'keceeeyyyyeeeeek', 'keeeeeeeeeeeeeek',
-        'keeeeeeeeeeeeeek', 'keeeeeeeeeeeeeek', 'kkkkkkkkkkkkkkkk', '................'],
-    'folder': [
-        '................', '................', '.kkkkkk.........', 'kyyyyyyk........',
-        'kyoooooykkkkkkk.', 'kyoooooyyyyyyyyk', 'kyoooooooooooook', 'kyooyyyyyyyyyook',
-        'kyoyyyyyyyyyyyok', 'kyoyyyyyyyyyyyok', 'kyoyyyyyyyyyyyok', 'kyoooooooooooook',
-        'kyyyyyyyyyyyyyyk', 'kkkkkkkkkkkkkkkk', '................', '................'],
-    'home': [
-        '................', '.......kk.......', '......kmmk......', '.....kmmmmk.....',
-        '....kmmmmmmk....', '...kmmmmmmmmk...', '..kmmmmmmmmmmk..', '.kkkkkkkkkkkkkk.',
-        '..kwwwwwwwwwwk..', '..kwwwkkkkwwwk..', '..kwwwkyykwwwk..', '..kwwwkykkwwwk..',
-        '..kwwwkyykwwwk..', '..kwwwkyykwwwk..', '..kkkkkkkkkkkk..', '................'],
-    'globe': [
-        '................', '.....kkkkkk.....', '...kkcccciikk...', '..kccciccciiick.',
-        '.kcccciccciiickk', '.kcnnciccciiiick', 'kccnnnccciccicck', 'kcccnnccicccccck',
-        'kcciccccccnnncck', 'kcciicccccnnnick', '.kcciiccccnnick.', '.kccciicccnncck.',
-        '..kcccciiccckk..', '...kkccccckk....', '.....kkkkkk.....', '................'],
-    'gear': [
-        '................', '.......kk.......', '....kk.gg.kk....', '...kgg.gg.ggk...',
-        '....kggggggk....', '..kgggkkkkgggk..', '.kgg.kppppk.ggk.', '.kggkkpggpkkggk.',
-        '.kggkkpggpkkggk.', '.kgg.kppppk.ggk.', '..kgggkkkkgggk..', '....kggggggk....',
-        '...kgg.gg.ggk...', '....kk.gg.kk....', '.......kk.......', '................'],
-    'note': [
-        '................', '..kkkkkkkkkkk...', '..kwwwwwwwwwkk..', '..kwkkkkkkwwwkk.',
-        '..kwwwwwwwwwwwk.', '..kwkkkkkkkkwwk.', '..kwwwwwwwwwwwk.', '..kwkkkkkkkwwwk.',
-        '..kwwwwwwwwwwwk.', '..kwkkkkkwwwwwk.', '..kwwwwwwwwwwwk.', '..kwwwwwwwwwwwk.',
-        '..kwwwwwwwwwwwk.', '..kkkkkkkkkkkkk.', '................', '................'],
-    'search': [
-        '................', '....kkkkkk......', '...kiiiiiik.....', '..kiccccccik....', '..kicccccccik...',
-        '..kicccccccik...', '..kicccccccik...', '..kiccccccik....', '...kiiiiiikk....', '....kkkkkk.koyk.',
-        '.........koyk...', '..........koyk..', '...........koyk.', '............koyk', '................', '................'],
-    'desktop': [
-        '................', '.kkkkkkkkkkkkkk.', '.kggggggggggggk.', '.kgeeeeeeeeeegk.', '.kgeeeecccceegk.',
-        '.kgeeccciceeegk.', '.kgeeeeccceeegk.', '.kgeeeeeeeeeegk.', '.kgeeeeeeeeeegk.', '.kggggggggggggk.',
-        '.kkkkkkkkkkkkkk.', '.......kk.......', '.....kkggkk.....', '....kggggggk....', '....kkkkkkkk....', '................'],
-    'trash': [
-        '................', '.....kkkkkk.....', '..kkkkgggkkkk...', '..kggggggggggk..',
-        '...kkkkkkkkkk...', '...kgkgkgkgkgk..', '...kgkgkgkgkgk..', '...kgkgkgkgkgk..',
-        '...kgkgkgkgkgk..', '...kgkgkgkgkgk..', '...kgkgkgkgkgk..', '...kgkgkgkgkgk..',
-        '...kgggggggggk..', '....kkkkkkkkk...', '................', '................'],
-}
-
-# freedesktop icon names that show a sprite, per icon theme directory
-ICON_NAMES = {
-    'terminal': ('apps', ('utilities-terminal', 'org.xfce.terminal', 'org.xfce.terminalemulator', 'xfce-terminal',
-                          'terminal')),
-    'folder': ('places', ('folder', 'inode-directory', 'system-file-manager', 'org.xfce.thunar', 'thunar',
-                          'org.xfce.filemanager')),
-    'search': ('apps', ('org.xfce.appfinder', 'xfce4-appfinder', 'system-search', 'edit-find')),
-    'desktop': ('places', ('user-desktop', 'preferences-desktop-display', 'video-display', 'org.xfce.showdesktop')),
-    'home': ('places', ('user-home', 'folder-home')),
-    'globe': ('apps', ('web-browser', 'internet-web-browser', 'google-chrome', 'chromium', 'org.mozilla.firefox',
-                       'firefox', 'applications-internet', 'org.xfce.webbrowser')),
-    'gear': ('apps', ('preferences-system', 'org.xfce.settings.manager', 'xfce4-settings-manager',
-                      'applications-system', 'org.xfce.settings.appearance')),
-    'note': ('apps', ('accessories-text-editor', 'text-editor', 'org.xfce.mousepad', 'mousepad', 'text-x-generic')),
-    'trash': ('places', ('user-trash', 'user-trash-full', 'edittrash')),
-}
+def hex_rgb(color: str) -> tuple[int, int, int]:
+    return int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16)
 
 
 def sprite_svg(rows: list[str]) -> str:
@@ -267,102 +201,9 @@ def xfwm4_theme() -> dict[str, str]:
     return files
 
 
-# --- GTK, panel, rofi, terminal ----------------------------------------------------------------------------
-
-def gtk_css() -> str:
-    p = PAL
-    return f'''/* workstation theme retro-space (generated) */
-@define-color theme_selected_bg_color {p['lilac']};
-@define-color theme_selected_fg_color {p['cream']};
-@define-color theme_bg_color {p['violet']};
-@define-color theme_base_color {p['deep']};
-@define-color theme_fg_color {p['cream']};
-@define-color theme_text_color {p['cream']};
-@define-color accent_bg_color {p['lilac']};
-@define-color accent_color {p['cyan']};
-* {{ border-radius: 0; font-family: "{FONT_FAMILY}", monospace; text-shadow: none; box-shadow: none; }}
-window, .background, dialog {{ background-color: {p['violet']}; color: {p['cream']}; }}
-button, entry, spinbutton, combobox button {{
-  border: 2px solid; border-color: {p['grey']} {p['void']} {p['void']} {p['grey']};
-  background-image: none; background-color: {p['violet']}; color: {p['cream']}; padding: 2px 8px; }}
-button:hover {{ background-color: {p['purple']}; }}
-button:active, button:checked {{ border-color: {p['void']} {p['grey']} {p['grey']} {p['void']}; background-color: {p['deep']}; }}
-entry {{ background-color: {p['deep']}; border-color: {p['void']} {p['grey']} {p['grey']} {p['void']}; }}
-selection, *:selected {{ background-color: {p['lilac']}; color: {p['cream']}; }}
-menu, .menu, .popup, tooltip, popover {{ background-color: {p['deep']}; border: 2px solid {p['grey']}; color: {p['cream']}; }}
-menuitem:hover {{ background-color: {p['lilac']}; }}
-scrollbar slider {{ background-color: {p['purple']}; border: 2px solid {p['void']}; min-width: 12px; min-height: 12px; }}
-scrollbar trough {{ background-color: {p['deep']}; }}
-#XfcePanelWindow, .xfce4-panel {{ background-color: {p['deep']}; background-image: none;
-  border-top: 2px solid {p['grey']}; color: {p['cream']}; }}
-.xfce4-panel button {{ border: 2px solid transparent; background: transparent; padding: 0 3px; }}
-.xfce4-panel button:hover {{ border-color: {p['grey']} {p['void']} {p['void']} {p['grey']}; background-color: {p['violet']}; }}
-'''
-
-
-def rofi_theme() -> str:
-    p = PAL
-    return ('* {\n'
-            f'  bg: {p["deep"]}; fg: {p["cream"]}; accent: {p["lilac"]}; edge: {p["grey"]}; dark: {p["void"]};\n'
-            f'  background-color: transparent; text-color: @fg; font: "{FONT_FAMILY} 14";\n}}\n'
-            'window { background-color: @bg; border: 3px; border-color: @edge; border-radius: 0; width: 34%; padding: 0; }\n'
-            'mainbox { padding: 10px; border: 2px; border-color: @dark; }\n'
-            'inputbar { padding: 6px 8px; background-color: @dark; children: [prompt, entry]; spacing: 8px; }\n'
-            f'prompt {{ text-color: {p["cyan"]}; }}\n'
-            'listview { lines: 9; margin: 8px 0 0 0; spacing: 2px; scrollbar: false; }\n'
-            'element { padding: 4px 8px; }\n'
-            'element selected { background-color: @accent; text-color: @fg; }\n'
-            'element-icon { size: 24px; margin: 0 8px 0 0; }\n')
-
-
-def terminalrc() -> str:
-    p = PAL
-    palette = [p['void'], p['red'], '#6BD18A', p['amber'], p['lilac'], p['magenta'], p['cyan'], p['cream'],
-               p['deep'], p['orange'], '#9CF0B3', '#FFE08A', '#A98BFF', '#F27AC8', p['ice'], '#FFFFFF']
-    return ('[Configuration]\n'
-            f'ColorForeground={p["cream"]}\nColorBackground={p["void"]}\nColorCursor={p["cyan"]}\n'
-            f'ColorBold={p["amber"]}\nColorBoldUseDefault=FALSE\nColorPalette={";".join(palette)}\n'
-            f'FontName={FONT_FAMILY} 14\nMiscMenubarDefault=FALSE\nMiscBordersDefault=TRUE\nScrollingBar=TERMINAL_SCROLLBAR_NONE\n'
-            'BackgroundMode=TERMINAL_BACKGROUND_SOLID\nMiscCursorShape=TERMINAL_CURSOR_SHAPE_BLOCK\n')
-
-
-def session_settings(animated: bool, font: str) -> dict:
-    """What ws-theme-session sets in a running Xfce session (xfconf) and which wallpaper mode it uses."""
-    return {
-        'theme': 'retro-space', 'animated': animated, 'fps': 4,
-        'xsettings': {'/Net/ThemeName': 'Adwaita-dark', '/Net/IconThemeName': NAME,
-                      '/Gtk/FontName': f'{font} 12', '/Gtk/MonospaceFontName': f'{font} 12',
-                      '/Xft/Antialias': 0, '/Xft/HintStyle': 'hintfull'},
-        'xfwm4': {'/general/theme': NAME, '/general/title_font': f'{font} Bold 12', '/general/use_compositing': True,
-                  '/general/show_frame_shadow': False, '/general/show_popup_shadow': False,
-                  '/general/title_alignment': 'center', '/general/button_layout': 'O|HMC'},
-        'launcher': 'rofi -show drun -theme ~/.config/rofi/retro-space.rasi',
-    }
-
-
-def user_files(user: str, animated: bool) -> dict[str, str]:
-    home = f'/home/{user}'
-    return {
-        f'{home}/.local/share/workstation/theme.json': json.dumps(session_settings(animated, FONT_FAMILY), sort_keys=True) + '\n',
-        f'{home}/.config/gtk-3.0/gtk.css': gtk_css(),
-        f'{home}/.config/xfce4/terminal/terminalrc': terminalrc(),
-        f'{home}/.config/rofi/retro-space.rasi': rofi_theme(),
-        f'{home}/.config/autostart/workstation-theme.desktop':
-            '[Desktop Entry]\nType=Application\nName=Workstation theme\nExec=/usr/local/bin/ws-theme-session\n'
-            'X-GNOME-Autostart-enabled=true\nNoDisplay=true\n',
-    }
-
-
-def system_files() -> dict[str, str]:
-    """Files every themed desktop needs, as absolute paths (written as root)."""
-    out = {f'/usr/share/icons/{NAME}/{rel}': text for rel, text in icon_theme().items()}
-    out.update({f'/usr/share/themes/{NAME}/xfwm4/{rel}': text for rel, text in xfwm4_theme().items()})
-    return out
-
-
 # --- the scene: pixel art in a small grid, scaled up by whole numbers -----------------------------------------
 
-SCENE_VERSION = 2   # part of the cache file names: bump when scene() changes
+SCENE_VERSION = 3   # part of the cache file names: bump when scene() changes
 BAYER = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))
 
 
@@ -385,7 +226,6 @@ def _fbm(x: float, y: float, seed: int) -> float:
     return 0.6 * _noise(x / 22, y / 22, seed) + 0.3 * _noise(x / 9, y / 9, seed + 1) + 0.1 * _noise(x / 4, y / 4, seed + 2)
 
 
-SKY = [hex_rgb(PAL[k]) for k in ('void', 'deep', 'violet', 'purple')]
 PLANET = [hex_rgb(c) for c in ('#5B2A86', '#B2477E', '#E8864F', '#FFC857')]   # night side to lit side
 
 
@@ -400,6 +240,7 @@ def scene(width: int, height: int, seed: int = 7) -> bytes:
     mcx, mcy, mr = width * 0.17, height * 0.24, height * 0.055
     tilt = math.radians(-18)
     ct, st = math.cos(tilt), math.sin(tilt)
+    SKY = [hex_rgb(PAL[k]) for k in ('void', 'deep', 'violet', 'purple')]
     out = bytearray(width * height * 3)
     i = 0
     for y in range(height):
@@ -452,3 +293,113 @@ def png(width: int, height: int, rgb: bytes, scale: int = 1) -> bytes:
 
     return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width * scale, height * scale, 8, 2, 0, 0, 0)) +
             chunk(b'IDAT', zlib.compress(raw, 6)) + chunk(b'IEND', b''))
+
+
+# --- scene "city": night skyline under a ringed planet, with the actors that move on it -----------------------
+
+def _mix(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[int, int, int]:
+    return tuple(round(x + (y - x) * t) for x, y in zip(a, b))  # type: ignore[return-value]
+
+
+def scene_city(width: int, height: int, seed: int = 7) -> tuple[bytes, dict]:
+    """Returns the still backdrop (RGB bytes) and the actors: blinking windows, beacons, the rail row, star rows."""
+    import random
+    rng = random.Random(seed)
+    pal = {k: hex_rgb(v) for k, v in PAL.items()}
+    px = [[(0, 0, 0)] * width for _ in range(height)]
+    horizon = int(height * 0.80)
+    ramp = [pal['void'], pal['deep'], pal['violet'], hex_rgb('#4A2A8A'), hex_rgb('#8C2F86'), hex_rgb('#E8864F')]
+    for y in range(height):
+        t = min(1.0, (y / horizon) ** 2.2) * (len(ramp) - 1)
+        for x in range(width):
+            level = min(len(ramp) - 1, int(t + BAYER[y & 3][x & 3] / 16.0))
+            px[y][x] = ramp[level]
+    for _ in range(width * height // 420):   # fixed stars, only in the upper sky
+        x, y = rng.randrange(width), rng.randrange(int(height * 0.55))
+        px[y][x] = pal['cream'] if rng.random() < 0.5 else pal['grey']
+    # ringed planet and moon
+    pcx, pcy, pr = width * 0.24, height * 0.30, height * 0.17
+    tilt = math.radians(-20)
+    ct, st = math.cos(tilt), math.sin(tilt)
+    ring = [hex_rgb('#C9A8E8'), hex_rgb('#8D6BC2')]
+    for y in range(max(0, int(pcy - pr * 2)), min(horizon, int(pcy + pr * 2))):
+        for x in range(max(0, int(pcx - pr * 2)), min(width, int(pcx + pr * 2))):
+            dx, dy = x - pcx, y - pcy
+            rx, ry = dx * ct + dy * st, -dx * st + dy * ct
+            d = math.hypot(rx, ry * 3.4)
+            on_ring = 1.25 * pr < d < 1.6 * pr
+            dist = math.hypot(dx, dy)
+            color = None
+            if on_ring and ry < 0 and dist > pr:
+                color = ring[(int(d) // 3) % 2]
+            if dist < pr:
+                lit = 0.5 - (dx * 0.6 + dy * 0.8) / (2 * pr) * 0.9 + 0.1 * math.sin(dy / pr * 9)
+                color = PLANET[max(0, min(3, int(lit * 3.6 + BAYER[y & 3][x & 3] / 16.0 - 0.2)))]
+            if on_ring and ry >= 0:
+                color = ring[(int(d) // 3) % 2]
+            if color:
+                px[y][x] = color
+    mcx, mcy, mr = width * 0.60, height * 0.13, height * 0.05
+    for y in range(int(mcy - mr) - 1, int(mcy + mr) + 2):
+        for x in range(int(mcx - mr) - 1, int(mcx + mr) + 2):
+            if math.hypot(x - mcx, y - mcy) < mr:
+                crater = any(math.hypot(x - mcx - ox * mr, y - mcy - oy * mr) < rr * mr
+                             for ox, oy, rr in ((-0.35, -0.3, 0.22), (0.25, 0.35, 0.16), (-0.2, 0.45, 0.1)))
+                px[y][x] = pal['grey'] if crater else (pal['cream'] if (x - mcx) + (y - mcy) < mr * 0.3 else pal['ice'])
+    actors: dict = {'windows': [], 'beacons': [], 'star_rows': int(height * 0.55), 'rail_y': 0, 'horizon': horizon}
+
+    def skyline(base: int, colour: tuple, lit_p: float, h_lo: float, h_hi: float, wmin: int, wmax: int, blink: bool) -> None:
+        x = -rng.randrange(wmax)
+        tallest = (0, 0, 0)
+        while x < width:
+            bw = rng.randint(wmin, wmax)
+            bh = int(height * rng.uniform(h_lo, h_hi))
+            top = base - bh
+            for yy in range(max(0, top), base):
+                for xx in range(max(0, x), min(width, x + bw)):
+                    px[yy][xx] = colour
+            if lit_p:
+                for wy in range(top + 3, base - 2, 3):
+                    for wx in range(x + 2, x + bw - 2, 3):
+                        if 0 <= wx < width and rng.random() < lit_p:
+                            lit = (pal['amber'], pal['amber'], pal['ice'], pal['orange'])[rng.randrange(4)]
+                            px[wy][wx] = lit
+                            if blink and rng.random() < 0.25:
+                                actors['windows'].append((wx, wy, lit, colour))
+            if bh > tallest[0]:
+                tallest = (bh, x + bw // 2, top)
+            x += bw
+        if blink:
+            for _ in range(3):
+                bx = rng.randrange(width)
+                for yy in range(base - 1, 0, -1):   # a beacon on the highest roof at this column
+                    if px[yy][bx] != px[yy - 1][bx] and px[yy - 1][bx] not in (colour,):
+                        actors['beacons'].append((bx, yy))
+                        break
+
+    skyline(horizon + 4, _mix(pal['violet'], pal['void'], 0.45), 0.0, 0.10, 0.26, 8, 16, False)
+    skyline(int(height * 0.93), _mix(pal['void'], pal['deep'], 0.3), 0.38, 0.12, 0.34, 9, 20, True)
+    rail = int(height * 0.945)
+    for x in range(width):   # rail and ground
+        for y in range(int(height * 0.93), height):
+            px[y][x] = pal['void']
+        px[rail][x] = pal['grey'] if x % 7 else pal['purple']
+        px[min(height - 1, rail + 2)][x] = pal['deep']
+    actors['rail_y'] = rail
+    out = bytearray()
+    for row in px:
+        for c in row:
+            out += bytes(c)
+    return bytes(out), actors
+
+
+SCENES = ('city', 'space')
+
+
+def render_scene(name: str, width: int, height: int) -> tuple[bytes, dict]:
+    """The still backdrop and the actors of a scene by name."""
+    if name == 'city':
+        return scene_city(width, height)
+    if name == 'space':
+        return scene(width, height), {'windows': [], 'beacons': [], 'star_rows': height, 'rail_y': 0, 'horizon': height}
+    raise ValueError(f'unknown scene {name}')

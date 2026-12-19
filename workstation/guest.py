@@ -25,7 +25,7 @@ def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str 
     return {
         'address': ws.address,
         'users': [{'name': u.name, 'password': u.password.resolve(), 'console': u.console, 'browser': u.browser,
-                   'theme': u.theme, 'animated': u.animated, 'vault_unlock': u.vault_unlock}
+                   'desktop': u.desktop, 'vault_unlock': u.vault_unlock}
                   for u in ws.users],
         'screens': ws.screens,
         'browser': {'enabled': ws.browser.enabled, 'allowed_networks': ws.browser.allowed_networks,

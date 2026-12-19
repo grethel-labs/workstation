@@ -37,7 +37,7 @@ import apps as appslib  # noqa: E402
 import bundles  # noqa: E402
 import mood as moodlib  # noqa: E402
 import volumes as vollib  # noqa: E402
-import themes as themelib  # noqa: E402
+import themes as themelib  # noqa: E402  (the package guest/themes)
 
 ROOT = os.environ.get('WS_GUEST_ROOT', '')
 DRYRUN = os.environ.get('WS_GUEST_DRYRUN') == '1'
@@ -248,13 +248,13 @@ def read_owned(path: str, owner: str) -> str | None:
         os.close(fd)
 
 
-def remove_owned(path: str, owner: str, only_if: str | None = None) -> bool:
-    """Remove a file this service wrote in a user's home (only when it still reads only_if, if given)."""
+def remove_owned(path: str, owner: str, only_if: str | None = None, only_sha256: str | None = None) -> bool:
+    """Remove a file this service wrote in a user's home (only when it still reads only_if / has that hash, if given)."""
     fd, name = _open_parent(path, owner, create=False)
     if fd is None:
         return False
     try:
-        if only_if is not None:
+        if only_if is not None or only_sha256 is not None:
             try:
                 ofd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
             except FileNotFoundError:
@@ -262,8 +262,11 @@ def remove_owned(path: str, owner: str, only_if: str | None = None) -> bool:
             except OSError:
                 return False  # a link or unreadable: not ours, leave it
             with os.fdopen(ofd) as f:
-                if f.read() != only_if:
-                    return False
+                text = f.read()
+            if only_if is not None and text != only_if:
+                return False
+            if only_sha256 is not None and hashlib.sha256(text.encode()).hexdigest() != only_sha256:
+                return False
         try:
             os.unlink(name, dir_fd=fd)  # unlink never follows a link
         except FileNotFoundError:
@@ -300,10 +303,10 @@ def validate(doc: dict) -> dict:
             raise Invalid('bad user name')
         if not isinstance(u.get('password'), str) or not u['password'] or '\n' in u['password'] or ':' in u['name']:
             raise Invalid(f'bad password for {u["name"]}')
-        if u.get('theme') is not None and u['theme'] not in themelib.THEMES:
-            raise Invalid(f'bad theme for {u["name"]}')
-        if not isinstance(u.get('animated', True), bool):
-            raise Invalid(f'bad animated for {u["name"]}')
+        try:
+            u['desktop'] = themelib.resolve(u.get('desktop'), f'users.{u["name"]}.desktop')
+        except themelib.Invalid as exc:
+            raise Invalid(str(exc)) from None
     ipaddress.ip_address(doc['address'])
     for part in ('browser', 'stream'):
         for net in doc[part].get('allowed_networks', []):
@@ -413,7 +416,7 @@ def install_packages(doc: dict | None = None) -> None:
               f'deb [signed-by=/usr/share/keyrings/hyperhdr.asc] {HYPERHDR["repo"]} {codename} main\n')
         extra = extra + ['hyperhdr']
     if theme_users(doc):
-        extra = extra + [x for x in themelib.APT if x not in extra]
+        extra = extra + [x for x in themelib.apt(list(theme_users(doc).values())) if x not in extra]
     if (doc.get('browser') or {}).get('sign_in'):
         extra = extra + ['caddy']
     if (doc.get('browser') or {}).get('quality', 'wan') != 'off':
@@ -1294,8 +1297,11 @@ def install_lib() -> bool:
     changed = False
     for name, mode in (('provision.py', 0o644), ('bundles.py', 0o644), ('apps.py', 0o644), ('volumes.py', 0o644),
                        ('console_watch.py', 0o755), ('desktop_watch.py', 0o755), ('tvhome.py', 0o755), ('mood.py', 0o644), ('moods.json', 0o644), ('ambilight.py', 0o755),
-                       ('themes.py', 0o644), ('retro_desktop.py', 0o755), ('tvcec.py', 0o755), ('tvhome/index.html', 0o644)):
+                       ('retro_desktop.py', 0o755), ('dock.py', 0o755), ('tvcec.py', 0o755), ('tvhome/index.html', 0o644)):
         changed |= write(f'{LIB}/{name}', (here / name).read_text(), mode)
+    for f in sorted((here / 'themes').rglob('*')):   # the theme package (code and manifests)
+        if f.is_file() and '__pycache__' not in f.parts:
+            changed |= write(f'{LIB}/themes/{f.relative_to(here / "themes")}', f.read_text(), 0o644)
     changed |= write('/usr/local/bin/ws-rice-session', (here / 'ws-rice-session').read_text(), 0o755)
     changed |= write('/usr/local/bin/ws-theme-session', (here / 'ws-theme-session').read_text(), 0o755)
     return changed
@@ -1373,42 +1379,121 @@ def mood_users(users: list[dict], doc: dict) -> list[str]:
     return [u['name'] for u in users if u['name'] not in themed and (u.get('console') or (u.get('browser') and doc['browser']['enabled']))]
 
 
-def theme_users(doc: dict) -> dict[str, bool]:
-    """Users with a theme (they keep it instead of the mood) -> whether it is animated."""
+def theme_users(doc: dict) -> dict[str, dict]:
+    """Users with a desktop theme (they keep it instead of the mood) -> their resolved desktop block."""
     if doc.get('session') == 'tv':
         return {}
-    return {u['name']: u.get('animated', True) for u in doc['users']
-            if u.get('theme') and (u.get('console') or (u.get('browser') and doc['browser']['enabled']))}
+    return {u['name']: u['desktop'] for u in doc['users']
+            if u.get('desktop') and (u.get('console') or (u.get('browser') and doc['browser']['enabled']))}
 
 
-def theme_files(name: str, animated: bool) -> dict[str, str]:
-    return themelib.user_files(name, animated)
+THEME_STATE = '.local/share/workstation/theme-owned.json'
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _app_docks(doc: dict, name: str) -> list[str]:
+    return [s['dock'] for s in doc.get('apps') or [] if s['dock'] and name in s['users']]
+
+
+def _set_block(path: str, name: str, body: str | None) -> bool:
+    """Put (or with None remove) the managed block of the theme into a file of the user."""
+    old = read_owned(path, name)
+    text = old or ''
+    begin, end = themelib.BLOCK_BEGIN, themelib.BLOCK_END
+    if begin in text and end in text:
+        head, rest = text.split(begin, 1)
+        text = head + rest.split(end, 1)[1].lstrip('\n')
+    if body is not None:
+        text = text.rstrip('\n') + ('\n\n' if text.strip() else '') + f'{begin}\n{body}{end}\n'
+    if text == (old or '') or (old is None and body is None):
+        return False
+    return write(path, text, 0o644, owner=name)
+
+
+def _remove_theme(name: str, keep: set[str]) -> bool:
+    """Remove what the theme wrote for this user (only files that still read as written) except the paths in keep."""
+    state_path = f'{home(name)}/{THEME_STATE}'
+    raw = read_owned(state_path, name)
+    if raw is None:
+        return False
+    try:
+        state = json.loads(raw)
+    except ValueError:
+        state = {}
+    changed = False
+    for path, sha in state.get('files', {}).items():
+        if path not in keep and path.startswith(home(name) + '/'):
+            changed |= remove_owned(path, name, only_sha256=sha)
+    for path in state.get('blocks', []):
+        if path not in keep and path.startswith(home(name) + '/'):
+            changed |= _set_block(path, name, None)
+    return changed
 
 
 def setup_theme(doc: dict) -> list[str]:
-    """Write the theme of every themed user; remove it from users who no longer have one. Returns the users to refresh."""
+    """Write the theme of every themed user and take it away from users who no longer have one.
+
+    The files written are listed (with hashes) in the user's profile; switching the theme off or to
+    another one removes exactly those that were not changed by hand. Returns the users to refresh live.
+    """
     wanted = theme_users(doc)
     marker = '/etc/workstation/theme-users'
     before = p(marker).read_text().split() if p(marker).exists() else []
     changed = []
     if wanted:
         install_lib()
-        for path, content in themelib.system_files().items():
+        for path, content in themelib.system_files(list(wanted.values())).items():
             write(path, content)
-    for name, animated in wanted.items():
-        files = theme_files(name, animated)
-        if any([write(path, content, 0o644, owner=name) for path, content in files.items()]):
+    setup_greeter(doc, wanted)
+    for name, desktop in wanted.items():
+        files = themelib.user_files(name, desktop, _app_docks(doc, name))
+        blocks = themelib.user_blocks(name, desktop)
+        keep = set(files) | set(blocks)
+        did = _remove_theme(name, keep)   # parts that were switched off since the last apply
+        did |= any([write(path, content, 0o644, owner=name) for path, content in files.items()])
+        did |= any([_set_block(path, name, body) for path, body in blocks.items()])
+        state = {'files': {path: _sha(content) for path, content in files.items()}, 'blocks': sorted(blocks)}
+        write(f'{home(name)}/{THEME_STATE}', json.dumps(state, sort_keys=True) + '\n', 0o644, owner=name)
+        if did:
             changed.append(name)
         # the mood's own files would fight the theme (its autostart reads rice.json)
         for stale in (f'{home(name)}/.config/autostart/workstation-rice.desktop', f'{home(name)}/.local/share/workstation/rice.json'):
             remove_owned(stale, name)
     for name in before:
-        if name not in wanted and USER_RE.fullmatch(name) and p(home(name)).exists():
-            for path, content in theme_files(name, True).items():
-                remove_owned(path, name, only_if=content if not path.endswith('theme.json') else None)
-            changed.append(name)
+        if name not in wanted and USER_RE.fullmatch(name) and (DRYRUN or p(home(name)).exists()):
+            if _remove_theme(name, set()):
+                changed.append(name)
+            remove_owned(f'{home(name)}/{THEME_STATE}', name)
     write(marker, ''.join(n + '\n' for n in wanted))
     return changed
+
+
+GREETER_CONF = '/etc/lightdm/lightdm-gtk-greeter.conf.d/50-workstation-theme.conf'
+GREETER_BG = '/usr/share/backgrounds/workstation-greeter.png'
+
+
+def setup_greeter(doc: dict, wanted: dict[str, dict]) -> None:
+    """The login screen (and the lock screen, which is the same greeter) follows the theme of the console user."""
+    console = next((u['name'] for u in doc['users'] if u.get('console')), None)
+    desktop = wanted.get(console) if console else None
+    if desktop is None or not desktop['system_theme']:
+        for path in (GREETER_CONF, GREETER_BG):
+            if p(path).exists():
+                p(path).unlink()
+        return
+    m = themelib.load(desktop['theme'])
+    themelib.art.use(m)
+    wall = desktop['wallpaper']
+    if wall:
+        cols, rows = 480, 270
+        rgb, _ = themelib.art.render_scene(wall['scene'], cols, rows)
+        target = p(GREETER_BG)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(themelib.art.png(cols, rows, rgb, 4))
+    write(GREETER_CONF, themelib.style.greeter_conf(m, GREETER_BG if wall else ''))
 
 
 def apply_theme_live(names: list[str], active: list[str]) -> int:

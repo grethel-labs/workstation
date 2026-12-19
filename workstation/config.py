@@ -10,6 +10,7 @@ import ipaddress
 import json
 import os
 import re
+import sys
 import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -56,7 +57,7 @@ DEFAULT_EDGES = [
     {'side': 'right', 'count': 43, 'direction': 'top_to_bottom'},
     {'side': 'bottom', 'count': 39, 'direction': 'right_to_left'},
 ]
-THEMES = ('retro-space',)
+THEMES_PATH = Path(__file__).resolve().parents[1] / 'guest' / 'themes' / '__init__.py'
 PALETTE_PATH = Path(__file__).resolve().parents[1] / 'guest' / 'moods.json'
 APPS_PATH = Path(__file__).resolve().parents[1] / 'guest' / 'apps.py'
 SOURCE_RE = re.compile(r'^[a-z][a-z0-9-]{1,40}$')
@@ -68,6 +69,23 @@ def guest_apps():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def guest_themes():
+    """The guest's desktop themes and their validation (guest/themes), loaded as a package of its own."""
+    spec = importlib.util.spec_from_file_location('ws_guest_themes', THEMES_PATH, submodule_search_locations=[str(THEMES_PATH.parent)])
+    module = importlib.util.module_from_spec(spec)
+    sys.modules['ws_guest_themes'] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _desktop(raw: Any, where: str) -> dict | None:
+    themes = guest_themes()
+    try:
+        return themes.resolve(raw, where)
+    except themes.Invalid as exc:
+        raise ConfigError(str(exc)) from None
 
 
 def palette() -> dict:
@@ -120,8 +138,7 @@ class User:
     password: SecretRef
     console: bool
     browser: bool
-    theme: str | None = None  # a desktop theme of guest/themes.py; None keeps the standard look
-    animated: bool = True  # theme animation (cheap, low fps); false: still picture
+    desktop: dict | None = None  # the resolved desktop theme block (guest/themes); None keeps the standard look
     vault_unlock: str = 'off'  # 'auto': the password manager opens without typing (see docs/apps.md)
     vault_password: 'SecretRef | None' = None  # openbao: reference of the user's master password (auto only)
 
@@ -225,6 +242,7 @@ class Workstation:
     session: str = 'desktop'
     bundles: list[str] = field(default_factory=list)
     mood: str | None = None
+    desktop: dict | None = None  # default desktop theme of users without their own `desktop`
     usb: Usb = field(default_factory=Usb)
     tv: Tv | None = None
     ambilight: Ambilight | None = None
@@ -540,7 +558,7 @@ def _interfaces(value: Any, where: str, source_network: str) -> list[Interface]:
 def _workstation(value: Any, i: int, bridge: str | None = None, source_network: str = '0.0.0.0/0') -> Workstation:
     w = f'workstations[{i}]'
     d = _obj(value, w, {'name', 'vmid', 'cores', 'memory_mib', 'disk_gib', 'gpu', 'users', 'browser', 'stream'},
-             {'network', 'interfaces', 'screens', 'reserved_cores', 'memory_min_mib', 'session', 'bundles', 'mood', 'usb',
+             {'network', 'interfaces', 'screens', 'reserved_cores', 'memory_min_mib', 'session', 'bundles', 'mood', 'desktop', 'usb',
               'tv', 'ambilight', 'cec', 'console_users', 'follow_console', 'one_desktop', 'apps', 'volumes', 'workspace'})
     if ('network' in d) == ('interfaces' in d):
         raise ConfigError(f'{w}: set network or interfaces, not both' if 'network' in d else f'{w}: set network or interfaces')
@@ -558,17 +576,22 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
     if profile not in PROFILES:
         raise ConfigError(f'{w}.gpu.profile: expected one of {", ".join(PROFILES)}')
     hostmem = _int(g.get('hostmem_mib', 4096), f'{w}.gpu.hostmem_mib', 512, 32768) if profile == 'venus' else 0
+    default_desktop = _desktop(d['desktop'], f'{w}.desktop') if 'desktop' in d else None
     users = []
     for j, u in enumerate(_list(d['users'], f'{w}.users', 1, 16)):
         uw = f'{w}.users[{j}]'
-        u = _obj(u, uw, {'name', 'password'}, {'console', 'browser', 'theme', 'animated', 'vault_unlock', 'vault_password'})
+        u = _obj(u, uw, {'name', 'password'}, {'console', 'browser', 'desktop', 'theme', 'animated', 'vault_unlock', 'vault_password'})
         console = _bool(u.get('console', False), f'{uw}.console')
         browser = _bool(u.get('browser', not console), f'{uw}.browser')
-        theme = None
-        if u.get('theme') is not None:
-            theme = _str(u['theme'], f'{uw}.theme')
-            if theme not in THEMES:
-                raise ConfigError(f'{uw}.theme: expected one of {", ".join(THEMES)}')
+        if ('theme' in u or 'animated' in u) and 'desktop' in u:
+            raise ConfigError(f'{uw}: use either desktop or the older theme/animated, not both')
+        if 'theme' in u or 'animated' in u:   # the older short form
+            raw = {'theme': u.get('theme'), 'wallpaper': {'animated': u.get('animated', True)}} if u.get('theme') else None
+            desktop = _desktop(raw, f'{uw}.desktop')
+        elif 'desktop' in u:
+            desktop = _desktop(u['desktop'], f'{uw}.desktop')
+        else:
+            desktop = default_desktop
         name = _str(u['name'], f'{uw}.name', USER_RE)
         unlock = _str(u.get('vault_unlock', 'off'), f'{uw}.vault_unlock')
         if unlock not in ('off', 'auto'):
@@ -584,7 +607,7 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
         elif 'vault_password' in u:
             raise ConfigError(f'{uw}.vault_password: only with vault_unlock: auto')
         users.append(User(name, _secret(u['password'], f'{uw}.password'), console, browser,
-                          theme, _bool(u.get('animated', True), f'{uw}.animated'), unlock, vault_password))
+                          desktop, unlock, vault_password))
     if len({u.name for u in users}) != len(users):
         raise ConfigError(f'{w}.users: names must be unique')
     if sum(u.console for u in users) > 1:
@@ -678,6 +701,7 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
         session=session,
         bundles=bundles,
         mood=mood,
+        desktop=default_desktop,
         usb=usb,
         tv=tv,
         ambilight=_ambilight(d['ambilight'], f'{w}.ambilight') if 'ambilight' in d else None,
