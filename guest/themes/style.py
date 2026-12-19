@@ -127,3 +127,74 @@ def greeter_conf(m: dict, wallpaper: str) -> str:
             f'icon-theme-name={"".join(x.capitalize() for x in m["name"].split("-"))}\nfont-name={m["font"]} 14\n'
             'user-background=false\nindicators=~host;~spacer;~clock;~spacer;~session;~language;~a11y;~power\n'
             'clock-format=%a %d %b  %H:%M\n')
+
+
+# --- VS Code (colour theme extension + first-run settings) -----------------------------------------------
+
+def vscode_package(m: dict) -> str:
+    return json.dumps({
+        'name': m['name'], 'displayName': f"{m['label']} (workstation)", 'publisher': 'workstation', 'version': '1.0.0',
+        'description': f"{m['label']} colours of the workstation desktop theme (generated)",
+        'engines': {'vscode': '^1.60.0'}, 'categories': ['Themes'],
+        # a colour theme is data only: without this VS Code disables it in Restricted Mode (untrusted folders)
+        'capabilities': {'untrustedWorkspaces': {'supported': True}, 'virtualWorkspaces': True},
+        'contributes': {'themes': [{'label': m['label'], 'uiTheme': 'vs-dark',
+                                    'path': f"./themes/{m['name']}-color-theme.json"}]},
+    }, indent=2) + '\n'
+
+
+def vscode_theme(m: dict) -> str:
+    p = m['palette']
+    c = {
+        'editor.background': p['void'], 'editor.foreground': p['cream'], 'editorCursor.foreground': p['amber'],
+        'editor.selectionBackground': p['purple'] + '99', 'editor.lineHighlightBackground': p['deep'],
+        'editorLineNumber.foreground': p['grey'], 'editorLineNumber.activeForeground': p['cream'],
+        'editorIndentGuide.background1': p['violet'], 'editorWhitespace.foreground': p['violet'],
+        'editorBracketMatch.border': p['cyan'], 'editorBracketMatch.background': p['violet'],
+        'editorWidget.background': p['deep'], 'editorSuggestWidget.background': p['deep'],
+        'editorSuggestWidget.selectedBackground': p['purple'],
+        'sideBar.background': p['deep'], 'sideBar.foreground': p['grey'], 'sideBarTitle.foreground': p['cream'],
+        'sideBarSectionHeader.background': p['violet'], 'activityBar.background': p['void'],
+        'activityBar.foreground': p['cyan'], 'activityBar.inactiveForeground': p['grey'],
+        'activityBarBadge.background': p['magenta'], 'activityBarBadge.foreground': p['cream'],
+        'titleBar.activeBackground': p['violet'], 'titleBar.activeForeground': p['cream'],
+        'titleBar.inactiveBackground': p['deep'], 'titleBar.inactiveForeground': p['grey'],
+        'tab.activeBackground': p['void'], 'tab.activeForeground': p['cream'], 'tab.activeBorderTop': p['cyan'],
+        'tab.inactiveBackground': p['deep'], 'tab.inactiveForeground': p['grey'], 'tab.border': p['void'],
+        'editorGroupHeader.tabsBackground': p['deep'],
+        'statusBar.background': p['lilac'], 'statusBar.foreground': p['cream'], 'statusBar.noFolderBackground': p['purple'],
+        'statusBar.debuggingBackground': p['orange'],
+        'panel.background': p['void'], 'panel.border': p['violet'], 'panelTitle.activeBorder': p['cyan'],
+        'terminal.background': p['void'], 'terminal.foreground': p['cream'],
+        'terminal.ansiBlack': p['void'], 'terminal.ansiRed': p['red'], 'terminal.ansiGreen': p['green'],
+        'terminal.ansiYellow': p['amber'], 'terminal.ansiBlue': p['lilac'], 'terminal.ansiMagenta': p['magenta'],
+        'terminal.ansiCyan': p['cyan'], 'terminal.ansiWhite': p['cream'],
+        'input.background': p['deep'], 'input.border': p['purple'], 'focusBorder': p['cyan'],
+        'button.background': p['magenta'], 'button.foreground': p['cream'], 'badge.background': p['magenta'],
+        'list.activeSelectionBackground': p['purple'], 'list.hoverBackground': p['violet'],
+        'list.focusBackground': p['purple'], 'scrollbarSlider.background': p['purple'] + '66',
+        'scrollbarSlider.hoverBackground': p['lilac'] + '99', 'widget.shadow': p['void'],
+        'editorError.foreground': p['red'], 'editorWarning.foreground': p['amber'], 'editorInfo.foreground': p['cyan'],
+    }
+    tokens = [
+        (['comment'], p['grey'], 'italic'), (['string'], p['amber'], ''), (['constant.numeric', 'constant.language'], p['orange'], ''),
+        (['keyword', 'storage'], p['magenta'], ''), (['entity.name.function', 'support.function'], p['cyan'], ''),
+        (['entity.name.type', 'entity.name.class', 'support.class'], p['ice'], ''), (['variable'], p['cream'], ''),
+        (['punctuation', 'meta.brace'], p['grey'], ''), (['entity.name.tag'], p['magenta'], ''),
+        (['entity.other.attribute-name'], p['amber'], ''), (['invalid'], p['red'], ''),
+    ]
+    return json.dumps({
+        'name': m['label'], 'type': 'dark', 'colors': {k: v for k, v in c.items()},
+        'tokenColors': [{'scope': scope, 'settings': {'foreground': color, **({'fontStyle': style} if style else {})}}
+                        for scope, color, style in tokens],
+    }, indent=2) + '\n'
+
+
+def vscode_settings(m: dict) -> str:
+    return json.dumps({
+        'workbench.colorTheme': m['label'],
+        'editor.fontFamily': f"'{m['font']}', 'Terminus', monospace",
+        'terminal.integrated.fontFamily': f"'{m['font']}', 'Terminus', monospace",
+        'editor.fontSize': 15, 'editor.cursorStyle': 'block', 'editor.cursorBlinking': 'solid',
+        'editor.fontLigatures': False, 'editor.minimap.enabled': False, 'window.titleBarStyle': 'custom',
+    }, indent=2) + '\n'

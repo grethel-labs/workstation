@@ -22,8 +22,9 @@ STEP_AS = ('root', 'user')
 STEP_WHEN = ('change', 'always')
 MAX_STEPS, MAX_ARGV, MAX_ARG = 16, 32, 512
 SETUP_KEYS = {'run', 'as', 'when', 'timeout'}
-CUSTOM_KEYS = {'apt', 'apt_repo', 'flatpak', 'deb'}
+CUSTOM_KEYS = {'apt', 'apt_repo', 'flatpak', 'deb', 'icons'}
 ENTRY_KEYS = {'id', 'users', 'options', 'setup', 'dock'}
+ICON_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$')
 DESKTOP_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.desktop$')
 FILE_DIR = '/usr/local/share/workstation/files'
 CHROME_POLICY_DIR = '/etc/opt/chrome/policies/managed'
@@ -49,20 +50,25 @@ CATALOG: dict[str, dict] = {
         'apt': ['google-chrome-stable'],
         'hook': 'chrome',
         'dock': 'google-chrome.desktop',
+        'icons': ['google-chrome'],
         'setup': [
             # Without this file Chrome opens a terms dialog (AVC licence) on the first start of every profile.
             {'run': ['sh', '-c', 'mkdir -p "$HOME/.config/google-chrome" && touch "$HOME/.config/google-chrome/First Run"'],
              'as': 'user', 'when': 'change'},
             {'run': ['xdg-settings', 'set', 'default-web-browser', 'google-chrome.desktop'], 'as': 'user', 'when': 'change'}],
     },
-    'discord': {'flatpak': ['com.discordapp.Discord'], 'dock': 'com.discordapp.Discord.desktop'},
-    'vscode': {'flatpak': ['com.visualstudio.code'], 'dock': 'com.visualstudio.code.desktop'},
+    # `icons`: the icon names of the app; a desktop theme draws its own icon under these names (a tile with the
+    # initial for an app it has no sprite for), so no foreign icon is left in the dock.
+    'discord': {'flatpak': ['com.discordapp.Discord'], 'dock': 'com.discordapp.Discord.desktop',
+                'icons': ['com.discordapp.Discord']},
+    'vscode': {'flatpak': ['com.visualstudio.code'], 'dock': 'com.visualstudio.code.desktop',
+               'icons': ['com.visualstudio.code']},
     # Software store for Flathub apps (and Ubuntu packages); Flathub is set up as a system remote.
     'app-store': {'apt': ['gnome-software', 'gnome-software-plugin-flatpak'], 'flatpak': [],
-                  'dock': 'org.gnome.Software.desktop', 'needs_flatpak': True},
+                  'dock': 'org.gnome.Software.desktop', 'needs_flatpak': True, 'icons': ['org.gnome.Software']},
     # The Flatpak sandbox cannot see the guest's Java; Prism downloads the Java each game version needs.
     'minecraft': {'flatpak': ['org.prismlauncher.PrismLauncher'], 'hook': 'minecraft',
-                  'dock': 'org.prismlauncher.PrismLauncher.desktop'},
+                  'dock': 'org.prismlauncher.PrismLauncher.desktop', 'icons': ['org.prismlauncher.PrismLauncher']},
 }
 
 
@@ -134,7 +140,7 @@ def normalize(entry: object, user_names: list[str]) -> dict:
         raise Invalid(f'apps[{app_id}]: unknown keys {sorted(set(entry) - allowed)}; '
                       + ('a catalog app takes only users, options, setup' if base else 'allowed: ' + ', '.join(sorted(allowed))))
     spec = {'id': app_id, 'apt': [], 'flatpak': [], 'apt_repo': None, 'deb': None, 'setup': [], 'hook': None, 'dock': None,
-            'needs_flatpak': False}
+            'needs_flatpak': False, 'icons': []}
     if 'dock' in entry:
         dock = entry['dock']
         if dock is not False and not (isinstance(dock, str) and DESKTOP_RE.fullmatch(dock)):
@@ -148,6 +154,7 @@ def normalize(entry: object, user_names: list[str]) -> dict:
             spec['apt_repo'] = _repo(entry['apt_repo'], f'apps[{app_id}].apt_repo')
         if entry.get('deb') is not None:
             spec['deb'] = _deb(entry['deb'], f'apps[{app_id}].deb')
+        spec['icons'] = _list(entry.get('icons', []), f'apps[{app_id}].icons', ICON_RE, 8)
         if spec['apt_repo'] and not spec['apt']:
             raise Invalid(f'apps[{app_id}].apt_repo: needs apt packages from it')
     extra = entry.get('setup', [])
@@ -161,6 +168,8 @@ def normalize(entry: object, user_names: list[str]) -> dict:
     spec['users'] = users
     if 'dock' in entry:
         spec['dock'] = entry['dock'] or None
+    if not spec['icons'] and spec['dock']:
+        spec['icons'] = [spec['dock'][:-len('.desktop')]]   # the usual Icon= of a desktop file is its own name
     options = entry.get('options', {})
     if not isinstance(options, dict):
         raise Invalid(f'apps[{app_id}].options: expected an object')

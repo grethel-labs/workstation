@@ -383,6 +383,8 @@ class ProvisionDryRun(unittest.TestCase):
         self.assertIn('MESA_VK_WSI_DEBUG=sw', self.read('/home/ben/.vnc/xstartup'))
         unit = self.read('/etc/systemd/system/workstation-kasm@.service')
         self.assertIn('User=%i', unit)
+        # the session writes its X cookie into the home: start only once /home is mounted
+        self.assertIn('RequiresMountsFor=/home', unit)
         self.assertIn('-hw3d -drinode /dev/dri/renderD128', unit)
         kasmpw = [c for c in self.commands() if c['argv'][:1] == ['runuser'] and 'kasmvncpasswd' in c['argv']]
         self.assertEqual([c['stdin'] for c in kasmpw], ['pw-ben-456\npw-ben-456\n', 'pw-carl-789\npw-carl-789\n'])

@@ -20,7 +20,11 @@
   "amber": "#FFC857",
   "orange": "#FF8A3D",
   "red": "#E5484D",
-  "navy": "#2C3A7A"
+  "navy": "#2C3A7A",
+  "green": "#58C46A",
+  "leaf": "#2F7A45",
+  "brown": "#8A5A3C",
+  "earth": "#5A3A28"
  },
  "scenes": [
   "city",
@@ -49,7 +53,8 @@
   "dock": {
    "apps": null
   },
-  "system_theme": true
+  "system_theme": true,
+  "editor": true
  },
  "sprite_colors": {
   "k": "void",
@@ -65,7 +70,11 @@
   "d": "violet",
   "r": "red",
   "n": "navy",
-  "e": "deep"
+  "e": "deep",
+  "a": "green",
+  "f": "leaf",
+  "b": "brown",
+  "s": "earth"
  },
  "sprites": {
   "terminal": [
@@ -229,6 +238,150 @@
    "....kkkkkkkkk...",
    "................",
    "................"
+  ],
+  "minecraft": [
+   "................",
+   ".kkkkkkkkkkkkkk.",
+   ".kaaaafaaaafaak.",
+   ".kafaaaaaafaaak.",
+   ".kaaaaffaaaaafk.",
+   ".kafaabaaafaabk.",
+   ".kbbbbbsbbbbbbk.",
+   ".kbsbbbbbbbsbbk.",
+   ".kbbbbsbbbbbbbk.",
+   ".kbbbbbbbsbbbbk.",
+   ".kbsbbbbbbbbbsk.",
+   ".kbbbbbsbbbbbbk.",
+   ".kbbsbbbbbbsbbk.",
+   ".kbbbbbbbbbbbbk.",
+   ".kkkkkkkkkkkkkk.",
+   "................"
+  ],
+  "code": [
+   "................",
+   "kkkkkkkkkkkkkkkk",
+   "knnnnnnnnnnnnnnk",
+   "knnnnnnnnnnnnnnk",
+   "knnnnnnnnnnnnnnk",
+   "knnnnccnmccnnnnk",
+   "knnnccnnmnccnnnk",
+   "knnccnnnmnnccnnk",
+   "knccnnnmnnnnccnk",
+   "knnccnnmnnnccnnk",
+   "knnnccnmnnccnnnk",
+   "knnnnccmnccnnnnk",
+   "knnnnnnnnnnnnnnk",
+   "knnnnnnnnnnnnnnk",
+   "kkkkkkkkkkkkkkkk",
+   "................"
+  ],
+  "chat": [
+   "................",
+   "................",
+   ".kkkkkkkkkkkkkk.",
+   ".kllllllllllllk.",
+   ".kllllllllllllk.",
+   ".kllwwllllwwllk.",
+   ".kllwwllllwwllk.",
+   ".kllllllllllllk.",
+   ".kllllllllllllk.",
+   ".klllkkkkkklllk.",
+   ".kllllllllllllk.",
+   ".kkkkkkkkkkkkkk.",
+   "....kllk........",
+   "....kk..........",
+   "................",
+   "................"
+  ],
+  "bag": [
+   "................",
+   "................",
+   "................",
+   "......kkkk......",
+   ".....k....k.....",
+   ".....k....k.....",
+   "...kkkkkkkkkk...",
+   "...kyyyyyyyyk...",
+   "...kyyyyyyyyk...",
+   "...kyywwwwyyk...",
+   "...kyyyyyyyyk...",
+   "...kyyyyyyyyk...",
+   "...kooooooook...",
+   "...kyyyyyyyyk...",
+   "...kkkkkkkkkk...",
+   "................"
+  ],
+  "planet": [
+   "................",
+   "................",
+   "................",
+   "................",
+   ".....kkkkkk.....",
+   "....kyyyyyyk....",
+   "...kyyyyyyyyk...",
+   "...kyyyyyyyyk...",
+   ".ddlllllllllldd.",
+   "...kooooooook...",
+   "....kooooook....",
+   ".....kkkkkk.....",
+   "................",
+   "................",
+   "................",
+   "................"
+  ],
+  "speaker": [
+   "................",
+   "................",
+   "................",
+   "................",
+   "....kk......c...",
+   "....kwk......c..",
+   "..kkkwk...c..c..",
+   "..kwwwk....c.c..",
+   "..kwwwk....c.c..",
+   "..kkkwk...c..c..",
+   "....kwk......c..",
+   "....kk......c...",
+   "................",
+   "................",
+   "................",
+   "................"
+  ],
+  "speaker_muted": [
+   "................",
+   "................",
+   "................",
+   "................",
+   "....kk..........",
+   "....kwk.........",
+   "..kkkwk...r..r..",
+   "..kwwwk....rr...",
+   "..kwwwk....rr...",
+   "..kkkwk...r..r..",
+   "....kwk.........",
+   "....kk..........",
+   "................",
+   "................",
+   "................",
+   "................"
+  ],
+  "signal": [
+   "................",
+   "................",
+   "...........ii...",
+   "...........ii...",
+   "...........ii...",
+   "........cc.ii...",
+   "........cc.ii...",
+   "........cc.ii...",
+   ".....cc.cc.ii...",
+   ".....cc.cc.ii...",
+   ".....cc.cc.ii...",
+   "..cc.cc.cc.ii...",
+   "..cc.cc.cc.ii...",
+   "..cc.cc.cc.ii...",
+   "................",
+   "................"
   ]
  },
  "icon_names": {
@@ -259,7 +412,8 @@
     "org.xfce.appfinder",
     "xfce4-appfinder",
     "system-search",
-    "edit-find"
+    "edit-find",
+    "org.xfce.appfinder.desktop"
    ]
   ],
   "desktop": [
@@ -268,7 +422,9 @@
     "user-desktop",
     "preferences-desktop-display",
     "video-display",
-    "org.xfce.showdesktop"
+    "org.xfce.showdesktop",
+    "org.xfce.panel.showdesktop",
+    "show-desktop"
    ]
   ],
   "home": [
@@ -318,6 +474,90 @@
     "user-trash-full",
     "edittrash"
    ]
+  ],
+  "code": [
+   "apps",
+   [
+    "com.visualstudio.code",
+    "visual-studio-code",
+    "code",
+    "vscode"
+   ]
+  ],
+  "minecraft": [
+   "apps",
+   [
+    "org.prismlauncher.PrismLauncher",
+    "prismlauncher",
+    "minecraft",
+    "minecraft-launcher"
+   ]
+  ],
+  "chat": [
+   "apps",
+   [
+    "com.discordapp.Discord",
+    "discord"
+   ]
+  ],
+  "bag": [
+   "apps",
+   [
+    "org.gnome.Software",
+    "gnome-software",
+    "org.gnome.Software.desktop"
+   ]
+  ],
+  "planet": [
+   "apps",
+   [
+    "org.xfce.panel.applicationsmenu",
+    "xfce4-whiskermenu",
+    "org.xfce.panel.whiskermenu",
+    "start-here",
+    "xfce4-panel-menu"
+   ]
+  ],
+  "speaker": [
+   "status",
+   [
+    "audio-volume-high-symbolic",
+    "audio-volume-medium-symbolic",
+    "audio-volume-low-symbolic",
+    "audio-volume-high",
+    "audio-volume-medium",
+    "audio-volume-low",
+    "audio-speakers",
+    "multimedia-volume-control"
+   ]
+  ],
+  "speaker_muted": [
+   "status",
+   [
+    "audio-volume-muted-symbolic",
+    "audio-volume-muted",
+    "audio-volume-muted-blocking-symbolic"
+   ]
+  ],
+  "signal": [
+   "status",
+   [
+    "network-wireless-signal-excellent-symbolic",
+    "network-wireless-signal-good-symbolic",
+    "network-wireless-signal-ok-symbolic",
+    "network-wireless-signal-weak-symbolic",
+    "network-wireless-signal-none-symbolic",
+    "network-wireless-symbolic",
+    "network-wired-symbolic",
+    "network-idle-symbolic",
+    "network-transmit-receive-symbolic",
+    "network-transmit-symbolic",
+    "network-receive-symbolic",
+    "network-offline-symbolic",
+    "network-wired",
+    "network-wireless",
+    "network-idle"
+   ]
   ]
  },
  "logo": [
@@ -335,5 +575,27 @@
   "thunar.desktop",
   "xfce-settings-manager.desktop",
   "xfce4-appfinder.desktop"
- ]
+ ],
+ "dock_icons": {
+  "xfce4-terminal.desktop": [
+   "org.xfce.terminal",
+   "utilities-terminal",
+   "xfce-terminal"
+  ],
+  "thunar.desktop": [
+   "org.xfce.thunar",
+   "system-file-manager",
+   "thunar"
+  ],
+  "xfce-settings-manager.desktop": [
+   "org.xfce.settings.manager",
+   "preferences-system",
+   "xfce4-settings-manager"
+  ],
+  "xfce4-appfinder.desktop": [
+   "org.xfce.appfinder",
+   "xfce4-appfinder",
+   "system-search"
+  ]
+ }
 }
