@@ -35,6 +35,13 @@ PROFILES = ('virgl', 'venus')
 SESSIONS = ('desktop', 'tv')
 BUNDLES = ('dev', 'creative', 'gaming', 'tv')
 TV_APPS = ('jellyfin', 'youtube', 'netflix', 'prime-video', 'crunchyroll', 'spotify', 'dolphin')
+# Data volumes: name -> (disk slot, serial the guest finds the disk by, mount point). The slots are fixed so a
+# recreated VM gets each volume back in the same place.
+VOLUMES = {'home': ('scsi1', 'WSHOME', '/home'), 'workspace': ('scsi2', 'WSWORKSPACE', '/workspace')}
+WORKSPACE_GROUP_RE = re.compile(r'^[a-z][a-z0-9_-]{0,30}$')
+PROJECT_URL_RE = re.compile(r'^https://[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~%+-]+){1,8}/?$')
+PROJECT_PATH_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._-]{0,63}){0,3}$')
+HOLDER_OFFSET = 100000  # the config-only VM that keeps a destroyed workstation's volumes
 USB_ID_RE = re.compile(r'^[0-9a-f]{4}:[0-9a-f]{4}$')
 TIMEZONE_RE = re.compile(r'^(UTC|[A-Z][A-Za-z_-]{1,30}(/[A-Z][A-Za-z0-9_+-]{1,30}){1,2})$')
 OPENBAO_REF_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}(/[A-Za-z0-9_.-]{1,128}){1,8}#[A-Za-z0-9_.-]{1,64}$')
@@ -187,6 +194,18 @@ class Ambilight:
 
 
 @dataclass(frozen=True)
+class Project:
+    url: str
+    path: str
+
+
+@dataclass(frozen=True)
+class Workspace:
+    group: str = 'workspace'
+    projects: list[Project] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
 class Workstation:
     name: str
     vmid: int
@@ -211,6 +230,13 @@ class Workstation:
     console_users: list[str] = field(default_factory=list)  # who else may hold the GPU console
     follow_console: bool = False  # the console follows the person who starts a Moonlight desktop
     apps: list[dict] = field(default_factory=list)
+    volumes: dict[str, int] = field(default_factory=dict)  # volume name -> size in GiB (see VOLUMES)
+    workspace: Workspace | None = None
+
+    @property
+    def holder_vmid(self) -> int:
+        """The config-only VM that holds the volumes while the workstation VM does not exist."""
+        return self.vmid + HOLDER_OFFSET
 
     @property
     def network(self) -> Interface:
@@ -512,7 +538,7 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
     w = f'workstations[{i}]'
     d = _obj(value, w, {'name', 'vmid', 'cores', 'memory_mib', 'disk_gib', 'gpu', 'users', 'browser', 'stream'},
              {'network', 'interfaces', 'screens', 'reserved_cores', 'memory_min_mib', 'session', 'bundles', 'mood', 'usb',
-              'tv', 'ambilight', 'cec', 'console_users', 'follow_console', 'apps'})
+              'tv', 'ambilight', 'cec', 'console_users', 'follow_console', 'apps', 'volumes', 'workspace'})
     if ('network' in d) == ('interfaces' in d):
         raise ConfigError(f'{w}: set network or interfaces, not both' if 'network' in d else f'{w}: set network or interfaces')
     if 'network' in d:
@@ -606,9 +632,15 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
         guest_apps().validate(apps, [u.name for u in users])
     except ValueError as exc:
         raise ConfigError(f'{w}.{exc}' if str(exc).startswith('apps') else f'{w}.apps: {exc}') from None
+    volumes = _volumes(d['volumes'], f'{w}.volumes') if 'volumes' in d else {}
+    workspace = _workspace(d['workspace'], f'{w}.workspace') if 'workspace' in d else None
+    if workspace is None and 'workspace' in volumes:
+        workspace = Workspace()
+    if workspace is not None and workspace.group in {u.name for u in users} | {'root', 'wsadmin'}:
+        raise ConfigError(f'{w}.workspace.group: must not be the name of a user')
     return Workstation(
         name=_str(d['name'], f'{w}.name', NAME_RE),
-        vmid=_int(d['vmid'], f'{w}.vmid', 100, 999999999),
+        vmid=_int(d['vmid'], f'{w}.vmid', 100, 999999999 - HOLDER_OFFSET),
         cores=cores,
         memory_mib=memory,
         disk_gib=_int(d['disk_gib'], f'{w}.disk_gib', 16, 65536),
@@ -630,7 +662,39 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
         console_users=console_users,
         follow_console=follow,
         apps=apps,
+        volumes=volumes,
+        workspace=workspace,
     )
+
+
+def _volumes(value: Any, where: str) -> dict[str, int]:
+    d = _obj(value, where, set(), set(VOLUMES))
+    out = {}
+    for name in VOLUMES:
+        if name in d:
+            v = _obj(d[name], f'{where}.{name}', {'size_gib'})
+            out[name] = _int(v['size_gib'], f'{where}.{name}.size_gib', 2, 65536)
+    return out
+
+
+def _workspace(value: Any, where: str) -> Workspace:
+    d = _obj(value, where, set(), {'group', 'projects'})
+    projects = []
+    for i, item in enumerate(_list(d.get('projects', []), f'{where}.projects', 0, 128)):
+        pw = f'{where}.projects[{i}]'
+        o = _obj(item, pw, {'url', 'path'})
+        url = _str(o['url'], f'{pw}.url', PROJECT_URL_RE)  # https only, no credentials in the URL
+        path = _str(o['path'], f'{pw}.path', PROJECT_PATH_RE)
+        if any(part.startswith('.') for part in path.split('/')):
+            raise ConfigError(f'{pw}.path: no part may start with a dot')
+        projects.append(Project(url, path))
+    paths = [p.path for p in projects]
+    if len(set(paths)) != len(paths):
+        raise ConfigError(f'{where}.projects: paths must be unique')
+    for a in paths:
+        if any(b != a and b.startswith(a + '/') for b in paths):
+            raise ConfigError(f'{where}.projects: {a} contains another project')
+    return Workspace(_str(d.get('group', 'workspace'), f'{where}.group', WORKSPACE_GROUP_RE), projects)
 
 
 USER_RE_SOURCE = re.compile(r'^[A-Za-z0-9._@-]{1,64}$')

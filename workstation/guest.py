@@ -50,6 +50,9 @@ def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str 
         'reverse_path_filter': len(ws.interfaces) > 1,
         'console_resolution': console_resolution,
         'timezone': timezone,
+        'volumes': sorted(ws.volumes),
+        'workspace': ({'group': ws.workspace.group, 'projects': [{'url': x.url, 'path': x.path} for x in ws.workspace.projects]}
+                      if ws.workspace else None),
     }
 
 

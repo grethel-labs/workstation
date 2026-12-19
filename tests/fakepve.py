@@ -128,6 +128,12 @@ class FakePve:
             if tail == ['resize']:
                 vm['config']['resized'] = form.get('size')
                 return 200, self._task()
+            if tail == ['move_disk']:
+                target = self.vms.get(int(form['target-vmid']))
+                if target is None:
+                    return 500, None
+                target['config'][form['target-disk']] = vm['config'].pop(form['disk'])
+                return 200, self._task()
             if tail == ['status', 'start']:
                 vm['status'] = 'running'
                 return 200, self._task()

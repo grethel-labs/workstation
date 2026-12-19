@@ -161,6 +161,18 @@ class ProxmoxClient:
     def set_config(self, vmid: int, **options: Any) -> None:
         self._task(self.post(f'{self._vm(vmid)}/config', **options))
 
+    def resize_disk(self, vmid: int, slot: str, size_gib: int) -> None:
+        self._task(self.put(f'{self._vm(vmid)}/resize', disk=slot, size=f'{size_gib}G'))
+
+    def move_disk(self, vmid: int, slot: str, target_vmid: int, target_slot: str) -> None:
+        """Give a disk to another VM (a rename of the volume, no copy). Both VMs must be stopped or the disk detached."""
+        self._task(self.post(f'{self._vm(vmid)}/move_disk', disk=slot, **{'target-vmid': target_vmid, 'target-disk': target_slot}))
+
+    def create_holder(self, vmid: int, name: str) -> None:
+        """A VM that is only a configuration: it owns the data volumes of a destroyed workstation until they return."""
+        self._task(self.post(f'/nodes/{self.cfg.node}/qemu', vmid=vmid, name=name, memory=128, cores=1, ostype='l26',
+                             scsihw='virtio-scsi-pci', tags='workstation-data', onboot=0))
+
     def start(self, vmid: int) -> None:
         self._task(self.post(f'{self._vm(vmid)}/status/start'), timeout=300)
 

@@ -36,6 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import apps as appslib  # noqa: E402
 import bundles  # noqa: E402
 import mood as moodlib  # noqa: E402
+import volumes as vollib  # noqa: E402
 import themes as themelib  # noqa: E402
 
 ROOT = os.environ.get('WS_GUEST_ROOT', '')
@@ -47,7 +48,7 @@ SUNSHINE_UNIT = 'app-dev.lizardbyte.app.Sunshine.service'  # the package's user 
 PACKAGES = ('xfce4', 'xfce4-terminal', 'xfce4-goodies', 'dbus-x11', 'lightdm', 'lightdm-gtk-greeter', 'xserver-xorg-core',
             'xserver-xorg-input-libinput', 'mesa-utils', 'mesa-utils-bin', 'vulkan-tools', 'mesa-vulkan-drivers',
             'pipewire', 'pipewire-pulse', 'wireplumber', 'nftables', 'qemu-guest-agent', 'openssl', 'curl',
-            'ca-certificates', 'ssl-cert')
+            'ca-certificates', 'ssl-cert', 'git', 'rsync', 'acl', 'e2fsprogs')
 PINS = {
     'kasmvnc': {
         'version': '1.5.2',
@@ -97,6 +98,7 @@ HYPERHDR = {
     'key_sha256': 'b471162d3a23d3ed45c181e0c946f8aa216ca752c22ff7ff421e4afcb89be533',
     'repo': 'https://awawa-dev.github.io',
 }
+WORKSPACE_GID = 2500
 GROUPS = 'render,video,ssl-cert'
 # /dev/input/event* and /dev/uinput belong to this group: a member reads every keyboard of the GPU
 # console (and Moonlight's) and can type into it. Only people who may hold the console need it.
@@ -355,6 +357,10 @@ def validate(doc: dict) -> dict:
     doc['follow_console'] = bool(doc.get('follow_console', False))
     if not set(doc['console_users']) <= names or not all(re.fullmatch(r'[a-z_][a-z0-9_-]{0,30}', n) for n in doc['console_users']):
         raise Invalid('console_users: expected names of users')
+    try:
+        vollib.validate(doc)
+    except vollib.Invalid as exc:
+        raise Invalid(str(exc)) from None
     if doc['browser'].setdefault('quality', 'wan') not in BROWSER_QUALITIES:
         raise Invalid('bad browser quality')
     return doc
@@ -687,6 +693,180 @@ def refresh_dynamic(name: str, items: object) -> dict:
     return {'list': name, 'entries': len(clean), 'changed': changed, **({'profiles': profiles} if cfg.exists() else {})}
 
 
+MIGRATE_UNITS = ('workstation-*', 'lightdm.service')
+
+
+def find_disk(serial: str) -> str:
+    if DRYRUN:
+        return f'/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_{serial}'
+    out = run(['lsblk', '-J', '-d', '-o', 'PATH,SERIAL'])
+    dev = vollib.device_for(json.loads(out or '{}'), serial)
+    if dev is None:
+        raise RuntimeError(f'no disk with serial {serial} in the VM (is the volume attached?)')
+    return dev
+
+
+def has_data(mount: str) -> bool:
+    """Whether the directory holds anything but lost+found (what is on the root disk below a mount point)."""
+    d = p(mount)
+    return d.is_dir() and any(e.name != 'lost+found' for e in d.iterdir())
+
+
+READY_MARK = '.workstation-volume'  # written on a volume once its data is complete (copied and verified)
+
+
+def migrate_into(staging: str, mount: str) -> dict:
+    """Copy what is on the root disk at MOUNT to the volume mounted at STAGING and verify it; the old copy stays.
+
+    Sessions are stopped while copying (files change otherwise) and started again afterwards."""
+    units = [u.split()[0] for u in run(['systemctl', 'list-units', '--state=active', '--plain', '--no-legend', *MIGRATE_UNITS],
+                                       check=False).splitlines() if u.split()]
+    if mount == '/home':
+        for line in run(['loginctl', 'list-users', '--no-legend'], check=False).splitlines():
+            fields = line.split()
+            if len(fields) >= 2 and int(fields[0]) >= 1000 and fields[1] != 'wsadmin':
+                run(['loginctl', 'terminate-user', fields[1]], check=False)
+    for unit in units:
+        run(['systemctl', 'stop', unit], check=False)
+    try:
+        run(['rsync', '-aHAX', '--numeric-ids', '--exclude=/lost+found', f'{mount}/', f'{staging}/'])
+        diff = run(['rsync', '-aHAXn', '--numeric-ids', '--delete', '--itemize-changes', '--exclude=/lost+found',
+                    f'{mount}/', f'{staging}/']).strip()
+        if diff:
+            raise RuntimeError(f'the copy of {mount} on its volume differs after rsync; the volume is not used: {diff[:300]}')
+    finally:
+        for unit in units:
+            run(['systemctl', 'start', unit], check=False)
+    return {'migrated': True, 'old_copy': f'stays on the root disk below {mount} '
+                                          f'(sudo mount --bind / /mnt && ls /mnt{mount}; delete it once the volume is confirmed)'}
+
+
+def prepare_volume(dev: str, mount: str) -> dict:
+    """Before the first mount: carry the root disk's data over to a new volume; for a volume that holds data
+    already (a VM that was recreated) only bring the service user's home along, so SSH keeps working."""
+    staging = '/mnt/ws-volume-new'
+    p(staging).mkdir(parents=True, exist_ok=True)
+    run(['mount', dev, staging])
+    info: dict = {}
+    try:
+        ready = p(f'{staging}/{READY_MARK}').exists()
+        if not ready and has_data(mount):
+            info = migrate_into(staging, mount)
+        elif ready and mount == '/home' and p('/home/wsadmin').is_dir():
+            run(['install', '-d', '-o', 'wsadmin', '-g', 'wsadmin', '-m', '0750', f'{staging}/wsadmin'])
+            run(['rsync', '-aHAX', '--numeric-ids', '/home/wsadmin/', f'{staging}/wsadmin/'])
+            info = {'reattached': True}
+        if not ready:
+            write(f'{staging}/{READY_MARK}', 'complete\n')
+            info.setdefault('new', True)
+        else:
+            info.setdefault('reattached', True)
+    finally:
+        run(['umount', staging], check=False)
+    return info
+
+
+def setup_volumes(doc: dict) -> dict:
+    """Format (only an empty disk), label, mount and grow the data volumes."""
+    out: dict = {}
+    for name in doc.get('volumes') or []:
+        serial, label, mount = vollib.VOLUMES[name]
+        dev = find_disk(serial)
+        fstype = run(['blkid', '-o', 'value', '-s', 'TYPE', dev], check=False).strip()
+        if not fstype:
+            run(['mkfs.ext4', '-q', '-L', label, '-m', '1', dev])
+        elif fstype != 'ext4' or run(['blkid', '-o', 'value', '-s', 'LABEL', dev], check=False).strip() != label:
+            raise RuntimeError(f'{dev} (volume {name}) holds a file system that is not ext4 with label {label}; not touched')
+        info: dict = {'device': dev}
+        mounted = bool(run(['findmnt', '-n', '-M', mount], check=False).strip())
+        if not mounted:
+            p(mount).mkdir(parents=True, exist_ok=True)
+            info.update(prepare_volume(dev, mount))
+        fstab = p('/etc/fstab')
+        write('/etc/fstab', vollib.merge_fstab(fstab.read_text() if fstab.exists() else '', [name]))
+        if not mounted:
+            run(['mount', mount])
+        run(['resize2fs', dev], check=False)  # online grow after the host enlarged the disk; no change otherwise
+        write(f'/etc/workstation/volumes/{name}', f'{dev}\n')  # health checks the volumes that were set up
+        out[name] = info
+    return out
+
+
+def workspace_gid() -> int:
+    """The group id of an existing /workspace (a reattached volume), else the default."""
+    try:
+        gid = os.stat(p('/workspace')).st_gid
+    except OSError:
+        return WORKSPACE_GID
+    return gid if 1000 <= gid < 60000 else WORKSPACE_GID
+
+
+def setup_workspace(doc: dict) -> dict:
+    """A group-writable /workspace with default ACLs, and the configured git projects cloned into it."""
+    ws = doc.get('workspace')
+    if ws is None:
+        return {}
+    group, base = ws['group'], '/workspace'
+    run(['groupadd', '-f', '-g', str(workspace_gid()), group])  # the id the volume's files already carry, else a fixed one
+    for u in [*(x['name'] for x in doc['users']), 'wsadmin']:
+        run(['usermod', '-aG', group, u])
+    p(base).mkdir(parents=True, exist_ok=True)
+    run(['chgrp', group, base])
+    run(['chmod', '2775', base])
+    run(['setfacl', '-m', f'g:{group}:rwx,d:u::rwx,d:g::rwx,d:g:{group}:rwx,d:o::r-x', base])
+    # git refuses repositories of another owner; the shared projects belong to the group on purpose
+    known = run(['git', 'config', '--system', '--get-all', 'safe.directory'], check=False).split()
+    if f'{base}/*' not in known:
+        run(['git', 'config', '--system', '--add', 'safe.directory', f'{base}/*'])
+    results = {}
+    for project in ws['projects']:
+        dest = f'{base}/{project["path"]}'
+        if p(dest).exists() and (p(dest) / '.git').exists():
+            results[project['path']] = 'present'
+            continue
+        if has_data(dest):
+            results[project['path']] = 'skipped: the directory exists and is not a git repository'
+            continue
+        parent = os.path.dirname(dest)
+        run(['install', '-d', '-m', '2775', '-g', group, parent])
+        try:
+            run(['env', 'GIT_TERMINAL_PROMPT=0', 'git', '-c', 'core.sharedRepository=group', 'clone', '--quiet',
+                 project['url'], dest])
+        except RuntimeError as exc:
+            run(['rm', '-rf', '--one-file-system', dest], check=False)
+            results[project['path']] = f'failed: {exc}'[:300]
+            continue
+        run(['git', '-C', dest, 'config', 'core.sharedRepository', 'group'])
+        run(['chgrp', '-R', group, dest])
+        run(['chmod', '-R', 'g+rwX', dest])
+        run(['find', dest, '-type', 'd', '-exec', 'chmod', 'g+s', '{}', '+'])
+        run(['setfacl', '-R', '-m', f'g:{group}:rwx,d:g::rwx,d:g:{group}:rwx,d:o::r-x', dest])
+        results[project['path']] = 'cloned'
+    return results
+
+
+def kept_ids(name: str) -> list[str]:
+    """useradd options that give a user the uid and gid that own an existing home directory (a reattached volume),
+    so the files stay theirs; nothing when there is no such directory or the ids are taken."""
+    try:
+        st = os.stat(p(home(name)))
+    except OSError:
+        return []
+    if st.st_uid < 1000 or st.st_gid < 1000 or st.st_uid >= 60000 or st.st_gid >= 60000:
+        return []
+    if not DRYRUN:
+        try:
+            pwd.getpwuid(st.st_uid)
+            return []
+        except KeyError:
+            pass
+    try:
+        run(['groupadd', '-g', str(st.st_gid), name])
+    except RuntimeError:  # the group id or name is taken: take new ids rather than another group's
+        return []
+    return ['-u', str(st.st_uid), '-g', str(st.st_gid)]
+
+
 def unix_group_members(group: str) -> set[str]:
     path = p('/etc/group')
     for line in path.read_text().splitlines() if path.exists() else []:
@@ -705,7 +885,7 @@ def create_users(users: list[dict], holders: list[str]) -> None:
         if user_exists(u['name']):
             run(['usermod', '-aG', groups, u['name']])
         else:
-            run(['useradd', '--create-home', '--shell', '/bin/bash', '--groups', groups, u['name']])
+            run(['useradd', '--create-home', '--shell', '/bin/bash', '--groups', groups, *kept_ids(u['name']), u['name']])
         if u['name'] not in holders and u['name'] in readers:
             run(['gpasswd', '-d', u['name'], INPUT_GROUP])
 
@@ -1363,7 +1543,9 @@ def apply(doc: dict) -> dict:
     console = current_console(users, doc)
     install_packages(doc)
     set_timezone(doc.get('timezone'))
+    volumes = setup_volumes(doc)
     create_users(users, console_holders(users, doc))
+    workspace = setup_workspace(doc)
     sunshine_credentials(console, doc)
     set_passwords(users)
     cert, tls_changed = setup_tls(doc)
@@ -1382,7 +1564,8 @@ def apply(doc: dict) -> dict:
     fp = fingerprint(cert)
     return {'kasm': [{'user': s['user'], 'port': s['port'], 'fingerprint': fp, **({'mirror': True} if s.get('mirror') else {})}
                      for s in sessions],
-            'sunshine': sunshine, **gpu_report()}
+            'sunshine': sunshine, **({'volumes': volumes} if volumes else {}),
+            **({'workspace': workspace} if doc.get('workspace') else {}), **gpu_report()}
 
 
 def tcp_answers(port: int) -> bool:
@@ -1439,6 +1622,8 @@ def health() -> dict:
             out['kasm'][name] = {'ok': ok, 'port': KASM_BASE_PORT, 'local_port': local, **({'mirror': True} if mirror else {})}
             continue
         out['kasm'][name] = {'ok': active and tls_answers(port), 'port': port, **({'mirror': True} if mirror else {})}
+    out['volumes'] = {n: bool(run(['findmnt', '-n', '-M', vollib.VOLUMES[n][2]], check=False).strip())
+                      for n in vollib.VOLUMES if p(f'/etc/workstation/volumes/{n}').exists()}
     out['console'] = run(['systemctl', 'is-active', 'lightdm.service'], check=False).strip() == 'active'
     try:
         out['mood'] = json.loads(p(moodlib.MOOD_FILE).read_text()).get('id')
