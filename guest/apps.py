@@ -22,8 +22,8 @@ STEP_AS = ('root', 'user')
 STEP_WHEN = ('change', 'always')
 MAX_STEPS, MAX_ARGV, MAX_ARG = 16, 32, 512
 SETUP_KEYS = {'run', 'as', 'when', 'timeout'}
-CUSTOM_KEYS = {'apt', 'apt_repo', 'flatpak', 'deb'}
-ENTRY_KEYS = {'id', 'users', 'options', 'setup', 'dock'}
+CUSTOM_KEYS = {'apt', 'apt_repo', 'flatpak', 'deb', 'binary', 'launcher'}
+ENTRY_KEYS = {'id', 'users', 'options', 'setup', 'dock', 'update'}
 DESKTOP_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.desktop$')
 FILE_DIR = '/usr/local/share/workstation/files'
 CHROME_POLICY_DIR = '/etc/opt/chrome/policies/managed'
@@ -37,6 +37,11 @@ PROFILE_BOOKMARKS = '.config/google-chrome/Default/Bookmarks'
 SET_MARK = 'ws_set'  # meta_info key that marks a folder this service wrote into a profile
 SET_NAME_RE = re.compile(r'^[a-z][a-z0-9-]{1,40}$')
 GROUP_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+
+CLAUDE_REPO = {'key_url': 'https://downloads.claude.ai/keys/claude-code.asc',
+               'key_sha256': 'bd70a5e4a268002704024ceba7f8446024114e94f3f0bdd11c23a9e592be81c6',
+               'suite': 'stable', 'components': 'main'}
+CHATGPT_DEB_SHA256 = '35f490c7ccc48228f34078d1f226149cd768b306c2015d8e0538b11101041ba1'
 
 CATALOG: dict[str, dict] = {
     # Google's own apt repository; the key is pinned by checksum. Works in a KasmVNC session on the
@@ -61,6 +66,45 @@ CATALOG: dict[str, dict] = {
     'app-store': {'apt': ['gnome-software', 'gnome-software-plugin-flatpak'], 'flatpak': [],
                   'dock': 'org.gnome.Software.desktop', 'needs_flatpak': True},
     # The Flatpak sandbox cannot see the guest's Java; Prism downloads the Java each game version needs.
+    # Anthropic's signed apt repository (stable channel); the key is pinned by checksum. Updates arrive with
+    # apt (`update: true` upgrades at every apply). Everybody signs in once with their own account.
+    'claude-code': {
+        'apt_repo': dict(CLAUDE_REPO, name='claude-code', uri='https://downloads.claude.ai/claude-code/apt/stable'),
+        'apt': ['claude-code'],
+        'launcher': {'name': 'Claude Code', 'comment': 'Claude Code in a terminal', 'exec': ['claude'], 'terminal': True,
+                     'icon': 'utilities-terminal'},
+    },
+    # Official Linux beta of the Claude desktop app (Ubuntu/Debian x64), same key and signing as above.
+    'claude-desktop': {
+        'apt_repo': dict(CLAUDE_REPO, name='claude-desktop', uri='https://downloads.claude.ai/claude-desktop/apt/stable'),
+        'apt': ['claude-desktop'],
+        'dock': 'com.anthropic.Claude.desktop',
+    },
+    # OpenAI's release binary from GitHub (checksum pinned); bump the pin to update.
+    'codex': {
+        'binary': [{'url': 'https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-x86_64-unknown-linux-musl.tar.gz',
+                    'sha256': '8b465d21c85547983e2b4c789f5c05075b746fcff7cd67455b65481c78c93e74',
+                    'name': 'codex', 'member': 'codex-x86_64-unknown-linux-musl', 'dir': 'bin'}],
+        'launcher': {'name': 'Codex', 'comment': 'OpenAI Codex in a terminal', 'exec': ['codex'], 'terminal': True,
+                     'icon': 'utilities-terminal'},
+    },
+    # OpenAI's ChatGPT desktop app for Linux (preview, includes Codex). The download address always serves the
+    # newest build, so the pin moves with it: when apply reports a checksum mismatch, update the pin.
+    'chatgpt-desktop': {
+        'deb': {'url': 'https://persistent.oaistatic.com/codex-app-prod/linux/deb/latest/chatgpt_amd64.deb',
+                'sha256': CHATGPT_DEB_SHA256, 'package': 'chatgpt'},
+        'dock': 'chatgpt.desktop',
+    },
+    # OpenCode (opencode.ai, release binary, checksum pinned). With options.gateway the listed users get a
+    # ready configuration for an OpenAI-compatible gateway; nobody gets it without a key of their own.
+    'opencode': {
+        'binary': [{'url': 'https://github.com/anomalyco/opencode/releases/download/v2.6.4/opencode-linux-x64.tar.gz',
+                    'sha256': 'df2551f1e95cb7f2a2582643303693faf09d0cda16689d5f9f7b1ff380bdd170',
+                    'name': 'opencode', 'member': 'opencode', 'dir': 'lib'}],
+        'hook': 'opencode',
+        'launcher': {'name': 'OpenCode', 'comment': 'OpenCode in a terminal', 'exec': ['opencode'], 'terminal': True,
+                     'icon': 'utilities-terminal'},
+    },
     'minecraft': {'flatpak': ['org.prismlauncher.PrismLauncher'], 'hook': 'minecraft',
                   'dock': 'org.prismlauncher.PrismLauncher.desktop'},
 }
@@ -123,6 +167,58 @@ def _deb(value: object, where: str) -> dict:
     return {k: str(value[k]) for k in ('url', 'sha256', 'package')}
 
 
+BIN_NAME_RE = re.compile(r'^[a-z][a-z0-9-]{1,30}$')
+MEMBER_RE = re.compile(r'^[A-Za-z0-9._-]{1,80}(/[A-Za-z0-9._-]{1,80}){0,3}$')
+BIN_DIRS = {'bin': '/usr/local/bin', 'lib': '/usr/local/lib/workstation/bin'}
+
+
+def _binaries(value: object, where: str) -> list[dict]:
+    """Release binaries: a plain file or one member of a .tar.gz, checked by SHA-256, installed for everybody."""
+    if not isinstance(value, list) or len(value) > 8:
+        raise Invalid(f'{where}: expected a list')
+    out = []
+    for n, item in enumerate(value):
+        w = f'{where}[{n}]'
+        if not isinstance(item, dict) or not {'url', 'sha256', 'name'} <= set(item) <= {'url', 'sha256', 'name', 'member', 'dir'}:
+            raise Invalid(f'{w}: expected url, sha256, name (and member, dir)')
+        _https(item['url'], f'{w}.url')
+        member = item.get('member')
+        if not SHA_RE.fullmatch(str(item['sha256'])) or not BIN_NAME_RE.fullmatch(str(item['name'])) \
+                or (member is not None and (not isinstance(member, str) or not MEMBER_RE.fullmatch(member) or '..' in member.split('/'))) \
+                or item.get('dir', 'bin') not in BIN_DIRS:
+            raise Invalid(f'{w}: bad sha256, name, member or dir (bin, lib)')
+        if member is not None and not item['url'].endswith('.tar.gz'):
+            raise Invalid(f'{w}.member: only for a .tar.gz url')
+        out.append({'url': item['url'], 'sha256': item['sha256'], 'name': item['name'], 'member': member,
+                    'dir': item.get('dir', 'bin')})
+    return out
+
+
+def _launcher(value: object, where: str) -> dict:
+    keys = {'name', 'comment', 'exec', 'terminal', 'icon'}
+    if not isinstance(value, dict) or not {'name', 'exec'} <= set(value) <= keys:
+        raise Invalid(f'{where}: expected name, exec (and comment, terminal, icon)')
+    argv = value['exec']
+    if not isinstance(argv, list) or not 1 <= len(argv) <= 16 or not all(
+            isinstance(a, str) and 0 < len(a) <= 200 and re.fullmatch(r'[A-Za-z0-9._/=:+@-]+', a) for a in argv):
+        raise Invalid(f'{where}.exec: expected a short list of plain arguments')
+    if not isinstance(value['name'], str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 ._-]{0,40}', value['name']):
+        raise Invalid(f'{where}.name: expected a short plain name')
+    comment = value.get('comment', '')
+    icon = value.get('icon', 'applications-other')
+    if not isinstance(comment, str) or not re.fullmatch(r'[A-Za-z0-9 ._,()-]{0,100}', comment) \
+            or not isinstance(icon, str) or not re.fullmatch(r'[A-Za-z0-9._/-]{1,100}', icon) \
+            or not isinstance(value.get('terminal', True), bool):
+        raise Invalid(f'{where}: bad comment, icon or terminal')
+    return {'name': value['name'], 'comment': comment, 'exec': list(argv), 'terminal': value.get('terminal', True), 'icon': icon}
+
+
+def desktop_entry(app_id: str, launcher: dict) -> str:
+    return ('[Desktop Entry]\nType=Application\nVersion=1.0\n' f'Name={launcher["name"]}\nComment={launcher["comment"]}\n'
+            f'Exec={" ".join(launcher["exec"])}\nIcon={launcher["icon"]}\nTerminal={str(launcher["terminal"]).lower()}\n'
+            f'Categories=Development;\nStartupNotify=true\nX-Workstation-App={app_id}\n')
+
+
 def normalize(entry: object, user_names: list[str]) -> dict:
     """Validate one entry and merge it with its catalog base; return the full spec."""
     if not isinstance(entry, dict) or not isinstance(entry.get('id'), str) or not ID_RE.fullmatch(entry['id']):
@@ -134,7 +230,11 @@ def normalize(entry: object, user_names: list[str]) -> dict:
         raise Invalid(f'apps[{app_id}]: unknown keys {sorted(set(entry) - allowed)}; '
                       + ('a catalog app takes only users, options, setup' if base else 'allowed: ' + ', '.join(sorted(allowed))))
     spec = {'id': app_id, 'apt': [], 'flatpak': [], 'apt_repo': None, 'deb': None, 'setup': [], 'hook': None, 'dock': None,
-            'needs_flatpak': False}
+            'needs_flatpak': False, 'binary': [], 'launcher': None, 'update': False}
+    if 'update' in entry:
+        if not isinstance(entry['update'], bool):
+            raise Invalid(f'apps[{app_id}].update: expected true or false')
+        spec['update'] = entry['update']
     if 'dock' in entry:
         dock = entry['dock']
         if dock is not False and not (isinstance(dock, str) and DESKTOP_RE.fullmatch(dock)):
@@ -148,6 +248,10 @@ def normalize(entry: object, user_names: list[str]) -> dict:
             spec['apt_repo'] = _repo(entry['apt_repo'], f'apps[{app_id}].apt_repo')
         if entry.get('deb') is not None:
             spec['deb'] = _deb(entry['deb'], f'apps[{app_id}].deb')
+        if entry.get('binary') is not None:
+            spec['binary'] = _binaries(entry['binary'], f'apps[{app_id}].binary')
+        if entry.get('launcher') is not None:
+            spec['launcher'] = _launcher(entry['launcher'], f'apps[{app_id}].launcher')
         if spec['apt_repo'] and not spec['apt']:
             raise Invalid(f'apps[{app_id}].apt_repo: needs apt packages from it')
     extra = entry.get('setup', [])
@@ -167,6 +271,9 @@ def normalize(entry: object, user_names: list[str]) -> dict:
     if options and not spec['hook']:
         raise Invalid(f'apps[{app_id}].options: this app has no options')
     spec['options'] = HOOKS[spec['hook']][0](options, f'apps[{app_id}].options') if spec['hook'] else {}
+    gateway = spec['options'].get('gateway') if spec['hook'] == 'opencode' else None
+    if gateway and not set(gateway['keys']) <= set(spec['users']):
+        raise Invalid(f'apps[{app_id}].options.gateway.keys: users {sorted(set(gateway["keys"]) - set(spec["users"]))} are not users of this app')
     for one in spec['options'].get('sets', []):
         if not set(one['users']) <= set(user_names):
             raise Invalid(f'apps[{app_id}].options.sets[{one["name"]}]: {sorted(set(one["users"]) - set(user_names))} '
@@ -476,4 +583,56 @@ def iris_properties(shader: str) -> str:
     return f'enableShaders=true\nshaderPack={shader}\n'
 
 
-HOOKS = {'chrome': (_chrome_options,), 'minecraft': (_minecraft_options,)}
+GATEWAY_URL_RE = re.compile(r'^https://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$')
+GATEWAY_KEY_RE = re.compile(r'^gwk_[A-Za-z0-9_-]{43}$')
+MODEL_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,100}$')
+
+
+def _opencode_options(options: dict, where: str) -> dict:
+    """options.gateway: url, ca (PEM; on the host a {ref}), keys {user: key (on the host a {ref})}, models, default_model."""
+    if not set(options) <= {'gateway'}:
+        raise Invalid(f'{where}: allowed key gateway')
+    gw = options.get('gateway')
+    if gw is None:
+        return {}
+    allowed = {'url', 'ca', 'keys', 'models', 'default_model'}
+    if not isinstance(gw, dict) or not {'url', 'keys'} <= set(gw) <= allowed:
+        raise Invalid(f'{where}.gateway: expected url, keys (and ca, models, default_model)')
+    if not isinstance(gw['url'], str) or not GATEWAY_URL_RE.fullmatch(gw['url']):
+        raise Invalid(f'{where}.gateway.url: expected https://host[:port] (the gateway on the internal network)')
+    keys = gw['keys']
+    if not isinstance(keys, dict) or not keys or len(keys) > 16 or not all(
+            USER_RE.fullmatch(u) and _ref_or(k, GATEWAY_KEY_RE) for u, k in keys.items()):
+        raise Invalid(f'{where}.gateway.keys: expected {{user: {{"ref": ...}}}} with a client key of the gateway per user')
+    ca = gw.get('ca')
+    if ca is not None and not (_ref_or(ca, re.compile(r'^-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s-]{50,20000}-----END CERTIFICATE-----\s*$'))):
+        raise Invalid(f'{where}.gateway.ca: expected the gateway authority as PEM (or a ref to it)')
+    models = gw.get('models', [])
+    if not isinstance(models, list) or len(models) > 100 or not all(isinstance(m, str) and MODEL_ID_RE.fullmatch(m) for m in models):
+        raise Invalid(f'{where}.gateway.models: expected a list of model ids')
+    default = gw.get('default_model')
+    if default is not None and (not isinstance(default, str) or not MODEL_ID_RE.fullmatch(default)):
+        raise Invalid(f'{where}.gateway.default_model: expected a model id')
+    return {'gateway': {'url': gw['url'], 'ca': ca, 'keys': dict(keys), 'models': list(models), 'default_model': default}}
+
+
+def _ref_or(value: object, pattern: re.Pattern) -> bool:
+    """A secret reference (host side, resolved before the guest sees it) or a value of the right shape."""
+    if isinstance(value, dict):
+        return set(value) == {'ref'} and isinstance(value['ref'], str)
+    return isinstance(value, str) and bool(pattern.fullmatch(value))
+
+
+def opencode_config(gw: dict, key: str, models: list[str]) -> dict:
+    """The user's opencode.json: one OpenAI-compatible provider, the gateway; the key stays in this file (mode 0600)."""
+    default = gw['default_model'] or (models[0] if models else None)
+    config = {'$schema': 'https://opencode.ai/config.json',
+              'provider': {'opstend': {'npm': '@ai-sdk/openai-compatible', 'name': 'OpsTend AI',
+                                       'options': {'baseURL': gw['url'] + '/v1', 'apiKey': key},
+                                       'models': {m: {'name': m} for m in models}}}}
+    if default:
+        config['model'] = f'opstend/{default}'
+    return config
+
+
+HOOKS = {'chrome': (_chrome_options,), 'minecraft': (_minecraft_options,), 'opencode': (_opencode_options,)}
