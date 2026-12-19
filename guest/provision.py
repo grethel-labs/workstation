@@ -1059,7 +1059,7 @@ def switch_console(name: str, launch: bool = False, force: bool = False) -> tupl
 
 def is_browser_login(line: str) -> bool:
     """A KasmVNC log line for the page load of a signed-in person (static assets and refusals do not count)."""
-    return bool(re.search(r'"GET /(\?[^ ]*)? HTTP/1\.[01]" 200', line))
+    return bool(re.search(r'"GET /(index\.html)?(\?[^ ]*)? HTTP/1\.[01]" 200', line))
 
 
 def browser_login(name: str) -> None:

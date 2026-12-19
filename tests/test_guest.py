@@ -1036,6 +1036,7 @@ class OneDesktopModuleTest(unittest.TestCase):
     def test_browser_login_lines(self):
         ok = 'websocket 3: 127.0.0.1 127.0.0.1 - "GET / HTTP/1.1" 200 3500'
         self.assertTrue(self.mod.is_browser_login(ok))
+        self.assertTrue(self.mod.is_browser_login('x "GET /index.html HTTP/1.1" 200 71361'))  # what KasmVNC logs for the page
         self.assertTrue(self.mod.is_browser_login('x "GET /?resize=scale HTTP/1.1" 200 12'))
         self.assertFalse(self.mod.is_browser_login('x "GET /assets/a.js HTTP/1.1" 200 12'))
         self.assertFalse(self.mod.is_browser_login('x "GET / HTTP/1.1" 401 158'))  # not signed in: no login
