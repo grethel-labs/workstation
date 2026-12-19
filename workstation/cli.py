@@ -67,6 +67,8 @@ def main(argv: list[str] | None = None, factories=None) -> int:
     parser.add_argument('--format', choices=('human', 'json'), default='human')
     parser.add_argument('--only', metavar='NAME', help='limit to one workstation')
     parser.add_argument('--yes', action='store_true', help='confirm destroy')
+    parser.add_argument('--delete-volumes', action='store_true',
+                        help='destroy: also delete the data volumes (otherwise they are kept with a holder VM)')
     parser.add_argument('--set', metavar='MOOD', help='mood: the mood to show now (an id of guest/moods.json)')
     args = parser.parse_args(argv)
     base = {'operation': args.operation, 'service': NAME}
@@ -102,7 +104,7 @@ def main(argv: list[str] | None = None, factories=None) -> int:
             return INVALID
         cfg = replace(cfg, workstations=targets)
     if args.operation == 'destroy' and not args.yes:
-        emit({**base, 'result': 'invalid_config', 'error': 'destroy removes VMs and their disks; add --yes'}, args.format)
+        emit({**base, 'result': 'invalid_config', 'error': 'destroy removes VMs (their data volumes are kept; --delete-volumes removes those too); add --yes'}, args.format)
         return INVALID
     try:
         pve, host, guest = (factories or default_factories)(cfg)
@@ -162,7 +164,7 @@ def main(argv: list[str] | None = None, factories=None) -> int:
             emit({**base, 'result': 'applied', 'workstations': out}, args.format)
             return OK
         if args.operation == 'destroy':
-            gone = ops.destroy(cfg, pve, host, kiosk_in_scope)
+            gone = ops.destroy(cfg, pve, host, kiosk_in_scope, args.delete_volumes)
             emit({**base, 'result': 'destroyed', 'destroyed': gone}, args.format)
             return OK
     except (PveError, RemoteError, ConfigError, ops.ApplyError) as exc:

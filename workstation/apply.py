@@ -5,7 +5,7 @@ import secrets
 import time
 from dataclasses import replace
 
-from .config import TIMEZONE_RE, Config, ConfigError, Workstation
+from .config import TIMEZONE_RE, VOLUMES, Config, ConfigError, Workstation
 from .proxmox import PveError
 from .ssh import RemoteError
 from .plan import Plan, Step, make_plan, virgl_vga
@@ -105,6 +105,13 @@ def _run_step(cfg: Config, step: Step, pve, host, guest_factory, results: dict, 
             pve.start(d['vmid'])
         # Changed cloud-init data is a new instance for cloud-init, which then makes new SSH host keys.
         guest_factory(cfg.workstation(step.target)).forget_host_key()
+    elif step.kind == 'attach_volume':
+        if d['source'] == 'holder':
+            pve.move_disk(d['holder'], d['slot'], d['vmid'], d['slot'])
+        else:
+            pve.set_config(d['vmid'], **{d['slot']: f'{cfg.defaults.storage}:{d["size_gib"]},serial={d["serial"]}'})
+    elif step.kind == 'resize_volume':
+        pve.resize_disk(d['vmid'], d['slot'], d['size_gib'])
     elif step.kind == 'set_usb':
         host.usb(d['vmid'], d['devices'])
     elif step.kind == 'start_vm':
@@ -117,7 +124,9 @@ def _run_step(cfg: Config, step: Step, pve, host, guest_factory, results: dict, 
         resolution = display.resolution if display is not None and display.workstation == ws.name else '1920x1080'
         r = guest.provision(ws, cfg.provisioning, resolution, timezone=host_timezone(cfg, pve))
         results[ws.name] = {'browser': browser_entries(ws, r.get('kasm', [])), 'sunshine': r.get('sunshine'),
-                            'renderer': r.get('renderer'), 'vulkan': r.get('vulkan')}
+                            'renderer': r.get('renderer'), 'vulkan': r.get('vulkan'),
+                            **({'volumes': r['volumes']} if r.get('volumes') else {}),
+                            **({'workspace': r['workspace']} if r.get('workspace') else {})}
         results[ws.name]['bookmarks'] = refresh_bookmarks(cfg, ws, guest)
     elif step.kind == 'kiosk_pair':
         ws = cfg.workstation(d['workstation'])
@@ -159,6 +168,8 @@ def status(cfg: Config, pve, host, guest_factory, kiosk_in_scope: bool) -> dict:
             else:
                 sessions = [{'user': u, 'port': v['port'], 'ok': v['ok'], 'fingerprint': h.get('fingerprint'),
                              'mirror': v.get('mirror', False)} for u, v in h.get('kasm', {}).items()]
+                if h.get('volumes'):
+                    entry['volumes'] = h['volumes']
                 entry.update(renderer=h.get('renderer'), vulkan=h.get('vulkan'), sunshine=h.get('sunshine'),
                              console=h.get('console'), browser=browser_entries(ws, sessions))
                 if h.get('addresses'):
@@ -188,6 +199,9 @@ def health_problems(cfg: Config, st: dict) -> list[str]:
                 problems.append(f'{ws.name}: browser session of {b["user"]} does not answer')
         if ws.stream.enabled and any(u.console for u in ws.users) and e.get('sunshine') is not True:
             problems.append(f'{ws.name}: Sunshine is not running')
+        for vol, mounted in (e.get('volumes') or {}).items():
+            if not mounted:
+                problems.append(f'{ws.name}: the {vol} volume is not mounted')
         if e.get('console') is False:
             problems.append(f'{ws.name}: the GPU console (LightDM) is not running')
     d = cfg.host_display
@@ -198,11 +212,34 @@ def health_problems(cfg: Config, st: dict) -> list[str]:
     return problems
 
 
-def destroy(cfg: Config, pve, host, kiosk_in_scope: bool) -> list[str]:
+def keep_volumes(cfg: Config, ws: Workstation, pve) -> list[str]:
+    """Hand the data volumes of a stopped VM to its holder VM, so destroying the VM does not delete them."""
+    conf = pve.vm_config(ws.vmid)
+    present = [(n, VOLUMES[n][0]) for n in VOLUMES if VOLUMES[n][0] in conf and f'serial={VOLUMES[n][1]}' in conf[VOLUMES[n][0]].split(',')]
+    if not present:
+        return []
+    if pve.vm(ws.holder_vmid) is None:
+        pve.create_holder(ws.holder_vmid, f'{ws.name}-data')
+    holder = pve.vm_config(ws.holder_vmid)
+    if 'workstation-data' not in [t for t in holder.get('tags', '').replace(';', ',').split(',') if t]:
+        raise ApplyError(f'{ws.name}: VM {ws.holder_vmid} is not a volume holder (tag workstation-data); nothing was destroyed')
+    clash = [slot for _, slot in present if slot in holder]
+    if clash:
+        raise ApplyError(f'{ws.name}: the holder VM {ws.holder_vmid} already holds a disk in {", ".join(clash)}; '
+                         f'nothing was destroyed')
+    for _, slot in present:
+        pve.move_disk(ws.vmid, slot, ws.holder_vmid, slot)
+    return [n for n, _ in present]
+
+
+def destroy(cfg: Config, pve, host, kiosk_in_scope: bool, delete_volumes: bool = False) -> list[str]:
+    """Destroy the VMs. Their data volumes stay with a holder VM unless delete_volumes is set."""
     destroyed = []
     for ws in cfg.workstations:
         st = pve.vm(ws.vmid)
         if st is None:
+            if delete_volumes and pve.vm(ws.holder_vmid) is not None:
+                _destroy_holder(ws, pve)
             continue
         tags = pve.vm_config(ws.vmid).get('tags', '')
         if 'workstation' not in tags.replace(';', ',').split(','):
@@ -213,6 +250,17 @@ def destroy(cfg: Config, pve, host, kiosk_in_scope: bool) -> list[str]:
                 host.kiosk_off()
         if st.get('status') == 'running':
             pve.shutdown(ws.vmid)
+        if not delete_volumes:
+            keep_volumes(cfg, ws, pve)
         pve.destroy(ws.vmid)
+        if delete_volumes and pve.vm(ws.holder_vmid) is not None:
+            _destroy_holder(ws, pve)
         destroyed.append(ws.name)
     return destroyed
+
+
+def _destroy_holder(ws: Workstation, pve) -> None:
+    tags = pve.vm_config(ws.holder_vmid).get('tags', '')
+    if 'workstation-data' not in tags.replace(';', ',').split(','):
+        raise ApplyError(f'{ws.name}: VM {ws.holder_vmid} is not a volume holder; not destroyed')
+    pve.destroy(ws.holder_vmid)

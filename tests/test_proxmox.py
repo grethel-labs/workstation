@@ -107,6 +107,19 @@ class ProxmoxClientTest(unittest.TestCase):
         delete = [r for r in self.fake.requests if r['method'] == 'DELETE'][-1]
         self.assertEqual(delete['query'], {'purge': '1', 'destroy-unreferenced-disks': '1'})
 
+    def test_volume_calls(self):
+        c = self.client()
+        self.fake.vms[9480] = {'status': 'stopped', 'config': {'scsi1': 'local-lvm:vm-9480-disk-1,serial=WSHOME,size=2G'}}
+        c.create_holder(109480, 'ws-games-data')
+        self.assertEqual(c.vm_config(109480)['tags'], 'workstation-data')
+        c.move_disk(9480, 'scsi1', 109480, 'scsi1')
+        move = [r for r in self.fake.requests if r['path'].endswith('/move_disk')][-1]
+        self.assertEqual(move['form'], {'disk': 'scsi1', 'target-vmid': '109480', 'target-disk': 'scsi1'})
+        self.assertIn('scsi1', c.vm_config(109480))
+        c.resize_disk(109480, 'scsi1', 300)
+        resize = [r for r in self.fake.requests if r['path'].endswith('/resize')][-1]
+        self.assertEqual(resize['form'], {'disk': 'scsi1', 'size': '300G'})
+
     def test_wait_raises_on_failed_task(self):
         c = self.client()
         upid = self.fake._task(ok=False)

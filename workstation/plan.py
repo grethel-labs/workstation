@@ -6,7 +6,7 @@ import re
 from dataclasses import asdict, dataclass, field
 
 from .budget import check_budget
-from .config import Config, Workstation
+from .config import VOLUMES, Config, Workstation
 from .network import describe_slots, network_changes
 
 HOOKSCRIPT = 'local:snippets/workstation-gpu-guard'
@@ -95,6 +95,59 @@ def usb_devices(conf: dict) -> list[str]:
     return out
 
 
+def disk_gib(value: str) -> int | None:
+    """The size in GiB Proxmox reports for a disk line like 'local-lvm:vm-9-disk-1,serial=X,size=200G'."""
+    m = re.search(r'(?:^|,)size=([0-9]+)([MGT])(?:,|$)', value)
+    if m is None:
+        return None
+    return {'M': lambda n: n // 1024, 'G': lambda n: n, 'T': lambda n: n * 1024}[m.group(2)](int(m.group(1)))
+
+
+def has_serial(value: str, serial: str) -> bool:
+    return f'serial={serial}' in value.split(',')
+
+
+def volume_steps(ws: Workstation, conf: dict, pve, problems: list[str]) -> list[Step]:
+    """Attach, grow or report the data volumes. Volumes are never detached or shrunk by a plan."""
+    steps: list[Step] = []
+    holder: dict | None = None  # the holder VM's config, {} when there is none or it is not ours
+    for name, gib in ws.volumes.items():
+        slot, serial, _ = VOLUMES[name]
+        current = conf.get(slot)
+        source, have = None, None
+        if current:
+            if not has_serial(current, serial):
+                problems.append(f'{ws.name}: {slot} is not the {name} volume (serial {serial}); it is left alone')
+                continue
+            have = disk_gib(current)
+        else:
+            if holder is None:
+                holder = {}
+                if pve.vm(ws.holder_vmid) is not None:
+                    found = pve.vm_config(ws.holder_vmid)
+                    if 'workstation-data' in _tags(found):
+                        holder = found
+                    else:
+                        problems.append(f'{ws.name}: VM {ws.holder_vmid} exists but is not the volume holder '
+                                        f'(tag workstation-data); the volumes cannot be restored')
+                        return steps
+            held = holder.get(slot)
+            if held and not has_serial(held, serial):
+                problems.append(f'{ws.name}: the holder VM {ws.holder_vmid} has a different disk in {slot}')
+                continue
+            source = 'holder' if held else 'new'
+            have = disk_gib(held) if held else None
+        if source is not None:
+            steps.append(Step('attach_volume', ws.name, {'vmid': ws.vmid, 'volume': name, 'slot': slot, 'serial': serial,
+                                                         'size_gib': gib, 'source': source, 'holder': ws.holder_vmid}))
+        if have is not None and have < gib:
+            steps.append(Step('resize_volume', ws.name, {'vmid': ws.vmid, 'volume': name, 'slot': slot, 'size_gib': gib,
+                                                         'from_gib': have}))
+        elif have is not None and have > gib:
+            problems.append(f'{ws.name}: the {name} volume is {have} GiB, configured {gib} GiB; volumes are never shrunk')
+    return steps
+
+
 def _tags(conf: dict) -> list[str]:
     return [t for t in re.split(r'[;, ]+', conf.get('tags', '')) if t]
 
@@ -134,6 +187,7 @@ def make_plan(cfg: Config, pve, host) -> Plan:
                 steps.append(Step('set_gpu', ws.name, {**gpu_detail, 'restart': False}))
             if ws.usb.host_devices:
                 steps.append(Step('set_usb', ws.name, {'vmid': ws.vmid, 'devices': ws.usb.host_devices}))
+            steps += volume_steps(ws, {}, pve, problems)
             steps.append(Step('start_vm', ws.name, {'vmid': ws.vmid}))
             starting.append(ws)
         else:
@@ -154,6 +208,7 @@ def make_plan(cfg: Config, pve, host) -> Plan:
                 steps.append(Step('set_gpu', ws.name, {**gpu_detail, 'restart': running}))
             if usb_devices(conf) != ws.usb.host_devices and (ws.usb.host_devices or usb_devices(conf)):
                 steps.append(Step('set_usb', ws.name, {'vmid': ws.vmid, 'devices': ws.usb.host_devices}))
+            steps += volume_steps(ws, conf, pve, problems)
             net = network_changes(ws, conf)
             if net is not None:
                 # cloud-init reads the interfaces at boot, so a running VM is restarted.
@@ -212,6 +267,9 @@ def describe(step: Step) -> str:
                            + (' (takes effect at the next start; the VM is restarted)' if d.get('restart') else ''),
         'set_network': lambda: describe_slots(d.get('slots', [])) + '; cloud-init applies it at the next start'
                                + (' (the VM is restarted)' if d.get('restart') else ''),
+        'attach_volume': lambda: (f'attach the {d.get("volume")} volume ({d.get("size_gib")} GiB, {d.get("slot")}) '
+                                  + ('kept from before' if d.get('source') == 'holder' else 'as a new disk')),
+        'resize_volume': lambda: f'grow the {d.get("volume")} volume from {d.get("from_gib")} to {d.get("size_gib")} GiB',
         'start_vm': lambda: f'start VM {d.get("vmid")}',
         'provision': lambda: f'set up the guest at {d.get("address")} for {", ".join(d.get("users", []))}',
         'kiosk_pair': lambda: f'pair the host kiosk with {d.get("workstation")} ({d.get("address")})',
