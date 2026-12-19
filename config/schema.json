@@ -355,6 +355,15 @@
                 "browser": {
                   "type": "boolean",
                   "description": "default: true, false for the console user"
+                },
+                "theme": {
+                  "enum": ["retro-space"],
+                  "description": "desktop theme of this user (guest/themes.py); without it the standard look stays"
+                },
+                "animated": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "theme animation (low fps, small regions); false gives a still picture"
                 }
               }
             }

@@ -19,6 +19,8 @@ DESKTOP_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.desktop$')
 DIRS = ('/usr/share/applications', '/var/lib/flatpak/exports/share/applications', '/usr/local/share/applications')
 CHANNEL = 'xfce4-panel'
 
+PRIVATE_BUS = 'WS_DOCK_PRIVATE_BUS'
+
 
 def session_bus() -> str | None:
     me = os.getuid()
@@ -89,12 +91,18 @@ def main(argv: list[str]) -> int:
         return 2
     env = dict(os.environ)
     bus = session_bus()
+    if not bus and env.get(PRIVATE_BUS):  # started again inside our own private bus: use it
+        bus = env.get('DBUS_SESSION_BUS_ADDRESS')
+        if not bus:
+            print('dock: no session bus inside dbus-run-session', file=sys.stderr)
+            return 1
     if bus:
         env['DBUS_SESSION_BUS_ADDRESS'] = bus
         added = add(argv[2:], env)
         if added:  # the panel picks up new launchers only after a restart
             subprocess.run(['xfce4-panel', '-r'], env=env, capture_output=True)
     else:  # no session: a private bus; xfconfd writes the user's files on exit
+        env[PRIVATE_BUS] = '1'  # the second run must not start yet another bus (that loop was a fork bomb)
         code = subprocess.run(['dbus-run-session', '--', sys.executable, __file__, *argv[1:]], env=env).returncode
         return code
     print(' '.join(added))

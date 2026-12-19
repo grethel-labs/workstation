@@ -37,6 +37,7 @@ import apps as appslib  # noqa: E402
 import bundles  # noqa: E402
 import mood as moodlib  # noqa: E402
 import volumes as vollib  # noqa: E402
+import themes as themelib  # noqa: E402
 
 ROOT = os.environ.get('WS_GUEST_ROOT', '')
 DRYRUN = os.environ.get('WS_GUEST_DRYRUN') == '1'
@@ -98,7 +99,10 @@ HYPERHDR = {
     'repo': 'https://awawa-dev.github.io',
 }
 WORKSPACE_GID = 2500
-GROUPS = 'render,video,input,ssl-cert'
+GROUPS = 'render,video,ssl-cert'
+# /dev/input/event* and /dev/uinput belong to this group: a member reads every keyboard of the GPU
+# console (and Moonlight's) and can type into it. Only people who may hold the console need it.
+INPUT_GROUP = 'input'
 
 
 class Invalid(ValueError):
@@ -296,6 +300,10 @@ def validate(doc: dict) -> dict:
             raise Invalid('bad user name')
         if not isinstance(u.get('password'), str) or not u['password'] or '\n' in u['password'] or ':' in u['name']:
             raise Invalid(f'bad password for {u["name"]}')
+        if u.get('theme') is not None and u['theme'] not in themelib.THEMES:
+            raise Invalid(f'bad theme for {u["name"]}')
+        if not isinstance(u.get('animated', True), bool):
+            raise Invalid(f'bad animated for {u["name"]}')
     ipaddress.ip_address(doc['address'])
     for part in ('browser', 'stream'):
         for net in doc[part].get('allowed_networks', []):
@@ -403,6 +411,8 @@ def install_packages(doc: dict | None = None) -> None:
         write('/etc/apt/sources.list.d/hyperhdr.list',
               f'deb [signed-by=/usr/share/keyrings/hyperhdr.asc] {HYPERHDR["repo"]} {codename} main\n')
         extra = extra + ['hyperhdr']
+    if theme_users(doc):
+        extra = extra + [x for x in themelib.APT if x not in extra]
     if (doc.get('browser') or {}).get('sign_in'):
         extra = extra + ['caddy']
     if (doc.get('browser') or {}).get('quality', 'wan') != 'off':
@@ -857,12 +867,27 @@ def kept_ids(name: str) -> list[str]:
     return ['-u', str(st.st_uid), '-g', str(st.st_gid)]
 
 
-def create_users(users: list[dict]) -> None:
+def unix_group_members(group: str) -> set[str]:
+    path = p('/etc/group')
+    for line in path.read_text().splitlines() if path.exists() else []:
+        parts = line.split(':')
+        if len(parts) == 4 and parts[0] == group:
+            return {m for m in parts[3].split(',') if m}
+    return set()
+
+
+def create_users(users: list[dict], holders: list[str]) -> None:
+    """Console holders get the input group; anyone else loses it, so a browser-only person can
+    neither read the console's keyboard nor type into it."""
+    readers = unix_group_members(INPUT_GROUP)
     for u in users:
+        groups = f'{GROUPS},{INPUT_GROUP}' if u['name'] in holders else GROUPS
         if user_exists(u['name']):
-            run(['usermod', '-aG', GROUPS, u['name']])
+            run(['usermod', '-aG', groups, u['name']])
         else:
-            run(['useradd', '--create-home', '--shell', '/bin/bash', '--groups', GROUPS, *kept_ids(u['name']), u['name']])
+            run(['useradd', '--create-home', '--shell', '/bin/bash', '--groups', groups, *kept_ids(u['name']), u['name']])
+        if u['name'] not in holders and u['name'] in readers:
+            run(['gpasswd', '-d', u['name'], INPUT_GROUP])
 
 
 def set_passwords(users: list[dict]) -> None:
@@ -1121,9 +1146,10 @@ def install_lib() -> bool:
     here = Path(__file__).resolve().parent
     changed = False
     for name, mode in (('provision.py', 0o644), ('bundles.py', 0o644), ('tvhome.py', 0o755), ('mood.py', 0o644), ('moods.json', 0o644), ('ambilight.py', 0o755),
-                       ('tvcec.py', 0o755), ('tvhome/index.html', 0o644)):
+                       ('themes.py', 0o644), ('retro_desktop.py', 0o755), ('tvcec.py', 0o755), ('tvhome/index.html', 0o644)):
         changed |= write(f'{LIB}/{name}', (here / name).read_text(), mode)
     changed |= write('/usr/local/bin/ws-rice-session', (here / 'ws-rice-session').read_text(), 0o755)
+    changed |= write('/usr/local/bin/ws-theme-session', (here / 'ws-theme-session').read_text(), 0o755)
     return changed
 
 
@@ -1195,7 +1221,58 @@ def mood_users(users: list[dict], doc: dict) -> list[str]:
     """Users whose desktop carries the mood: every user of a desktop workstation."""
     if doc.get('session') == 'tv':
         return []
-    return [u['name'] for u in users if u.get('console') or (u.get('browser') and doc['browser']['enabled'])]
+    themed = set(theme_users(doc))
+    return [u['name'] for u in users if u['name'] not in themed and (u.get('console') or (u.get('browser') and doc['browser']['enabled']))]
+
+
+def theme_users(doc: dict) -> dict[str, bool]:
+    """Users with a theme (they keep it instead of the mood) -> whether it is animated."""
+    if doc.get('session') == 'tv':
+        return {}
+    return {u['name']: u.get('animated', True) for u in doc['users']
+            if u.get('theme') and (u.get('console') or (u.get('browser') and doc['browser']['enabled']))}
+
+
+def theme_files(name: str, animated: bool) -> dict[str, str]:
+    return themelib.user_files(name, animated)
+
+
+def setup_theme(doc: dict) -> list[str]:
+    """Write the theme of every themed user; remove it from users who no longer have one. Returns the users to refresh."""
+    wanted = theme_users(doc)
+    marker = '/etc/workstation/theme-users'
+    before = p(marker).read_text().split() if p(marker).exists() else []
+    changed = []
+    if wanted:
+        install_lib()
+        for path, content in themelib.system_files().items():
+            write(path, content)
+    for name, animated in wanted.items():
+        files = theme_files(name, animated)
+        if any([write(path, content, 0o644, owner=name) for path, content in files.items()]):
+            changed.append(name)
+        # the mood's own files would fight the theme (its autostart reads rice.json)
+        for stale in (f'{home(name)}/.config/autostart/workstation-rice.desktop', f'{home(name)}/.local/share/workstation/rice.json'):
+            remove_owned(stale, name)
+    for name in before:
+        if name not in wanted and USER_RE.fullmatch(name) and p(home(name)).exists():
+            for path, content in theme_files(name, True).items():
+                remove_owned(path, name, only_if=content if not path.endswith('theme.json') else None)
+            changed.append(name)
+    write(marker, ''.join(n + '\n' for n in wanted))
+    return changed
+
+
+def apply_theme_live(names: list[str], active: list[str]) -> int:
+    """Run the theme in every running session of these users (active ones apply it, the others switch it off)."""
+    count = 0
+    for name in names:
+        for env in session_envs(name):
+            arg = [] if name in active else ['--off']
+            run(['runuser', '-u', name, '--', 'env', *[f'{k}={v}' for k, v in env.items()], f'HOME={home(name)}',
+                 '/usr/local/bin/ws-theme-session', *arg], check=False)
+            count += 1
+    return count
 
 
 def setup_mood(mood: dict, names: list[str]) -> list[str]:
@@ -1467,7 +1544,7 @@ def apply(doc: dict) -> dict:
     install_packages(doc)
     set_timezone(doc.get('timezone'))
     volumes = setup_volumes(doc)
-    create_users(users)
+    create_users(users, console_holders(users, doc))
     workspace = setup_workspace(doc)
     sunshine_credentials(console, doc)
     set_passwords(users)
@@ -1475,6 +1552,7 @@ def apply(doc: dict) -> dict:
     sunshine = setup_console(console, doc)
     if doc.get('mood') is not None:
         setup_mood(current_mood(doc['mood']), mood_users(users, doc))
+    themed_changed = setup_theme(doc)
     setup_apps(doc)
     sessions = setup_browser(users, doc, cert, tls_changed)
     setup_gate(doc, sessions, cert, tls_changed)
@@ -1482,6 +1560,7 @@ def apply(doc: dict) -> dict:
     setup_firewall(doc, sessions, sunshine)
     if doc.get('mood') is not None:
         apply_mood_live(mood_users(users, doc))
+    apply_theme_live(themed_changed, list(theme_users(doc)))
     fp = fingerprint(cert)
     return {'kasm': [{'user': s['user'], 'port': s['port'], 'fingerprint': fp, **({'mirror': True} if s.get('mirror') else {})}
                      for s in sessions],

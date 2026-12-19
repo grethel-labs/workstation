@@ -186,16 +186,32 @@ class ProvisionDryRun(unittest.TestCase):
     def test_users_and_passwords(self):
         self.run_provision(document())
         cmds = self.commands()
-        for name in ('anna', 'ben', 'carl'):
+        for name, groups in (('anna', 'render,video,ssl-cert,input'), ('ben', 'render,video,ssl-cert'),
+                             ('carl', 'render,video,ssl-cert')):
             add = [c for c in cmds if c['argv'][:1] == ['useradd'] and c['argv'][-1] == name]
             self.assertEqual(len(add), 1, name)
-            self.assertIn('render,video,input,ssl-cert', add[0]['argv'])
+            self.assertIn(groups, add[0]['argv'])
         chpasswd = [c for c in cmds if c['argv'] == ['chpasswd']]
         self.assertEqual(len(chpasswd), 1)
         self.assertEqual(chpasswd[0]['stdin'], 'anna:pw-anna-123\nben:pw-ben-456\ncarl:pw-carl-789\n')
         for c in cmds:
             for pw in ('pw-anna-123', 'pw-ben-456', 'pw-carl-789'):
                 self.assertFalse(any(pw in a for a in c['argv']), c)
+
+    def test_only_console_holders_may_read_and_inject_input(self):
+        # /dev/input and /dev/uinput belong to group input: a member reads every keyboard of the
+        # console and can type into it. A browser-only person gets no such right, and loses it.
+        (self.root / 'etc').mkdir(parents=True)
+        (self.root / 'etc/group').write_text('input:x:994:anna,ben,carl\nvideo:x:44:carl\n')
+        self.run_provision(self.multi_console_document())
+        cmds = [c['argv'] for c in self.commands()]
+        for name in ('anna', 'ben'):
+            add = next(a for a in cmds if a[:1] == ['useradd'] and a[-1] == name)
+            self.assertIn('render,video,ssl-cert,input', add)
+        add = next(a for a in cmds if a[:1] == ['useradd'] and a[-1] == 'carl')
+        self.assertIn('render,video,ssl-cert', add)
+        self.assertIn(['gpasswd', '-d', 'carl', 'input'], cmds)  # was a member before (see /etc/group)
+        self.assertFalse([a for a in cmds if a[:1] == ['gpasswd'] and a[2] in ('anna', 'ben')])
 
     def test_console_user(self):
         self.run_provision(document())
@@ -711,7 +727,8 @@ class GuestClientTest(unittest.TestCase):
         ws = self.cfg.workstations[0]
         doc = guest_document(ws, self.cfg.provisioning)
         self.assertEqual(doc['address'], '10.0.0.80')
-        self.assertEqual(doc['users'][0], {'name': 'anna', 'password': 'pw-anna-123', 'console': True, 'browser': False})
+        self.assertEqual(doc['users'][0], {'name': 'anna', 'password': 'pw-anna-123', 'console': True, 'browser': False,
+                                          'theme': None, 'animated': True})
         self.assertEqual(doc['source_network'], '10.0.0.0/24')
         self.assertIsNone(doc['browser']['tls_cert'])
         self.assertIsNone(doc['browser']['sign_in'])
