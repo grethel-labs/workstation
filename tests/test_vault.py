@@ -77,8 +77,12 @@ class VaultPassword(unittest.TestCase):
         self.fake = FakeBao()
         (self.fake.dir / 'token').write_text(TOKEN + '\n')
         doc = document()
+        (self.fake.dir / 'rw').write_text('rw')
+        (self.fake.dir / 'sw').write_text('sw')
         doc['openbao'] = {'url': self.fake.url, 'tls_fingerprint': self.fake.fingerprint,
-                          'token': {'ref': f'file:{self.fake.dir / "token"}'}}
+                          'token': {'ref': f'file:{self.fake.dir / "token"}'},
+                          'writer': {'approle': {'role_id': {'ref': f'file:{self.fake.dir / "rw"}'},
+                                                 'secret_id': {'ref': f'file:{self.fake.dir / "sw"}'}}}}
         self.cfg = load_dict(doc)
         self.fake.kv['apps/workstation/ws-games/ben'] = {'password': 'login-pw'}
 
@@ -94,6 +98,26 @@ class VaultPassword(unittest.TestCase):
         self.assertFalse(created)
         self.assertEqual(second, first)
 
+    def test_without_a_writer_the_message_says_what_to_switch_on(self):
+        doc = document()
+        doc['openbao'] = {'url': self.fake.url, 'tls_fingerprint': self.fake.fingerprint, 'token': {'ref': f'file:{self.fake.dir / "token"}'}}
+        with self.assertRaises(ConfigError) as ctx:
+            vault_password(load_dict(doc), 'ws-games', 'ben')
+        self.assertIn('write permission', str(ctx.exception))
+        self.assertNotIn('vault', self.fake.kv['apps/workstation/ws-games/ben'])
+
+    def test_the_read_role_cannot_write(self):
+        # what the live lab showed: the read role gets HTTP 403 on a write; the fake enforces it now
+        from workstation.openbao import _call
+        with self.assertRaises(ConfigError) as ctx:
+            _call(self.cfg.openbao, 'POST', 'opstend/data/apps/workstation/ws-games/ben', token=TOKEN, body={'data': {}})
+        self.assertIn('HTTP 403', str(ctx.exception))
+
+    def test_the_writer_stays_below_its_prefix(self):
+        from workstation.openbao import _call, _writer_token
+        with self.assertRaises(ConfigError):
+            _call(self.cfg.openbao, 'POST', 'opstend/data/other/x', token=_writer_token(self.cfg.openbao), body={'data': {}})
+
     def test_not_for_users_without_auto(self):
         for who in ('anna', 'nobody'):
             with self.subTest(who), self.assertRaises(ConfigError):
@@ -104,7 +128,9 @@ class VaultPassword(unittest.TestCase):
     def test_command_prints_the_password_only_in_the_human_format(self):
         path = self.fake.dir / 'config.json'
         doc = document()
-        doc['openbao'] = {'url': self.fake.url, 'tls_fingerprint': self.fake.fingerprint, 'token': {'ref': f'file:{self.fake.dir / "token"}'}}
+        doc['openbao'] = {'url': self.fake.url, 'tls_fingerprint': self.fake.fingerprint, 'token': {'ref': f'file:{self.fake.dir / "token"}'},
+                          'writer': {'approle': {'role_id': {'ref': f'file:{self.fake.dir / "rw"}'},
+                                                 'secret_id': {'ref': f'file:{self.fake.dir / "sw"}'}}}}
         path.write_text(json.dumps(doc))
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):

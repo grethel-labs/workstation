@@ -104,6 +104,8 @@ class OpenBao:
     token: 'SecretRef | None'
     role_id: 'SecretRef | None'
     secret_id: 'SecretRef | None'
+    writer_role_id: 'SecretRef | None' = None  # the writer AppRole of OpsTend's app access; used by vault-password only
+    writer_secret_id: 'SecretRef | None' = None
 
 
 @dataclass(frozen=True)
@@ -804,7 +806,7 @@ def _ambilight(value: Any, where: str) -> Ambilight:
 
 
 def _openbao(value: Any) -> OpenBao:
-    d = _obj(value, 'openbao', {'url'}, {'tls_ca', 'tls_fingerprint', 'token', 'approle'})
+    d = _obj(value, 'openbao', {'url'}, {'tls_ca', 'tls_fingerprint', 'token', 'approle', 'writer'})
     url = _str(d['url'], 'openbao.url')
     if not re.fullmatch(r'https://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?/?', url):
         raise ConfigError('openbao.url: expected https://host[:port]')
@@ -824,10 +826,15 @@ def _openbao(value: Any) -> OpenBao:
     else:
         a = _obj(d['approle'], 'openbao.approle', {'role_id', 'secret_id'})
         role, secret = _secret(a['role_id'], 'openbao.approle.role_id'), _secret(a['secret_id'], 'openbao.approle.secret_id')
-    for ref in (token, role, secret):
+    w_role = w_secret = None
+    if 'writer' in d:
+        w = _obj(d['writer'], 'openbao.writer', {'approle'})
+        a = _obj(w['approle'], 'openbao.writer.approle', {'role_id', 'secret_id'})
+        w_role, w_secret = _secret(a['role_id'], 'openbao.writer.approle.role_id'), _secret(a['secret_id'], 'openbao.writer.approle.secret_id')
+    for ref in (token, role, secret, w_role, w_secret):
         if ref is not None and ref.kind == 'openbao':
             raise ConfigError('openbao: its own credentials cannot come from OpenBao')
-    return OpenBao(url.rstrip('/'), ca, fingerprint, token, role, secret)
+    return OpenBao(url.rstrip('/'), ca, fingerprint, token, role, secret, w_role, w_secret)
 
 
 def parse_config(data: Any, path: str = '') -> Config:
