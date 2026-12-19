@@ -78,7 +78,7 @@ CATALOG: dict[str, dict] = {
     'claude-desktop': {
         'apt_repo': dict(CLAUDE_REPO, name='claude-desktop', uri='https://downloads.claude.ai/claude-desktop/apt/stable'),
         'apt': ['claude-desktop'],
-        'dock': 'claude-desktop.desktop',
+        'dock': 'com.anthropic.Claude.desktop',
     },
     # OpenAI's release binary from GitHub (checksum pinned); bump the pin to update.
     'codex': {

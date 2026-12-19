@@ -32,7 +32,7 @@ class AgentCatalog(unittest.TestCase):
         self.assertEqual(by['claude-code']['apt'], ['claude-code'])
         self.assertEqual(by['claude-code']['apt_repo']['uri'], 'https://downloads.claude.ai/claude-code/apt/stable')
         self.assertEqual(by['claude-desktop']['apt'], ['claude-desktop'])
-        self.assertEqual(by['claude-desktop']['dock'], 'claude-desktop.desktop')
+        self.assertEqual(by['claude-desktop']['dock'], 'com.anthropic.Claude.desktop')
         self.assertEqual(by['codex']['binary'][0]['name'], 'codex')
         self.assertEqual(by['opencode']['binary'][0]['dir'], 'lib')
         self.assertEqual(by['chatgpt-desktop']['deb']['package'], 'chatgpt')
