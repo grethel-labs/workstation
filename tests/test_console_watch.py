@@ -17,6 +17,12 @@ class ConsoleWatchTest(unittest.TestCase):
     def setUp(self):
         self.mod = load()
 
+    def test_a_closing_session_does_not_count(self):
+        listing = '214 1001 anna seat0 53515 user - no -\n9 1002 ben - 1 user - no -\n'
+        self.assertFalse(self.mod.has_session(listing, 'anna', lambda sid: 'closing'))
+        self.assertTrue(self.mod.has_session(listing, 'anna', lambda sid: 'active'))
+        self.assertFalse(self.mod.has_session(listing, 'ben', lambda sid: 'active'))  # no seat: a browser session
+
     def test_session_present_resets(self):
         self.assertEqual(self.mod.decide(True, True, 500, 1), (False, 0))
 

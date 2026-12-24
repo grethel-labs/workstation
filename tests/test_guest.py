@@ -224,6 +224,25 @@ class ProvisionDryRun(unittest.TestCase):
         self.assertIn('app-dev.lizardbyte.app.Sunshine.service', self.read('/home/anna/.config/autostart/workstation-sunshine.desktop'))
         self.assertFalse(self.exists('/etc/workstation/kasm/anna.env'))
 
+    def test_software_encoder_settings(self):
+        self.run_provision(document())
+        sun = self.read('/home/anna/.config/sunshine/sunshine.conf')
+        self.assertIn('sw_preset = superfast\n', sun)
+        self.assertIn('min_threads = 2\n', sun)
+        doc = document()
+        doc['stream'].update(encoder_preset='ultrafast', encoder_threads=4)
+        self.run_provision(doc)
+        sun = self.read('/home/anna/.config/sunshine/sunshine.conf')
+        self.assertIn('sw_preset = ultrafast\n', sun)
+        self.assertIn('min_threads = 4\n', sun)
+
+    def test_bad_encoder_settings_refused(self):
+        for bad in ({'encoder_preset': 'fast\nkey = x'}, {'encoder_threads': 0}, {'encoder_threads': '4'}):
+            doc = document()
+            doc['stream'].update(bad)
+            p = self.provision_failing(doc)
+            self.assertEqual(p.returncode, 2, f'{bad}: {p.stdout}')
+
     def test_user_directories_belong_to_the_user(self):
         self.run_provision(document())
         chowns = [c['argv'][1:] for c in self.commands() if c['argv'][:1] == ['chown']]
@@ -512,7 +531,9 @@ class ProvisionDryRun(unittest.TestCase):
         p = self.console_cmd('ben', '--launch')
         self.assertEqual(p.returncode, 3, p.stdout)
         argvs = [c['argv'] for c in self.commands()]
-        self.assertTrue(any(a[:1] == ['systemd-run'] and 'console-finish' in a and a[-1] == 'ben' for a in argvs))
+        timer = next(a for a in argvs if a[:1] == ['systemd-run'] and 'console-finish' in a and a[-1] == 'ben')
+        self.assertIn('--on-active=3', timer)
+        self.assertIn('--timer-property=AccuracySec=100ms', timer)  # systemd's default may add up to a minute
         self.assertFalse(['systemctl', 'restart', 'lightdm.service'] in argvs)
 
     def test_console_switch_refuses_others(self):
@@ -569,6 +590,19 @@ class ProvisionDryRun(unittest.TestCase):
         forced = self.console_cmd('ben', '--force')
         self.assertEqual(forced.returncode, 0, forced.stdout)
         self.assertIn('autologin-user=ben', self.read('/etc/lightdm/lightdm.conf.d/50-workstation.conf'))
+
+    def test_console_switch_stops_the_old_holders_sunshine(self):
+        # Lingering keeps a person's services running after their console session ends: without this the
+        # old holder's Sunshine keeps the ports and the new holder's cannot serve.
+        self.run_provision(self.multi_console_document())
+        self.log.unlink()
+        self.assertEqual(self.console_cmd('ben').returncode, 0)
+        argvs = [c['argv'] for c in self.commands()]
+        stop = argvs.index(['systemctl', '--machine=anna@', '--user', 'stop',
+                            'app-dev.lizardbyte.app.Sunshine.service'])
+        self.assertLess(stop, argvs.index(['systemctl', 'restart', 'lightdm.service']))
+        autostart = self.read('/home/ben/.config/autostart/workstation-sunshine.desktop')
+        self.assertIn('reset-failed', autostart)  # many switches in a row hit the unit's start limit
 
     def test_console_finish_switches_after_the_launch(self):
         self.run_provision(self.one_desktop_document())
@@ -1023,33 +1057,61 @@ class OneDesktopModuleTest(unittest.TestCase):
         with mock.patch.object(self.mod.urllib.request, 'urlopen', side_effect=OSError('refused')):
             self.assertFalse(self.mod.sunshine_busy())  # Sunshine down: nobody is streaming
 
-    def test_graceful_end_asks_the_apps_first(self):
-        calls = []
-        sessions = ['c3 1002 tgrethel seat0 tty7\n', '']  # gone after the logout request
+    SEAT = 'c3 1002 tgrethel seat0 tty7\n'
+    PANEL = '0x00e00003 -1 host xfce4-panel\n'
+    PAD = '0x01600003  0 host *Untitled 1 - Mousepad\n'
+
+    def end_session(self, windows, logout_ends=True):
+        """Run end_console_session with a fake guest; windows(seconds) is what wmctrl lists then."""
+        calls, now = [], [0.0]
 
         def run(argv, stdin=None, check=True, user=None):
-            calls.append(argv)
+            calls.append((now[0], argv))
             if argv[:2] == ['loginctl', 'list-sessions']:
-                return sessions[0] if len(calls) < 4 else sessions[1]
-            return ''
-        with mock.patch.object(self.mod, 'run', run), mock.patch('time.sleep'):
+                out = logout_ends and any('xfce4-session-logout' in a for _, a in calls)
+                return '' if out else self.SEAT
+            if argv[:2] == ['id', '-u']:
+                return '1002\n'
+            return windows(now[0]) if argv[-2:] == ['wmctrl', '-l'] else ''
+
+        def sleep(seconds):
+            now[0] += seconds
+        with mock.patch.object(self.mod, 'run', run), mock.patch.object(self.mod.time, 'sleep', sleep), \
+                mock.patch.object(self.mod.time, 'monotonic', lambda: now[0]):
             self.mod.end_console_session('tgrethel')
-        logout = next(c for c in calls if 'xfce4-session-logout' in c)
-        self.assertIn('DISPLAY=:0', logout)
-        self.assertIn('--logout', logout)
-        self.assertFalse(any(c[:2] == ['loginctl', 'terminate-session'] for c in calls))
+        return calls
+
+    def test_graceful_end_asks_the_apps_first(self):
+        calls = self.end_session(lambda t: self.PANEL + self.PAD if t < 1 else self.PANEL)
+        closed = [a[-1] for _, a in calls if a[-3:-1] == ['-i', '-c']]
+        self.assertEqual(closed, ['0x01600003'])  # the panel and the desktop are not program windows
+        when, logout = next((t, c) for t, c in calls if 'xfce4-session-logout' in c)
+        self.assertLess(when, 2)  # nothing left open: no waiting
+        for part in ('DISPLAY=:0', '--logout', 'XDG_RUNTIME_DIR=/run/user/1002',
+                     'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1002/bus'):
+            self.assertIn(part, logout)  # without the session bus the logout just hangs
+        self.assertFalse(any(c[:2] == ['loginctl', 'terminate-session'] for _, c in calls))
+
+    def test_graceful_end_leaves_an_open_save_question_the_grace_period(self):
+        calls = self.end_session(lambda t: self.PANEL + self.PAD)  # the program asks, nobody answers
+        when = next(t for t, c in calls if 'xfce4-session-logout' in c)
+        self.assertGreaterEqual(when, self.mod.GRACE_SECONDS)
 
     def test_graceful_end_terminates_after_the_grace_period(self):
-        calls = []
+        calls = self.end_session(lambda t: self.PANEL, logout_ends=False)
+        ended = next(t for t, c in calls if c == ['loginctl', 'terminate-session', 'c3'])
+        self.assertGreaterEqual(ended, self.mod.GRACE_SECONDS)
 
+    def test_a_closing_session_is_no_console_session(self):
+        # a leftover program (ssh-agent) keeps a logged-out session listed as "closing" on the seat
         def run(argv, stdin=None, check=True, user=None):
-            calls.append(argv)
-            return 'c3 1002 tgrethel seat0 tty7\n' if argv[:2] == ['loginctl', 'list-sessions'] else ''
-        clock = iter(range(0, 1000, 2))
-        with mock.patch.object(self.mod, 'run', run), mock.patch('time.sleep'), \
-                mock.patch.object(self.mod.time, 'monotonic', lambda: next(clock)):
-            self.mod.end_console_session('tgrethel')
-        self.assertIn(['loginctl', 'terminate-session', 'c3'], calls)
+            if argv[:2] == ['loginctl', 'list-sessions']:
+                return '214 1002 tgrethel seat0 - user\n284 1002 tgrethel seat0 - user\n'
+            if argv[:2] == ['loginctl', 'show-session']:
+                return 'closing\n' if argv[2] == '214' else 'active\n'
+            return ''
+        with mock.patch.object(self.mod, 'run', run):
+            self.assertEqual(self.mod.seat_session_id('tgrethel'), '284')
 
     def test_browser_login_lines(self):
         ok = 'websocket 3: 127.0.0.1 127.0.0.1 - "GET / HTTP/1.1" 200 3500'

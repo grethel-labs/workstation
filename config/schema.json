@@ -558,6 +558,26 @@
                   "type": "string",
                   "description": "network in CIDR notation"
                 }
+              },
+              "encoder_preset": {
+                "type": "string",
+                "enum": [
+                  "ultrafast",
+                  "superfast",
+                  "veryfast",
+                  "faster",
+                  "fast",
+                  "medium"
+                ],
+                "default": "superfast",
+                "description": "x264 speed preset of Sunshine's software encoder (the virtual GPU cannot encode video): slower presets give a sharper picture per bit and fewer frames"
+              },
+              "encoder_threads": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 16,
+                "default": 2,
+                "description": "encoder threads (Sunshine min_threads)"
               }
             }
           },
