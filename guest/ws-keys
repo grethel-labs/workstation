@@ -1,0 +1,11 @@
+#!/bin/sh
+# usage: ws-keys DISPLAY...   (with XAUTHORITY for them)
+# The browser view of the console (kasmxproxy) passes key *codes* on, not characters. A character
+# the US layout lacks arrives only when both X servers have it on the same free key.
+for display in "$@"; do
+    DISPLAY="$display" xmodmap -pke 2>/dev/null | grep -q '^keycode 219 = adiaeresis' && continue
+    DISPLAY="$display" xmodmap \
+        -e 'keycode 219 = adiaeresis Adiaeresis' -e 'keycode 222 = odiaeresis Odiaeresis' \
+        -e 'keycode 230 = udiaeresis Udiaeresis' -e 'keycode 248 = ssharp ssharp' \
+        -e 'keycode 197 = EuroSign EuroSign' -e 'keycode 217 = section degree' 2>/dev/null
+done

@@ -444,6 +444,34 @@ class ProvisionDryRun(unittest.TestCase):
             self.assertIn(f"video_stream_quality:'{crf}'", index)
             self.assertIn(f"'{quality}-1'", index)
 
+    def test_phone_controls_are_served_with_the_client_page(self):
+        self.fake_kasm_www()
+        assets = self.root / 'usr/share/kasmvnc/www/assets'
+        assets.mkdir(parents=True, exist_ok=True)
+        (assets / '368_kasm_logo_only_192x192-abc.png').write_bytes(b'png')
+        self.run_provision(document())
+        index = self.read('/etc/workstation/kasm-www/index.html')
+        self.assertIn('<script src="./ws-phone.js"></script>', index)
+        self.assertIn('href="./ws-phone.css"', index)
+        self.assertLess(index.index('ws_stream_profile'), index.index('ws-phone.js'))  # the phone values win
+        self.assertIn('"video_stream_quality": "15"', index)  # a phone starts with the mobile profile
+        self.assertNotIn('http://', index.split('<title>')[0])
+        self.assertIn('pointer: coarse', self.read('/etc/workstation/kasm-www/ws-phone.js'))
+        self.assertIn('html.ws-phone', self.read('/etc/workstation/kasm-www/ws-phone.css'))
+        manifest = json.loads(self.read('/etc/workstation/kasm-www/ws-manifest.webmanifest'))
+        self.assertEqual((manifest['display'], manifest['start_url']), ('standalone', './'))
+        self.assertEqual(manifest['icons'][0]['src'], './assets/368_kasm_logo_only_192x192-abc.png')
+        self.run_provision(document())  # a second apply keeps them
+        self.assertTrue((self.root / 'etc/workstation/kasm-www/ws-phone.js').is_file())
+
+    def test_browser_mirror_gets_the_same_keys_as_the_console(self):
+        self.run_provision(self.one_desktop_document())
+        xstartup = self.read('/home/anna/.vnc/xstartup')
+        self.assertIn('ws-keys "$DISPLAY" :0', xstartup)
+        self.assertIn("keycode 219 = adiaeresis Adiaeresis", self.read('/usr/local/bin/ws-keys'))
+        apt = [c['argv'] for c in self.commands() if c['argv'][:2] == ['apt-get', 'install']]
+        self.assertTrue(any('x11-xserver-utils' in a for a in apt))
+
     def test_browser_quality_off_leaves_kasmvnc_alone(self):
         self.fake_kasm_www()
         doc = document()
@@ -1097,10 +1125,11 @@ class OneDesktopModuleTest(unittest.TestCase):
         when = next(t for t, c in calls if 'xfce4-session-logout' in c)
         self.assertGreaterEqual(when, self.mod.GRACE_SECONDS)
 
-    def test_graceful_end_terminates_after_the_grace_period(self):
+    def test_graceful_end_terminates_a_session_that_ignores_the_logout(self):
         calls = self.end_session(lambda t: self.PANEL, logout_ends=False)
+        asked = next(t for t, c in calls if 'xfce4-session-logout' in c)
         ended = next(t for t, c in calls if c == ['loginctl', 'terminate-session', 'c3'])
-        self.assertGreaterEqual(ended, self.mod.GRACE_SECONDS)
+        self.assertGreaterEqual(ended - asked, self.mod.LOGOUT_SECONDS)
 
     def test_a_closing_session_is_no_console_session(self):
         # a leftover program (ssh-agent) keeps a logged-out session listed as "closing" on the seat
