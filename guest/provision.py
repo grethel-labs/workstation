@@ -48,7 +48,7 @@ SUNSHINE_UNIT = 'app-dev.lizardbyte.app.Sunshine.service'  # the package's user 
 PACKAGES = ('xfce4', 'xfce4-terminal', 'xfce4-goodies', 'dbus-x11', 'lightdm', 'lightdm-gtk-greeter', 'xserver-xorg-core',
             'xserver-xorg-input-libinput', 'mesa-utils', 'mesa-utils-bin', 'vulkan-tools', 'mesa-vulkan-drivers',
             'pipewire', 'pipewire-pulse', 'wireplumber', 'nftables', 'qemu-guest-agent', 'openssl', 'curl',
-            'ca-certificates', 'ssl-cert', 'git', 'rsync', 'acl', 'e2fsprogs')
+            'ca-certificates', 'ssl-cert', 'git', 'rsync', 'acl', 'e2fsprogs', 'wmctrl')
 PINS = {
     'kasmvnc': {
         'version': '1.5.2',
@@ -76,6 +76,9 @@ LIB_DIR = '/usr/lib/x86_64-linux-gnu'
 KASM_WWW, KASM_WWW_COPY = '/usr/share/kasmvnc/www', '/etc/workstation/kasm-www'
 STREAM_PROFILES = {'lan': (60, 20), 'wan': (30, 20), 'mobile': (30, 15)}
 BROWSER_QUALITIES = ('off',) + tuple(STREAM_PROFILES)
+# x264 speed presets, fastest first: there is no video encoder on the virtual GPU. The defaults are Sunshine's own.
+ENCODER_PRESETS = ('ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium')
+ENCODER_PRESET, ENCODER_THREADS = 'superfast', 2
 SUNSHINE_TCP = (47984, 47989, 48010)
 SUNSHINE_UDP = ('47998-48000', '48002', '48010')
 TLS_DIR = '/etc/workstation/tls'
@@ -312,6 +315,11 @@ def validate(doc: dict) -> dict:
         for net in doc[part].get('allowed_networks', []):
             ipaddress.ip_network(net, strict=True)
     ipaddress.ip_network(doc['source_network'], strict=True)
+    if doc['stream'].setdefault('encoder_preset', ENCODER_PRESET) not in ENCODER_PRESETS:
+        raise Invalid('bad stream encoder preset')
+    threads = doc['stream'].setdefault('encoder_threads', ENCODER_THREADS)
+    if type(threads) is not int or not 1 <= threads <= 16:
+        raise Invalid('bad stream encoder threads')
     sign_in = doc['browser'].setdefault('sign_in', None)
     if sign_in is not None:
         url = urllib.parse.urlsplit(str(sign_in.get('check', '')))
@@ -1064,7 +1072,7 @@ def setup_console_switch(holders: list[str], follow: bool) -> None:
     os.replace(p('/etc/sudoers.d/workstation-console.new'), p('/etc/sudoers.d/workstation-console'))
 
 
-GRACE_SECONDS = 10  # what a person's apps get to close before the session is ended
+GRACE_SECONDS = 10  # what a person's programs get to close (or to save) before the session ends
 CONSOLE_LOCK = '/run/workstation-console.lock'
 SERVERINFO = 'http://127.0.0.1:47989/serverinfo'
 
@@ -1083,23 +1091,43 @@ def sunshine_busy() -> bool:
 
 
 def seat_session_id(name: str) -> str | None:
+    """NAME's session on the console. A logged-out one that a leftover program keeps "closing" is none."""
     for line in run(['loginctl', 'list-sessions', '--no-legend'], check=False).splitlines():
         cols = line.split()
-        if len(cols) >= 4 and cols[2] == name and cols[3] == 'seat0':
+        if (len(cols) >= 4 and cols[2] == name and cols[3] == 'seat0'
+                and session_state(cols[0]) != 'closing'):
             return cols[0]
     return None
 
 
+LOGOUT_SECONDS = 5  # what the session itself gets to end after the logout request
+
+
+def program_windows(as_user: list[str]) -> list[str]:
+    """The windows of programs on the console (the panel and the desktop sit on no workspace: -1)."""
+    lines = run([*as_user, 'wmctrl', '-l'], check=False).splitlines()
+    return [c[0] for c in (ln.split() for ln in lines) if len(c) >= 2 and c[1] != '-1']
+
+
 def end_console_session(name: str) -> None:
-    """Close NAME's console session the way a person would: the apps are asked first and get GRACE_SECONDS
-    to save; only a session still there after that is ended."""
+    """Close NAME's console session the way a person would. First every program window is closed like
+    with its X button, so a program with unsaved work asks; the programs get GRACE_SECONDS for that.
+    Then Xfce is told to log out, and only a session still there after that is ended."""
     sid = seat_session_id(name)
     if sid is None:
         return
-    # the logout command may wait for the session to end: it must not eat the grace period
-    run(['timeout', '3', 'runuser', '-u', name, '--', 'env', 'DISPLAY=:0', f'XAUTHORITY={home(name)}/.Xauthority',
-         'xfce4-session-logout', '--logout', '--fast'], check=False)
-    deadline = time.monotonic() + GRACE_SECONDS
+    uid = run(['id', '-u', name], check=False).strip()
+    as_user = ['timeout', '3', 'runuser', '-u', name, '--', 'env', 'DISPLAY=:0', f'XAUTHORITY={home(name)}/.Xauthority',
+               f'XDG_RUNTIME_DIR=/run/user/{uid}', f'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus']
+    start = time.monotonic()
+    for window in program_windows(as_user):
+        run([*as_user, 'wmctrl', '-i', '-c', window], check=False)
+    time.sleep(0.5)  # a save question opens
+    while program_windows(as_user) and time.monotonic() < start + GRACE_SECONDS:
+        time.sleep(0.5)
+    # the logout command may wait for the session to end: the timeout keeps it from waiting for ever
+    run([*as_user, 'xfce4-session-logout', '--logout', '--fast'], check=False)
+    deadline = time.monotonic() + LOGOUT_SECONDS
     while time.monotonic() < deadline:
         if seat_session_id(name) is None:
             return
@@ -1124,6 +1152,8 @@ def finish_switch(name: str, *, force: bool = False) -> dict:
             if not force and sunshine_busy():
                 raise RuntimeError(f'{before} streams right now; end that stream first or use --force')
             end_console_session(before)
+            # lingering keeps their services running: their Sunshine would keep the ports
+            run(['systemctl', f'--machine={before}@', '--user', 'stop', SUNSHINE_UNIT], check=False)
         run(['chown', '-R', f'{name}:{name}', SUNSHINE_SHARED])
         write(LIGHTDM_CONF, re.sub(r'^autologin-user=\S+$', f'autologin-user={name}', text, flags=re.M))
         write(CONSOLE_STATE, f'{name}\n')
@@ -1150,7 +1180,7 @@ def switch_console(name: str, launch: bool = False, force: bool = False) -> tupl
         return {'console': name, 'changed': False}, 0
     if not force and before and sunshine_busy():
         raise RuntimeError(f'{before} streams right now; end that stream first or use --force')
-    command = ['systemd-run', '--on-active=3', '--unit=ws-console-switch', 'python3', '-B', f'{LIB}/provision.py',
+    command = ['systemd-run', '--on-active=3', '--timer-property=AccuracySec=100ms', '--unit=ws-console-switch', 'python3', '-B', f'{LIB}/provision.py',
                'console-finish', name]
     if force:
         command.append('--force')
@@ -1218,8 +1248,9 @@ def current_console(users: list[dict], doc: dict) -> dict | None:
     return next(u for u in users if u['name'] == chosen)
 
 
-def sunshine_conf(name: str, multi: bool) -> str:
+def sunshine_conf(name: str, multi: bool, stream: dict) -> str:
     text = ('capture = x11\nencoder = software\nchannels = 2\norigin_web_ui_allowed = pc\n'
+            f'sw_preset = {stream["encoder_preset"]}\nmin_threads = {stream["encoder_threads"]}\n'
             f'sunshine_name = {socket.gethostname() if not DRYRUN else "workstation"}\n')
     if multi:
         text += (f'file_state = {SUNSHINE_SHARED}/sunshine_state.json\ncert = {SUNSHINE_SHARED}/cacert.pem\n'
@@ -1254,7 +1285,7 @@ def sunshine_credentials(console: dict | None, doc: dict) -> None:
     run(['install', '-d', '-m', '0700', f'{home(name)}/.config/sunshine'], user=name)  # as the user: follows nothing as root
     if len(console_holders(doc['users'], doc)) > 1:
         # the credentials go where the shared state is; the file must name it before they are set
-        write(f'{home(name)}/.config/sunshine/sunshine.conf', sunshine_conf(name, True), 0o600, owner=name)
+        write(f'{home(name)}/.config/sunshine/sunshine.conf', sunshine_conf(name, True, doc['stream']), 0o600, owner=name)
         prepare_shared_sunshine(name)
     password = secrets.token_urlsafe(24)
     run(['sunshine', f'{home(name)}/.config/sunshine/sunshine.conf', '--creds', 'admin', password], user=name)
@@ -1313,9 +1344,10 @@ def setup_console(console: dict | None, doc: dict) -> bool:
         if not stream:
             changed |= remove_owned(autostart, name)
         else:
-            changed |= write(f'{home(name)}/.config/sunshine/sunshine.conf', sunshine_conf(name, multi), 0o600, owner=name)
+            changed |= write(f'{home(name)}/.config/sunshine/sunshine.conf', sunshine_conf(name, multi, doc['stream']), 0o600, owner=name)
             # With several holders the same user also has a browser session: only the console (:0) starts Sunshine.
-            run_sunshine = f'systemctl --user import-environment DISPLAY XAUTHORITY && systemctl --user restart {SUNSHINE_UNIT}'
+            run_sunshine = (f'systemctl --user reset-failed {SUNSHINE_UNIT}; '  # many switches in a row: start limit
+                            f'systemctl --user import-environment DISPLAY XAUTHORITY && systemctl --user restart {SUNSHINE_UNIT}')
             if multi:
                 run_sunshine = console_only(run_sunshine)
             changed |= write(autostart,
@@ -2001,12 +2033,16 @@ def console_holder() -> str | None:
     return m.group(1) if m else None
 
 
-def console_session(sessions: str, user: str | None) -> bool:
+def session_state(sid: str) -> str:
+    return run(['loginctl', 'show-session', sid, '-p', 'State', '--value'], check=False).strip()
+
+
+def console_session(sessions: str, user: str | None, state_of=lambda sid: 'active') -> bool:
     """loginctl list-sessions output: does USER have a session on the seat (the GPU console)? A browser
-    session has no seat."""
+    session has no seat, and a logged-out one that is "closing" does not count."""
     for line in sessions.splitlines():
         cols = line.split()
-        if len(cols) >= 4 and cols[2] == user and cols[3] == 'seat0':
+        if len(cols) >= 4 and cols[2] == user and cols[3] == 'seat0' and state_of(cols[0]) != 'closing':
             return True
     return False
 
@@ -2016,7 +2052,7 @@ def console_state() -> tuple[str | None, bool, bool]:
     holder = console_holder()
     if holder is None:
         return None, False, False
-    session = console_session(run(['loginctl', 'list-sessions', '--no-legend'], check=False), holder)
+    session = console_session(run(['loginctl', 'list-sessions', '--no-legend'], check=False), holder, session_state)
     sunshine = run(['systemctl', f'--machine={holder}@', '--user', 'is-active', SUNSHINE_UNIT], check=False).strip() == 'active'
     return holder, session, sunshine
 

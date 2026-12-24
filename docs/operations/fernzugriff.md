@@ -68,16 +68,25 @@ alles andere. RDP ist unten bewertet, aber nicht eingebaut.
   `bin/service console --config … --set tgrethel` (beendet die bisherige Konsolensitzung; Browser-Sitzungen
   laufen weiter; die Kopplung mit Moonlight bleibt, Sunshines Zustand liegt gemeinsam in
   `/var/lib/workstation/sunshine`). Mit `"follow_console": true` zeigt Moonlight pro Benutzer einen Eintrag
-  „Desktop (NAME)“; wer **seinen** Eintrag startet, bekommt die Konsole. Der erste Start schlägt dabei
-  absichtlich fehl (die Konsole wird nach 3 s umgestellt): nach etwa 20 Sekunden noch einmal verbinden.
+  „Desktop (NAME)“; wer **seinen** Eintrag startet, bekommt die Konsole. Wer sie schon hat, ist beim
+  ersten Versuch verbunden. Sonst schlägt der erste Start fehl („Failed to start the specified
+  application“): Sunshine läuft in der Sitzung der bisherigen Person und endet mit ihr. Die Konsole wird
+  nach 3 s umgestellt; nach etwa 20 Sekunden noch einmal verbinden (gemessen: nach 15 bis 17 Sekunden
+  antwortet Sunshine wieder; mit offener Speicherfrage bis zu 10 Sekunden länger). Läuft in Moonlight
+  noch die Sitzung der anderen Person („läuft gerade“), muss sie zuerst beendet werden (in Moonlight
+  die laufende App beenden), sonst startet der eigene Eintrag nicht.
   Sunshines Anmeldung auf dem Mac/iPad bleibt dabei gekoppelt. Wer den Eintrag eines anderen startet,
   nimmt diesem die Konsole weg; das ist so gewollt (die Konsole sperrt nie).
+- **Was beim Wechsel mit offenen Programmen geschieht:** Zuerst wird jedes Programmfenster wie mit dem
+  X-Knopf geschlossen; ein Programm mit ungespeicherter Arbeit fragt dann nach. Die bisherige Person
+  (oder wer den Bildschirm sieht) hat 10 Sekunden. Danach wird die Sitzung beendet, **auch wenn nicht
+  gespeichert wurde**. Wer das nicht will, speichert vor dem Wechsel.
 - **Ein Desktop pro Person (`one_desktop`, braucht `follow_console` und den Browser):** Browser und Moonlight
   zeigen dieselbe Sitzung. Jeder Halter bekommt im Browser keinen zweiten Desktop, sondern die Konsole
   gespiegelt (wie ein weiterer Bildschirm: Fenster ordnen sich neu, die Sitzung ist dieselbe). Wer sich im
   Browser anmeldet (Seitenaufruf der eigenen Sitzung) oder in Moonlight den eigenen Eintrag startet, bekommt
-  die Konsole; der **letzte gewinnt**. Die bisherige Konsolensitzung wird sauber beendet: erst bittet Xfce die
-  Programme zu schließen (10 Sekunden zum Speichern), erst danach wird die Sitzung beendet. Nur **ein**
+  die Konsole; der **letzte gewinnt**. Die bisherige Konsolensitzung wird beendet wie oben beschrieben
+  (Fenster schließen, 10 Sekunden zum Speichern, dann Abmelden). Nur **ein**
   Sunshine-Nutzer zugleich: **Wächter** – streamt der aktuelle Halter gerade mit Moonlight, wird ein Wechsel
   durch eine andere Person abgelehnt (Browser-Anmeldung: nur ins Log, Moonlight-Eintrag: Fehlermeldung,
   `console --set` mit Meldung), außer mit `bin/service console --set NAME --force`. Der Wächter-Dienst
@@ -92,8 +101,8 @@ alles andere. RDP ist unten bewertet, aber nicht eingebaut.
 - Einstellungen für Internet: 1080p, 60 fps (30 fps bei Mobilfunk), Codec H.264 (HEVC nur, wenn
   Gerät und Server es können), Bitrate 15–20 Mbit/s (Mobilfunk 8–10), Rahmen-Pacing „niedrige
   Latenz“.
-- Der Sunshine-Stream wurde hier bisher nur mit dem Kiosk (Moonlight auf dem Host) getestet, nicht
-  von einem Gerät außerhalb. Bitraten sind Richtwerte aus der Sunshine-Praxis, nicht gemessen.
+- Gemessen ist nur die Strecke im Testnetz (unten); die Bitraten sind Richtwerte aus der
+  Sunshine-Praxis.
 - Sunshine hört auf eigenen Ports (47984–48010, UDP/TCP). **Nie direkt ins Internet**, nur durch ein
   VPN (nächster Abschnitt).
 
@@ -119,6 +128,8 @@ Voraussetzung: Das Gerät ist im selben Netz wie die VM (oder im VPN, das dieses
    Starten. Gehört die Konsole gerade jemand anderem, schlägt der erste Start einmal fehl; nach etwa
    20 Sekunden erneut starten. Läuft beim geplanten Wechsel ein Moonlight-Stream, bleibt die Konsole
    bei der Person, die gerade streamt.
+   Meldet Moonlight „Incorrect PIN“, die Kopplung dort neu beginnen (neue PIN) und `--pair` erneut
+   ausführen. Das trat in Tests einmal auf und ließ sich nicht wiederholen.
 5. **Empfohlene Einstellungen** (Zahnrad in Moonlight): 1080p, 60 fps, Codec H.264, Bitrate 20 Mbit/s im
    Heimnetz; bei schwachem WLAN 30 fps und 8–10 Mbit/s. Videodekoder auf „Automatisch“.
 
@@ -131,6 +142,30 @@ Kopplungen ansehen oder entfernen (der Verwaltungsrechner):
 
 `--list` zeigt die gekoppelten Geräte, wer die Konsole hält, ob sie eine Sitzung hat, ob Sunshine läuft und
 die Adressen der VM.
+
+#### Bild und Rechenlast
+
+Die virtuelle Grafikkarte kann kein Video kodieren, Sunshine kodiert H.264 mit der CPU (`libx264`).
+Gemessen auf einer Test-VM (4 Kerne), Moonlight im selben Rechner-Netz, Testbild mit 60 Bildern pro
+Sekunde, je 2 Messungen:
+
+| Stream | Vorgabe (`superfast`, 2 Threads) | `ultrafast`, 4 Threads |
+| --- | --- | --- |
+| 1080p, 60 fps angefragt | 60 Bilder/s, Sunshine 85 % eines Kerns | 60 Bilder/s, 70 % eines Kerns |
+| 720p, 60 fps angefragt | nicht gemessen | 60 Bilder/s, 57 % eines Kerns |
+
+Das ist keine Zusage: Spiele und Video belasten dieselben Kerne, und über WLAN oder Internet kommt
+weniger an. Ändern lässt es sich je Workstation; `ultrafast` spart etwas CPU und sieht bei gleicher
+Bitrate unschärfer aus:
+
+```json
+"stream": { "enabled": true, "allowed_networks": ["10.0.0.0/24"],
+            "encoder_preset": "ultrafast", "encoder_threads": 4 }
+```
+
+Die Meldungen `Failed to gain CAP_SYS_ADMIN` und `Couldn't get info for requested display []` im
+Sunshine-Log gehören zur Bildaufnahme über X11 und sind hier harmlos, ebenso
+`Couldn't set default-sink [auto_null]` beim Trennen (der Ton wurde im Stream mit Pegel nachgewiesen).
 
 #### „Kann nicht verbinden“
 
@@ -173,19 +208,22 @@ Windows-App/Remmina zwingend braucht – dann als wählbare Funktion je Benutzer
   ohne VPN; er trägt jetzt H.264.
 - Einen VPN-Eingang oder Port zu öffnen braucht Ihr ausdrückliches OK; das ist hier nicht geschehen.
 
+## Geprüft mit Moonlight (Test-VM, 2026-12-24)
+
+Moonlight 6.2.0 ohne Bildschirm (Software-Dekoder) gegen Sunshine auf der Test-VM: Koppeln mit `--pair`,
+Start des eigenen Eintrags, Bild, Ton, Trennen, erneut verbinden, Abmelden an der Konsole (die VM meldet
+sich wieder an, der Stream geht danach), Wechsel über den Eintrag einer anderen Person, Ablehnung eines
+Wechsels während eines laufenden Streams, Speicherfrage eines Editors beim Wechsel.
+
 ## Nicht getestet
 
-- `one_desktop`: Der Wächter gegen einen **echten** Moonlight-Stream (Sunshines Zustand `SUNSHINE_SERVER_BUSY` in
-  `/serverinfo`) ist nur mit einem Ersatz getestet; ebenso fehlt der Test mit einem echten Mac-Browser/-Client.
-
-- Die Kopplung mit `--pair` bis zum Erfolg wurde hier nicht mit einem echten Moonlight-Client wiederholt (nur Fehlermeldungen, `--list`, `--unpair`, Wächter live auf einer Test-VM geprüft).
-
-- `follow_console` mit einem echten Moonlight-Client: getestet ist nur, dass der Eintrag (Sudo-Helfer) auf der
-  Test-VM die Konsole umstellt (eigener Eintrag Exit 0, fremder Exit 3 mit Umstellung nach 3 s) und Sunshine danach
-  beim neuen Benutzer mit dem gemeinsamen Zustand läuft. Ob Moonlight den fehlgeschlagenen Start sauber anzeigt, nicht.
-
+- Ein echter Mac, ein iPhone oder iPad mit Moonlight, deren Dekoder, WLAN und Mobilfunk; der Mac-Browser
+  zusammen mit `one_desktop`.
+- Die Moonlight-Oberfläche selbst bei einem Wechsel (getestet über die Befehlszeile).
+- Minecraft im Browser-Desktop (früher als schwarzes Fenster gemeldet): **nicht geprüft**, also nicht als
+  gelöst anzusehen. Wer die Konsole hält, sieht mit `one_desktop` im Browser die Konsole mit ihrer GPU.
 - Ende-zu-Ende über Heimnetz → VPS → Tunnel → Gate-Caddy (nur die Teilstrecken und die Test-VM).
 - Safari/iOS/iPadOS (WebCodecs-Dekodierung dort wurde nicht ausprobiert), echte Mobilfunkstrecken.
-- Moonlight/Sunshine von außerhalb des Labors, RDP, Wirkung auf `ws-main` (siehe Übergabe).
-- CPU-Kosten: Der H.264-Encoder läuft in Software; auf der Test-VM (4 Kerne) blieb der Xvnc-Prozess
-  bei etwa 10 % Last mit einem Zuschauer.
+- Moonlight/Sunshine von außerhalb des Labors, RDP, die Wirkung auf bestehende Workstations.
+- CPU-Kosten des Browser-Desktops: Der H.264-Encoder läuft in Software; auf der Test-VM (4 Kerne) blieb der
+  Xvnc-Prozess bei etwa 10 % Last mit einem Zuschauer.

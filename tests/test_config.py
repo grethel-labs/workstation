@@ -126,6 +126,24 @@ class ConfigTest(unittest.TestCase):
             load_dict(d)
         self.assertIn('browser.quality', str(ctx.exception))
 
+    def test_stream_encoder_settings(self):
+        stream = load_dict(copy.deepcopy(EXAMPLE)).workstations[0].stream
+        self.assertEqual((stream.encoder_preset, stream.encoder_threads), ('superfast', 2))
+        d = copy.deepcopy(EXAMPLE)
+        d['workstations'][0]['stream'].update(encoder_preset='veryfast', encoder_threads=8)
+        stream = load_dict(d).workstations[0].stream
+        self.assertEqual((stream.encoder_preset, stream.encoder_threads), ('veryfast', 8))
+        for key, bad in (('encoder_preset', 'placebo'), ('encoder_threads', 0), ('encoder_threads', 17)):
+            d = copy.deepcopy(EXAMPLE)
+            d['workstations'][0]['stream'][key] = bad
+            with self.assertRaises(ConfigError) as ctx:
+                load_dict(d)
+            self.assertIn(f'stream.{key}', str(ctx.exception))
+        d = copy.deepcopy(EXAMPLE)
+        d['workstations'][0]['browser']['encoder_preset'] = 'veryfast'
+        with self.assertRaises(ConfigError):
+            load_dict(d)
+
     def test_console_users(self):
         d = copy.deepcopy(EXAMPLE)
         w = d['workstations'][0]

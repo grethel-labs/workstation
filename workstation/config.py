@@ -47,6 +47,7 @@ USB_ID_RE = re.compile(r'^[0-9a-f]{4}:[0-9a-f]{4}$')
 TIMEZONE_RE = re.compile(r'^(UTC|[A-Z][A-Za-z_-]{1,30}(/[A-Z][A-Za-z0-9_+-]{1,30}){1,2})$')
 OPENBAO_REF_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}(/[A-Za-z0-9_.-]{1,128}){1,8}#[A-Za-z0-9_.-]{1,64}$')
 DISPLAY_MODES = ('stream', 'direct')
+ENCODER_PRESETS = ('ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium')
 EDGE_SIDES = ('top', 'right', 'bottom', 'left')
 EDGE_DIRECTIONS = ('left_to_right', 'right_to_left', 'top_to_bottom', 'bottom_to_top')
 # The owner's TV strip (240 LEDs, from the lower left corner clockwise, gap in the bottom middle).
@@ -183,6 +184,8 @@ class Access:
     mirror_console: bool = False
     sign_in: SignIn | None = None
     quality: str = 'wan'  # browser stream profile: off, lan, wan, mobile
+    encoder_preset: str = 'superfast'  # stream: x264 speed preset of Sunshine's software encoder
+    encoder_threads: int = 2  # stream: Sunshine's min_threads
 
 
 @dataclass(frozen=True)
@@ -459,7 +462,7 @@ BROWSER_QUALITIES = ('off', 'lan', 'wan', 'mobile')
 
 def _access(value: Any, where: str, tls: bool) -> Access:
     optional = ({'allowed_networks', 'tls_cert', 'tls_key', 'mirror_console', 'sign_in', 'quality'} if tls
-                else {'allowed_networks'})
+                else {'allowed_networks', 'encoder_preset', 'encoder_threads'})
     d = _obj(value, where, {'enabled'}, optional)
     enabled = _bool(d['enabled'], f'{where}.enabled')
     nets = [_cidr(n, f'{where}.allowed_networks') for n in _list(d.get('allowed_networks', []), f'{where}.allowed_networks')]
@@ -474,7 +477,11 @@ def _access(value: Any, where: str, tls: bool) -> Access:
     quality = _str(d.get('quality', 'wan'), f'{where}.quality')
     if quality not in BROWSER_QUALITIES:
         raise ConfigError(f'{where}.quality: expected one of {", ".join(BROWSER_QUALITIES)}')
-    return Access(enabled, nets, cert, key, mirror, sign_in, quality)
+    preset = _str(d.get('encoder_preset', 'superfast'), f'{where}.encoder_preset')
+    if preset not in ENCODER_PRESETS:
+        raise ConfigError(f'{where}.encoder_preset: expected one of {", ".join(ENCODER_PRESETS)}')
+    threads = _int(d.get('encoder_threads', 2), f'{where}.encoder_threads', 1, 16)
+    return Access(enabled, nets, cert, key, mirror, sign_in, quality, preset, threads)
 
 
 SIGN_IN_PATH_RE = re.compile(r'/[A-Za-z0-9._~/-]{0,200}')

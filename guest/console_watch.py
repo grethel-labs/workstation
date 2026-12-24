@@ -33,6 +33,13 @@ def decide(has_session: bool, lightdm_active: bool, lightdm_age: float, misses: 
     return False, misses
 
 
+def has_session(sessions: str, holder: str, state_of) -> bool:
+    """loginctl list-sessions output: a session of HOLDER on the seat that is not "closing" (a logged-out
+    session stays listed so while a leftover program runs)."""
+    return any(len(c) >= 4 and c[2:4] == [holder, 'seat0'] and state_of(c[0]) != 'closing'
+               for c in (ln.split() for ln in sessions.splitlines()))
+
+
 def _out(argv: list[str]) -> str:
     return subprocess.run(argv, capture_output=True, text=True, check=False).stdout
 
@@ -47,8 +54,8 @@ def main() -> int:
     stamp = _out(['systemctl', 'show', 'lightdm.service', '-p', 'ActiveEnterTimestampMonotonic', '--value']).strip()
     uptime = float(Path('/proc/uptime').read_text().split()[0])
     age = uptime - int(stamp) / 1e6 if stamp.isdigit() and int(stamp) > 0 else 0.0
-    has = any(c[2:4] == [holder, 'seat0'] for c in (ln.split() for ln in
-              _out(['loginctl', 'list-sessions', '--no-legend']).splitlines()) if len(c) >= 4)
+    has = has_session(_out(['loginctl', 'list-sessions', '--no-legend']), holder,
+                      lambda sid: _out(['loginctl', 'show-session', sid, '-p', 'State', '--value']).strip())
     state = Path(STATE)
     misses = int(state.read_text() or 0) if state.exists() else 0
     with open(LOCK, 'a') as lock:
