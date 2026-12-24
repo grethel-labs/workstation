@@ -48,7 +48,7 @@ SUNSHINE_UNIT = 'app-dev.lizardbyte.app.Sunshine.service'  # the package's user 
 PACKAGES = ('xfce4', 'xfce4-terminal', 'xfce4-goodies', 'dbus-x11', 'lightdm', 'lightdm-gtk-greeter', 'xserver-xorg-core',
             'xserver-xorg-input-libinput', 'mesa-utils', 'mesa-utils-bin', 'vulkan-tools', 'mesa-vulkan-drivers',
             'pipewire', 'pipewire-pulse', 'wireplumber', 'nftables', 'qemu-guest-agent', 'openssl', 'curl',
-            'ca-certificates', 'ssl-cert', 'git', 'rsync', 'acl', 'e2fsprogs', 'wmctrl')
+            'ca-certificates', 'ssl-cert', 'git', 'rsync', 'acl', 'e2fsprogs', 'wmctrl', 'x11-xserver-utils')
 PINS = {
     'kasmvnc': {
         'version': '1.5.2',
@@ -1769,24 +1769,46 @@ def setup_usbip(doc: dict) -> None:
     run(['modprobe', 'vhci-hcd'], check=False)
 
 
+def client_settings(quality: str) -> dict[str, str]:
+    fps, crf = STREAM_PROFILES[quality]
+    settings = {'video_quality': '10', 'video_stream_quality': str(crf), 'framerate': str(fps),
+                'framerate_image_mode': str(fps), 'framerate_streaming_mode': str(fps), 'gop': str(fps)}
+    if quality != 'mobile':
+        settings.update(max_video_resolution_x='1920', max_video_resolution_y='1080')
+    return settings
+
+
+def phone_manifest(assets: Path) -> str:
+    """"Add to home screen" then opens the desktop full screen; the icon is KasmVNC's own."""
+    icons = [{'src': f'./assets/{f.name}', 'sizes': '192x192', 'type': 'image/png'}
+             for f in sorted(assets.glob('*_192x192-*.png'))[:1]]
+    return json.dumps({'name': 'Workstation', 'short_name': 'Desktop', 'start_url': './', 'scope': './',
+                       'display': 'standalone', 'background_color': '#141418', 'theme_color': '#141418',
+                       'icons': icons}) + '\n'
+
+
 def setup_client_defaults(quality: str) -> bool:
     """Serve KasmVNC's page with the profile's defaults for the client's settings (once per profile
     in a browser, so what a person changes there stays). Returns True when a file changed."""
     source, copy = p(KASM_WWW), p(KASM_WWW_COPY)
     if quality == 'off' or not source.is_dir():
         return False
-    fps, crf = STREAM_PROFILES[quality]
     marker = f'{quality}-1'
-    settings = {'video_quality': '10', 'video_stream_quality': str(crf), 'framerate': str(fps),
-                'framerate_image_mode': str(fps), 'framerate_streaming_mode': str(fps), 'gop': str(fps)}
-    if quality != 'mobile':
-        settings.update(max_video_resolution_x='1920', max_video_resolution_y='1080')
+    settings = client_settings(quality)
     body = ','.join(f"{k}:'{v}'" for k, v in settings.items())
     script = (f"<script>(function(){{try{{var m='{marker}';if(localStorage.getItem('ws_stream_profile')===m)return;"
               f"var d={{{body}}};for(var k in d)localStorage.setItem(k,d[k]);localStorage.setItem('ws_stream_profile',m)}}"
               f"catch(e){{}}}})();</script>")
+    # phones only (the script itself decides): finger controls, and the mobile profile to start with
+    script += (f'<script>window.wsPhoneProfile={json.dumps(client_settings("mobile"))}</script>'
+               '<script src="./ws-phone.js"></script><link rel="stylesheet" href="./ws-phone.css">')
     copy.mkdir(parents=True, exist_ok=True)
     changed = False
+    own = {'ws-manifest.webmanifest': phone_manifest(source / 'assets')}
+    for name in ('ws-phone.js', 'ws-phone.css'):
+        own[name] = (Path(__file__).resolve().parent / 'phone' / name).read_text()
+    for name, content in own.items():
+        changed |= write(f'{KASM_WWW_COPY}/{name}', content)
     for entry in sorted(source.iterdir()):
         target = copy / entry.name
         if entry.name in ('index.html', 'vnc.html'):
@@ -1798,7 +1820,7 @@ def setup_client_defaults(quality: str) -> bool:
             target.symlink_to(f'{KASM_WWW}/{entry.name}')
             changed = True
     for stale in copy.iterdir():
-        if not (source / stale.name).exists():
+        if not (source / stale.name).exists() and stale.name not in own:
             stale.unlink()
             changed = True
     return changed
@@ -1814,6 +1836,7 @@ def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = F
     setup_client_defaults(quality)  # read per request: no restart needed
     httpd = f'server:\n  http:\n    httpd_directory: {KASM_WWW_COPY}\n' if quality != 'off' and p(KASM_WWW).is_dir() else ''
     run(['systemctl', 'daemon-reload'])
+    write('/usr/local/bin/ws-keys', (Path(__file__).resolve().parent / 'ws-keys').read_text(), 0o755)
     sessions = []
     browser_users = [u for u in users if u['browser']] if doc['browser']['enabled'] else []
     console = next((u for u in users if u.get('console')), None)
@@ -2242,6 +2265,9 @@ MIRROR_XSTARTUP = """#!/bin/sh
 # Browser view of the GPU console (KasmVNC): kasmxproxy copies display :0 into this one.
 # The console restarts (login, provisioning); the copy follows it.
 export XAUTHORITY="$HOME/.Xauthority"
+# Key codes are passed on, so both need the same key for each character (checked again: a session
+# that starts later, or a changed layout, drops them).
+while :; do ws-keys "$DISPLAY" :0; sleep 20; done &
 while :; do
     kasmxproxy -a :0 -v "$DISPLAY" -f 30
     sleep 2

@@ -55,6 +55,30 @@ H.264-Strom mit 60 fps kam auf der nachgebildeten WAN-Strecke nicht zuverlässig
 Strecke VPS → Labor durch den Tunnel: 26 ms RTT, kaum Schwankung (5 Pings). Das Labor zur
 öffentlichen Adresse des VPS schwankte stärker (25–81 ms).
 
+## Der Browser-Desktop am Handy
+
+Auf Geräten mit Touch-Bildschirm, deren kürzere Seite unter 600 Punkten liegt (Handys, nicht Tablets
+oder Rechner), schaltet die Seite von selbst um:
+
+- **Der Desktop behält seine Größe.** Das Handy stellt nichts um, auch nicht für Moonlight. Beim Öffnen
+  ist er mindestens halb so groß wie echt (lesbar); ein Finger verschiebt, zwei Finger auseinander oder
+  zusammen vergrößern und verkleinern, „Ganz“ zeigt alles. Eine noch nie von einem Rechner geöffnete
+  eigene Browser-Sitzung hat die KasmVNC-Voreinstellung 1024×768.
+- **Maus:** Tippen ist ein Klick, lange drücken oder mit zwei Fingern tippen ein Rechtsklick (auch Knopf
+  „Rechtsklick“), mit zwei Fingern schieben scrollt (auch Knopf „Scrollen“ für einen Finger), „Ziehen“
+  zieht mit gedrückter Taste (Fenster verschieben, Text markieren).
+- **Leiste unten:** Tastatur, Esc, Tab, Strg und Alt (rasten ein), Pfeile; „▾“ klappt sie weg. Die
+  KasmVNC-Leiste am linken Rand bleibt, ihre Knöpfe sind am Handy fingergroß.
+- **Stream:** beim ersten Mal das Profil `mobile`; was man danach im Zahnrad ändert, bleibt.
+- **„Desktop-Ansicht“** stellt die bisherige Bedienung wieder her und merkt sich das; „📱 Handy-Ansicht“
+  führt zurück.
+- **Vollbild:** „Zum Home-Bildschirm“ (Teilen-Menü) öffnet den Desktop ohne Adressleiste.
+- Mit `"quality": "off"` bleibt die KasmVNC-Seite unverändert, also ohne all das.
+
+**Umlaute:** Am gespiegelten Desktop (`one_desktop`, `mirror_console`) kommen ä ö ü Ä Ö Ü ß € § ° an
+(die Workstation belegt dafür freie Tasten). Andere Zeichen außerhalb der US-Belegung (é, ñ …) gehen
+dort verloren; an einer eigenen Browser-Sitzung kommen sie an.
+
 ## Besserer Client als der Browser
 
 Reihenfolge für Sie (Mac, iPhone, iPad): **Moonlight** für Spiele und Video, der Browser für
@@ -220,6 +244,9 @@ Wechsels während eines laufenden Streams, Speicherfrage eines Editors beim Wech
 - Ein echter Mac, ein iPhone oder iPad mit Moonlight, deren Dekoder, WLAN und Mobilfunk; der Mac-Browser
   zusammen mit `one_desktop`.
 - Die Moonlight-Oberfläche selbst bei einem Wechsel (getestet über die Befehlszeile).
+- Die Handy-Bedienung an einem **echten** iPhone oder Android-Gerät: Bildschirmtastatur, Autokorrektur,
+  Safe-Area, H.264 in Safari, „Zum Home-Bildschirm“. Geprüft ist sie nur in Chromium-Emulation und in
+  WebKit (Playwright, Linux).
 - Minecraft im Browser-Desktop (früher als schwarzes Fenster gemeldet): **nicht geprüft**, also nicht als
   gelöst anzusehen. Wer die Konsole hält, sieht mit `one_desktop` im Browser die Konsole mit ihrer GPU.
 - Ende-zu-Ende über Heimnetz → VPS → Tunnel → Gate-Caddy (nur die Teilstrecken und die Test-VM).
