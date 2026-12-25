@@ -1,6 +1,7 @@
 /* The browser desktop on a phone (installed by the workstation service). It runs before KasmVNC's client.
  * On a phone a finger pans and zooms the desktop and a bar offers the keys a phone lacks. With the mode
- * "format" the page also tells the workstation the phone's size, and the desktop takes that shape.
+ * "format" the page also tells the workstation the phone's size, the desktop takes that shape, and the
+ * finger works as on a phone: it scrolls, holding drags, and the bar has back, home, windows and close.
  * Computers and large tablets are left as they are. */
 (function () {
   'use strict';
@@ -17,8 +18,152 @@
     return canvas.width >= want.w && canvas.height >= want.h && Math.abs(canvas.width / canvas.height - want.w / want.h) < 0.02;
   }
   function formatQuery(css) { return css.w + 'x' + css.h; }
+  /* The gestures: a state machine without a browser. It gets the touches and the time and returns what to do.
+   * In the phone format a finger scrolls, and holding it first drags; else (controls) a finger moves the view. */
+  var HOLD_MS = 500;
+  // The desktop only knows wheel notches. One per this many desktop pixels of finger travel moves the content
+  // about as far as the finger (a notch is 240 pixels in Chrome at the phone's scaling); KasmVNC makes one
+  // notch of every WHEEL pixels of a wheel event.
+  var NOTCH = 200, WHEEL = 50;
+  var SLOP = 10, DOUBLE_MS = 350, DOUBLE_PX = 40, REST_MS = 80, FLING_MIN = 0.1, FRICTION_MS = 300;
+  function middle(p) { return { x: (p[0].x + p[1].x) / 2, y: (p[0].y + p[1].y) / 2 }; }
+  function apart(p) { return Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y); }
+  function far(a, b) { return Math.hypot(a.x - b.x, a.y - b.y) > SLOP; }
+
+  function coast(vx, vy, ms) { // one step of the momentum after a swipe (px per ms); null when it is over
+    if (Math.hypot(vx, vy) < 0.05) return null;
+    var keep = Math.exp(-ms / FRICTION_MS), way = FRICTION_MS * (1 - keep);
+    return { dx: vx * way, dy: vy * way, vx: vx * keep, vy: vy * keep };
+  }
+
+  function notches(size) { // finger travel -> whole notches; a little hysteresis against a trembling finger
+    var left = 0;
+    return function (d) {
+      left += d;
+      var n = Math.sign(left) * Math.max(0, Math.floor((Math.abs(left) - size * 0.6) / size) + 1);
+      left -= n * size;
+      return n || 0;
+    };
+  }
+
+  function swallowed() { // KasmVNC drops the first notch in a new direction: send one more
+    var way = 0;
+    return function (n) {
+      var now = Math.sign(n);
+      if (now && way && now !== way) n += now;
+      way = now || way;
+      return n;
+    };
+  }
+
+  function gestures() {
+    var g = null, tap = null; // the gesture in progress, the last tap
+
+    function speed(t) { // of the last tenth of a second; a finger that rested does not fling
+      var s = g.samples, last = s[s.length - 1];
+      if (t - last.t > REST_MS) return null;
+      var first = s.filter(function (e) { return last.t - e.t <= 100; })[0];
+      var ms = last.t - first.t;
+      if (!ms) return null;
+      var v = { x: (last.p.x - first.p.x) / ms, y: (last.p.y - first.p.y) / ms };
+      return Math.hypot(v.x, v.y) < FLING_MIN ? null : v;
+    }
+
+    function drop(out) { // end what holds a button or shows a mark
+      if (g.kind === 'drag') out.push(['up', g.last]);
+      if (g.kind === 'held') out.push(['unheld']);
+    }
+
+    function start(p, t, context, out) {
+      if (p.length === 1) {
+        if (context.flinging) out.push(['stop']);
+        g = { fingers: 1, context: context, start: p[0], last: p[0], samples: [{ t: t, p: p[0] }],
+          kind: context.flinging ? 'spent' : null };
+      } else if (p.length === 2 && g && g.fingers === 1) {
+        drop(out);
+        g = { fingers: 2, context: g.context, start: middle(p), last: middle(p), span: apart(p), startSpan: apart(p), kind: null };
+      }
+    }
+
+    function one(p, t, out) {
+      var c = g.context;
+      g.samples.push({ t: t, p: p });
+      if (g.samples.length > 20) g.samples.shift();
+      if (!g.kind && far(g.start, p)) {
+        g.kind = c.drag ? 'drag' : c.format || c.scroll ? 'scroll' : 'pan';
+        if (g.kind === 'drag') out.push(['down', g.start]);
+      } else if (g.kind === 'held' && c.format && far(g.start, p)) {
+        g.kind = 'drag';
+        out.push(['unheld'], ['down', g.start]);
+      }
+      if (g.kind === 'drag') out.push(['drag', p]);
+      else if (g.kind === 'scroll') out.push(['scroll', g.start, p.x - g.last.x, p.y - g.last.y]);
+      else if (g.kind === 'pan') out.push(['pan', p.x - g.last.x, p.y - g.last.y]);
+      else return; // still within the slop: the first scroll step counts from the start
+      g.last = p;
+    }
+
+    function both(p, out) {
+      var m = middle(p), span = apart(p);
+      if (!g.kind) {
+        if (Math.abs(span - g.startSpan) > 30) g.kind = 'pinch';
+        else if (far(g.start, m)) g.kind = g.context.format && g.context.zoomed ? 'move' : 'scroll';
+      }
+      if (!g.kind) return;
+      if (g.kind === 'pinch') out.push(['zoom', span / g.span, m], ['pan', m.x - g.last.x, m.y - g.last.y]);
+      else if (g.kind === 'move') out.push(['pan', m.x - g.last.x, m.y - g.last.y]);
+      else out.push(['scroll', g.start, m.x - g.last.x, m.y - g.last.y]);
+      g.span = span;
+      g.last = m;
+    }
+
+    function click(t, button, out) {
+      var p = g.start;
+      if (button === 0 && tap && t - tap.t < DOUBLE_MS && Math.hypot(p.x - tap.p.x, p.y - tap.p.y) < DOUBLE_PX) p = tap.p;
+      tap = button === 0 ? { t: t, p: p } : null;
+      out.push(['click', p, button]);
+    }
+
+    function end(cancelled, t, out) {
+      if (g.kind === 'drag') out.push(['up', g.last]);
+      else if (g.kind === 'held' && g.context.format) {
+        out.push(['unheld']);
+        if (!cancelled) click(t, 2, out);
+      } else if (cancelled) return;
+      else if (!g.kind) click(t, g.fingers === 2 || g.context.right ? 2 : 0, out);
+      else if (g.kind === 'pinch') out.push(['snap']);
+      else if (g.kind === 'scroll' && g.fingers === 1 && g.context.format) {
+        var v = speed(t);
+        if (v) out.push(['fling', g.start, v.x, v.y]);
+      }
+    }
+
+    return {
+      touch: function (type, p, t, context) {
+        var out = [];
+        if (type === 'start') start(p, t, context || {}, out);
+        else if (!g) return out;
+        else if (type === 'move') {
+          if (g.fingers === 1 && p.length === 1) one(p[0], t, out);
+          else if (g.fingers === 2 && p.length === 2) both(p, out);
+        } else if (type === 'hold') {
+          if (g.fingers === 1 && !g.kind) {
+            g.kind = 'held';
+            if (g.context.format) out.push(['held', g.start]);
+            else click(t, 2, out);
+          }
+        } else if (!p.length) { // end or cancel: once the last finger is gone
+          end(type === 'cancel', t, out);
+          g = null;
+        }
+        return out;
+      }
+    };
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { formatSize: formatSize, formatActive: formatActive, formatQuery: formatQuery };
+    module.exports = { formatSize: formatSize, formatActive: formatActive, formatQuery: formatQuery,
+      gestures: gestures, coast: coast, notches: notches, swallowed: swallowed };
     return;
   }
 
@@ -216,79 +361,98 @@
       return Array.prototype.map.call(touches, function (t) { return { x: t.clientX, y: t.clientY }; });
     }
 
-    function middle(p) { return { x: (p[0].x + p[1].x) / 2, y: (p[0].y + p[1].y) / 2 }; }
-    function apart(p) { return Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y); }
-    function far(a, b) { return Math.hypot(a.x - b.x, a.y - b.y) > 10; }
+    var rec = gestures();
+    var holding, flight = null; // the hold timer, the momentum after a swipe
+    var mark = document.createElement('div'); // shows that a held finger now drags or right clicks
+    mark.id = 'ws-held';
 
-    var g = null; // the gesture in progress
     function arm(name, on) {
       armed[name] = on;
       var b = bar.querySelector('[data-mode="' + name + '"]');
       if (b) b.classList.toggle('ws-on', on);
     }
 
-    function rightClick(p) {
-      click(p, 2);
-      arm('right', false);
-      if (navigator.vibrate) navigator.vibrate(30);
+    var across = notches(NOTCH), along = notches(NOTCH);
+    var turnX = swallowed(), turnY = swallowed();
+
+    function scroll(at, dx, dy) { // the content follows the finger
+      var c = canvas();
+      mouse('mousemove', at, 0, 0); // the wheel turns where the pointer is, not where the event says
+      if (!formatted || !c) { wheel(at, -dx * 2, -dy * 2); return; }
+      var k = c.width / c.clientWidth; // page pixels -> desktop pixels
+      var x = turnX(across(-dx * k)), y = turnY(along(-dy * k));
+      if (x || y) wheel(at, x * WHEEL, y * WHEEL);
     }
 
-    pad.addEventListener('touchstart', function (e) {
-      e.preventDefault();
-      var p = points(e.touches);
-      if (p.length === 1) {
-        g = { fingers: 1, start: p[0], last: p[0], kind: null };
-        var mine = g;
-        g.hold = setTimeout(function () {
-          if (g === mine && !g.kind) { g.kind = 'held'; rightClick(g.start); }
-        }, 500);
-      } else if (p.length === 2 && g) {
-        clearTimeout(g.hold);
-        if (g.kind === 'drag') mouse('mouseup', g.last, 0, 0);
-        g = { fingers: 2, start: middle(p), last: middle(p), span: apart(p), startSpan: apart(p), kind: null };
-      }
-    }, { passive: false });
-
-    pad.addEventListener('touchmove', function (e) {
-      e.preventDefault();
-      var p = points(e.touches);
-      if (!g) return;
-      if (g.fingers === 1 && p.length === 1) {
-        if (!g.kind && far(g.start, p[0])) {
-          clearTimeout(g.hold);
-          g.kind = armed.drag ? 'drag' : armed.scroll ? 'scroll' : 'pan';
-          if (g.kind === 'drag') { mouse('mousemove', g.start, 0, 0); mouse('mousedown', g.start, 0, 1); }
-        }
-        if (g.kind === 'drag') mouse('mousemove', p[0], 0, 1);
-        else if (g.kind === 'scroll') wheel(g.start, (g.last.x - p[0].x) * 2, (g.last.y - p[0].y) * 2);
-        else if (g.kind === 'pan') pan(p[0].x - g.last.x, p[0].y - g.last.y);
-        g.last = p[0];
-      } else if (g.fingers === 2 && p.length === 2) {
-        var m = middle(p), span = apart(p);
-        if (!g.kind) {
-          if (Math.abs(span - g.startSpan) > 30) g.kind = 'pinch';
-          else if (far(g.start, m)) g.kind = 'scroll';
-        }
-        if (g.kind === 'pinch') { zoom(span / g.span, m.x, m.y); pan(m.x - g.last.x, m.y - g.last.y); }
-        else if (g.kind === 'scroll') wheel(g.start, (g.last.x - m.x) * 2, (g.last.y - m.y) * 2);
-        g.span = span;
-        g.last = m;
-      }
-    }, { passive: false });
-
-    function end(e) {
-      e.preventDefault();
-      if (!g || e.touches.length) return;
-      clearTimeout(g.hold);
-      if (e.type === 'touchend' && !g.kind) {
-        if (g.fingers === 2 || armed.right) rightClick(g.start);
-        else click(g.start, 0);
-      }
-      if (g.kind === 'drag') mouse('mouseup', g.last, 0, 0);
-      g = null;
+    function stop() {
+      if (flight) cancelAnimationFrame(flight);
+      flight = null;
     }
-    pad.addEventListener('touchend', end, { passive: false });
-    pad.addEventListener('touchcancel', end, { passive: false });
+
+    function fling(at, vx, vy) {
+      var before = performance.now();
+      (function frame() {
+        flight = requestAnimationFrame(function (now) {
+          var step = coast(vx, vy, Math.min(50, Math.max(0, now - before)));
+          if (!step) { flight = null; return; }
+          before = now;
+          vx = step.vx;
+          vy = step.vy;
+          scroll(at, step.dx, step.dy);
+          frame();
+        });
+      })();
+    }
+
+    var does = {
+      stop: stop,
+      fling: fling,
+      scroll: scroll,
+      pan: pan,
+      zoom: function (factor, at) { zoom(factor, at.x, at.y); },
+      snap: function () { // pinched nearly all the way out: the whole desktop, and it stays fitted
+        if (!formatted || view.scale > fitScale() * 1.15) return;
+        view.manual = false;
+        view.scale = fitScale();
+        place();
+      },
+      click: function (at, button) {
+        click(at, button);
+        if (button !== 2) return;
+        arm('right', false);
+        if (navigator.vibrate) navigator.vibrate(30);
+      },
+      down: function (at) { mouse('mousemove', at, 0, 0); mouse('mousedown', at, 0, 1); },
+      drag: function (at) { mouse('mousemove', at, 0, 1); },
+      up: function (at) { mouse('mouseup', at, 0, 0); },
+      held: function (at) {
+        mark.style.left = at.x + 'px';
+        mark.style.top = at.y + 'px';
+        mark.classList.add('ws-on');
+        if (navigator.vibrate) navigator.vibrate(30); // not on iOS: hence the mark
+      },
+      unheld: function () { mark.classList.remove('ws-on'); }
+    };
+
+    function touch(type, e) {
+      e.preventDefault();
+      var p = e.touches ? points(e.touches) : [];
+      if (type !== 'move') clearTimeout(holding); // the state machine ignores a hold that is too late
+      if (type === 'start') {
+        release();
+        if (!flight) { across = notches(NOTCH); along = notches(NOTCH); }
+        if (p.length === 1) holding = setTimeout(function () { run(rec.touch('hold', [], performance.now())); }, HOLD_MS);
+      }
+      run(rec.touch(type, p, performance.now(), type === 'start' ? {
+        format: formatted, drag: armed.drag, scroll: armed.scroll, right: armed.right,
+        zoomed: view.scale > fitScale() * 1.02, flinging: !!flight } : undefined));
+    }
+
+    function run(steps) { steps.forEach(function (a) { does[a[0]].apply(null, a.slice(1)); }); }
+
+    ['start', 'move', 'end', 'cancel'].forEach(function (type) {
+      pad.addEventListener('touch' + type, function (e) { touch(type, e); }, { passive: false });
+    });
 
     /* the bar */
     function press(id) {
@@ -296,11 +460,51 @@
       if (b) b.click();
     }
 
-    function key(name) {
-      var target = document.getElementById('noVNC_keyboardinput');
-      ['keydown', 'keyup'].forEach(function (type) {
-        target.dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, key: name, code: name }));
-      });
+    var SHIFT = ['ShiftLeft', 'Shift'], TAB = ['Tab', 'Tab'];
+    var ALT = 'noVNC_toggle_alt_button', CTRL = 'noVNC_toggle_ctrl_button';
+
+    function send(type, k) {
+      document.getElementById('noVNC_keyboardinput').dispatchEvent(
+        new KeyboardEvent(type, { bubbles: true, cancelable: true, code: k[0], key: k[1] }));
+    }
+
+    // Alt and Ctrl go through KasmVNC's own switches: typed keys it would turn into a Mac's on an iPhone.
+    function hold(id) { // press it unless the person already holds it; returns how to let it go again
+      var b = document.getElementById(id);
+      if (!b || b.classList.contains('noVNC_selected')) return function () {};
+      b.click();
+      return function () { if (b.classList.contains('noVNC_selected')) b.click(); };
+    }
+
+    function chord(modifiers, key) {
+      release();
+      var up = modifiers.map(hold);
+      send('keydown', key);
+      send('keyup', key);
+      // KasmVNC queues typed keys but sends its switches at once: let go after the key went out
+      setTimeout(function () { up.reverse().forEach(function (let_go) { let_go(); }); }, 120);
+    }
+
+    var switching = null, letGo; // Alt stays down for a moment: the window list stays open, each tap goes on
+    function release() {
+      if (switching === null) return;
+      clearTimeout(switching);
+      switching = null;
+      letGo();
+    }
+
+    function switchWindow(back) {
+      if (switching === null) letGo = hold(ALT);
+      else clearTimeout(switching);
+      if (back) send('keydown', SHIFT);
+      send('keydown', TAB);
+      send('keyup', TAB);
+      if (back) send('keyup', SHIFT);
+      switching = setTimeout(release, 1200);
+    }
+
+    function phoneKey(label, title, action) {
+      button(bar, label, title, action).classList.add('ws-key', 'ws-shape');
     }
 
     function sticky(label, title, id) {
@@ -313,7 +517,7 @@
     function mode(label, title, name) {
       var b = button(bar, label, title, function () { arm(name, !armed[name]); });
       b.dataset.mode = name;
-      if (name !== 'right') b.classList.add('ws-more');
+      b.classList.add('ws-more');
     }
 
     button(bar, '▾', text('Leiste ein- und ausklappen', 'Show or hide the bar'), function (b) {
@@ -328,13 +532,18 @@
       if (!open) return;
       input.addEventListener('blur', function () { b.classList.remove('ws-on'); }, { once: true });
       input.focus(); // inside the tap, or the phone shows no keyboard
-    });
-    button(bar, 'Esc', 'Esc', function () { press('noVNC_send_esc_button'); });
-    button(bar, 'Tab', 'Tab', function () { press('noVNC_send_tab_button'); });
+    }).classList.add('ws-key');
+    // the phone's keys, with Xfce's own shortcuts
+    phoneKey(text('‹ Zurück', '‹ Back'), text('Zurück (Alt+Links)', 'Back (Alt+Left)'), function () { chord([ALT], ['ArrowLeft', 'ArrowLeft']); });
+    phoneKey('⌂ Home', text('Desktop zeigen', 'Show the desktop'), function () { chord([CTRL, ALT], ['KeyD', 'd']); });
+    phoneKey(text('❐ Fenster', '❐ Windows'), text('Nächstes Fenster', 'Next window'), function () { switchWindow(false); });
+    phoneKey(text('✕ Schließen', '✕ Close'), text('Fenster schließen', 'Close the window'), function () { chord([ALT], ['F4', 'F4']); });
+    button(bar, 'Esc', 'Esc', function () { press('noVNC_send_esc_button'); }).classList.add('ws-more');
+    button(bar, 'Tab', 'Tab', function () { press('noVNC_send_tab_button'); }).classList.add('ws-more');
     sticky(text('Strg', 'Ctrl'), text('Strg halten', 'Hold Ctrl'), 'noVNC_toggle_ctrl_button');
     sticky('Alt', text('Alt halten', 'Hold Alt'), 'noVNC_toggle_alt_button');
     [['←', 'ArrowLeft'], ['↑', 'ArrowUp'], ['↓', 'ArrowDown'], ['→', 'ArrowRight']].forEach(function (a) {
-      button(bar, a[0], a[1], function () { key(a[1]); }).classList.add('ws-more');
+      button(bar, a[0], a[1], function () { chord([], [a[1], a[1]]); }).classList.add('ws-more');
     });
     mode(text('Rechtsklick', 'Right'), text('Nächstes Tippen ist ein Rechtsklick', 'The next tap is a right click'), 'right');
     mode(text('Scrollen', 'Scroll'), text('Ein Finger scrollt', 'One finger scrolls'), 'scroll');
@@ -353,7 +562,23 @@
     button(bar, text('Desktop-Ansicht', 'Desktop view'), text('Ohne Handy-Bedienung', 'Without the phone controls'), desktopView)
       .classList.add('ws-more');
 
+    var swipe = null;
+    bar.addEventListener('touchstart', function (e) {
+      stop(); // a key ends the momentum
+      swipe = formatted && e.touches.length === 1 ? points(e.touches)[0] : null;
+    }, { passive: true });
+    bar.addEventListener('touchend', function (e) {
+      if (!swipe) return;
+      var p = points(e.changedTouches)[0], dx = p.x - swipe.x;
+      if (Math.abs(dx) > 60 && Math.abs(p.y - swipe.y) < 30) {
+        e.preventDefault(); // not a tap on the button under the finger
+        switchWindow(dx < 0);
+      }
+      swipe = null;
+    }, { passive: false });
+
     document.body.appendChild(pad);
+    document.body.appendChild(mark);
     document.body.appendChild(bar);
     window.addEventListener('orientationchange', function () { view.manual = false; });
     if (window.visualViewport) window.visualViewport.addEventListener('resize', layout);
