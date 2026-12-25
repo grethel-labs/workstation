@@ -1478,7 +1478,7 @@ def install_lib() -> bool:
     for name, mode in (('provision.py', 0o644), ('bundles.py', 0o644), ('apps.py', 0o644), ('volumes.py', 0o644),
                        ('console_watch.py', 0o755), ('desktop_watch.py', 0o755),
                        ('phone_format.py', 0o755), ('phone_watch.py', 0o644), ('tvhome.py', 0o755), ('mood.py', 0o644), ('moods.json', 0o644), ('ambilight.py', 0o755),
-                       ('retro_desktop.py', 0o755), ('dock.py', 0o755), ('tvcec.py', 0o755), ('tvhome/index.html', 0o644)):
+                       ('retro_desktop.py', 0o755), ('dock.py', 0o755), ('phone_home.py', 0o755), ('tvcec.py', 0o755), ('tvhome/index.html', 0o644)):
         changed |= write(f'{LIB}/{name}', (here / name).read_text(), mode)
     for f in sorted((here / 'themes').rglob('*')):   # the theme package (code and manifests)
         if f.is_file() and '__pycache__' not in f.parts:

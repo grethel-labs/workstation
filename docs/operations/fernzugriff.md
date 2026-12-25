@@ -92,13 +92,24 @@ hineinpassen; die Seite zeigt ihn ganz, auf schmalen Handys also verkleinert (kl
 zoomen). Braucht ein geöffnetes Fenster mehr (seine Mindestgröße), wächst der Desktop in derselben Form, bis
 höchstens 1400 Punkte je Seite; kleiner wird er erst wieder beim nächsten Umstellen (z. B. Drehen).
 
-- **Was sich ändert:** Bildschirmgröße, Skalierung und Mauszeiger; vorhandene Fenster werden maximiert; die
-  obere Leiste zeigt Menü, Fenstermenü (statt Taskliste und Arbeitsflächen), Infobereich, Uhr, Abmelden; das
-  Dock wird so klein wie nötig und bleibt immer sichtbar. Die Finger und die Tastenleiste arbeiten wie
-  am Handy (unten).
+- **Startseite:** statt des Desktops große Kacheln, eine je Starter des Docks, dazu „Alle Apps“, Uhr und
+  Abmelden. Sie folgt dem Theme (ohne Theme: die Farben des Systems). „Home“ holt sie, dort nochmal „Home“
+  führt zurück zu den Programmen.
+- **Programme** füllen das Bild, ohne Titelleiste. „Fenster“ zeigt die offenen als Karten mit Symbol und Titel
+  (antippen: nach vorn; „Schließen“ auf der Karte).
+- **Von der Startseite gestartete Programme** gehören der Sitzung der Person, nicht dem Dienst: ein Neustart
+  des Wächters oder ein `apply` beendet sie nicht. Die Startseite läuft als Dienst im systemd-Benutzermanager
+  (für Browser-Personen ist „lingering“ an); ohne ihn gibt es keine Startseite, nur den Desktop, und das
+  Journal sagt es.
+- **Was sich ändert:** Bildschirmgröße, Skalierung und Mauszeiger; vorhandene Fenster werden maximiert; das
+  Dock ist ausgeblendet; die obere Leiste (Menü, Fenstermenü statt Taskliste und Arbeitsflächen, Infobereich
+  mit Netz, Ton und Benachrichtigungen, Uhr, Abmelden) verschwindet unter Programmen und steht auf der
+  Startseite oben. Die Finger und die Tastenleiste arbeiten wie am Handy (unten).
+- **KasmVNC-Griff:** am linken Rand ausgeblendet; „Mehr“ → „Anzeige“ holt ihn.
 - **Zurück:** sobald die Seite an einem Rechner (oder Tablet) geöffnet wird, „Desktop-Ansicht“ gewählt wird
-  oder ein Moonlight-Stream startet. Alles Geänderte wird vorher gesichert und genau zurückgestellt, das
-  dauert wenige Sekunden. Der Mauszeiger wird dabei auch in schon laufenden Programmen wieder normal groß; steht
+  oder ein Moonlight-Stream startet. Startseite und Karten werden als Erstes beendet; alles Geänderte wird
+  vorher gesichert und genau zurückgestellt, das dauert wenige Sekunden. Das gilt auch, wenn der Wächter
+  gerade nicht lief: er liest beim Start nach, was seitdem gewünscht wurde. Der Mauszeiger wird dabei auch in schon laufenden Programmen wieder normal groß; steht
   die Größe auf dem Standard (0), sagt das Zurückstellen ihnen kurz 24 und setzt dann wieder 0. Ein Fenster, das es schon vorher gab, bekommt seinen alten Platz und seine alte
   Größe (maximierte bleiben maximiert). Ein Fenster, das erst am Handy dazukam oder nicht mehr auf den
   Bildschirm passt, erscheint mit zwei Dritteln der Arbeitsfläche in der Mitte, weitere jeweils etwas
@@ -110,7 +121,7 @@ höchstens 1400 Punkte je Seite; kleiner wird er erst wieder beim nächsten Umst
 - **Grenzen:** Braucht ein Programm mehr als den größten Handy-Desktop, ragt sein Fenster hinaus und muss
   auf der Seite verschoben werden. Nur Programmfenster werden maximiert;
   offene Dialoge werden in den Bildschirm geschoben (ein Dialog, der größer als der Bildschirm ist, ragt
-  hinaus). Die Widgets eines Themes sind für den großen Bildschirm gebaut.
+  hinaus). Die Widgets eines Themes sind für den großen Bildschirm gebaut; die Startseite deckt sie ab.
 - **Nicht möglich:** mit `session: tv` (das TV-Bild behält seine Größe) und mit `quality: off`.
 
 **Gesten im Handy-Format:**
@@ -129,10 +140,10 @@ höchstens 1400 Punkte je Seite; kleiner wird er erst wieder beim nächsten Umst
 
 Gesten vom Bildschirmrand gibt es nicht; die gehören iOS und Safari.
 
-**Leiste im Handy-Format:** Tastatur, **Zurück** (Alt+Links), **Home** (Desktop zeigen, nochmal tippen holt die
-Fenster zurück; Strg+Alt+D), **Fenster** (Alt+Tab; kurz danach nochmal tippen geht weiter), **Schließen**
+**Leiste im Handy-Format:** Tastatur, **Zurück** (Alt+Links), **Home** (Startseite, nochmal tippen holt die
+Programme zurück; Strg+Alt+H), **Fenster** (Karten; Strg+Alt+S), **Schließen**
 (das Programmfenster vorn, nie den Desktop: Strg+Alt+W, nur im Handy-Format belegt) und „Mehr“ mit Esc, Tab, Strg, Alt, Pfeilen, Rechtsklick, Scrollen, Ziehen, Zoom und
-„Desktop-Ansicht“. Zurück, Home und Fenster sind die Tastenkürzel von Xfce; wer sie ändert, ändert auch diese Tasten.
+„Anzeige“ und „Desktop-Ansicht“. Strg+Alt+H, S und W sind nur im Handy-Format belegt.
 
 Das Scrollen geht in Rasten des Mausrads (mehr kennt der Desktop nicht): in Chrome springt der Inhalt je
 Raste um etwa ein Siebtel der Bildschirmhöhe.
@@ -316,6 +327,13 @@ Zurück an den Rechner und „Schließen“, live auf der Test-VM: ein kleines F
 genau zurück, ein am Handy geöffnetes Terminal erscheint in der Mitte, nach etwa 2 Sekunden ist alles da;
 „Schließen“ auf dem leeren Desktop tut nichts (Theme `retro-space`; der Abmelde-Dialog des Xfce-Desktops ist
 nur per Test abgedeckt).
+
+Startseite und Karten, live auf der Test-VM in Chromium (als iPhone), Theme `retro-space` und ohne Theme:
+Kacheln, „Alle Apps“ mit Wischen, Programm starten, Karten wechseln und schließen, „Home“, Drehen; zurück
+durch eine Rechner-Seite, „Desktop-Ansicht“ und den Befehl, den ein Moonlight-Start ausführt; Wächter mitten
+im Umstellen beendet, Anmeldung am Rechner, Wächter wieder gestartet; von der Startseite gestartete Programme
+laufen über Wächter-Neustart, zweites `apply` und die Rückkehr weiter (Konsole und eigene Browser-Sitzung). Abmelden von der Startseite ist nicht
+ausprobiert.
 
 ## Nicht getestet
 

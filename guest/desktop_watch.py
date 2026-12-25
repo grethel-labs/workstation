@@ -7,6 +7,7 @@ browser.phone: format the same log carries the phone's wishes (phone_watch.py).
 """
 from __future__ import annotations
 
+import json
 import sys
 import time
 from pathlib import Path
@@ -18,6 +19,7 @@ import provision  # noqa: E402
 
 USERS = '/etc/workstation/console-users'
 TAKEOVER = '/etc/workstation/browser-takes-console'  # one_desktop
+OFFSETS = '/run/workstation-watch-offsets.json'  # how far each web log was read
 POLL = 1.0
 
 
@@ -51,28 +53,58 @@ def scan(offsets: dict[Path, int], names: list[str]) -> list[tuple[str, str]]:
     return found
 
 
+def load_offsets() -> dict[Path, int]:
+    try:
+        return {Path(k): int(v) for k, v in json.loads(Path(OFFSETS).read_text()).items()}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def save_offsets(offsets: dict[Path, int]) -> None:
+    Path(OFFSETS).write_text(json.dumps({str(k): v for k, v in offsets.items()}))
+
+
+def wishes(lines: list[tuple[str, str]]) -> list[tuple[str, object]]:
+    return [(n, v) for n, line in lines if (v := phone_format.parse_request(line)) is not None]
+
+
+def start(phones, names: list[str]) -> dict[Path, int]:
+    """Where to read the logs from. Old logins are no news; but what phones and computers asked for since the
+    last read (the watcher died or was restarted) still counts: a computer must not stay in the phone's format."""
+    offsets = load_offsets() if phones else {}
+    known = bool(offsets)
+    missed = scan(offsets, names)  # without saved places: from the end
+    if phones:
+        if known:
+            phones.tick(names, wishes(missed))
+        save_offsets(offsets)
+    return offsets
+
+
 def logins(lines: list[tuple[str, str]], takers: list[str]) -> list[str]:
     """Who of the console holders opened their desktop."""
     return list(dict.fromkeys(n for n, line in lines if n in takers and provision.is_browser_login(line)))
 
 
 def main() -> int:
-    offsets: dict[Path, int] = {}
     phones = phone_watch.Watcher() if Path(phone_watch.ENABLED).exists() else None
     take = Path(TAKEOVER).exists()
 
     def everyone() -> list[str]:
         return browser_users() if phones else holders()
 
-    scan(offsets, everyone())  # start at the end: old logins are no news
+    offsets = start(phones, everyone())
     while True:
         time.sleep(POLL)
         names = everyone()
+        before = dict(offsets)
         lines = scan(offsets, names)
         for name in logins(lines, holders() if take else []):
             provision.browser_login(name)
         if phones:
-            phones.tick(names, [(n, v) for n, line in lines if (v := phone_format.parse_request(line)) is not None])
+            phones.tick(names, wishes(lines))
+            if offsets != before:
+                save_offsets(offsets)
 
 
 if __name__ == '__main__':

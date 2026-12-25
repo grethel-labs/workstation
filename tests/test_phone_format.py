@@ -14,6 +14,7 @@ spec = importlib.util.spec_from_file_location('phone_format', GUEST / 'phone_for
 phone = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(phone)
 import phone_watch  # noqa: E402
+import desktop_watch  # noqa: E402
 
 
 def line(path, status=200):
@@ -52,14 +53,66 @@ class Sizes(unittest.TestCase):
         self.assertIsNone(phone.format_size(10, 660))
         self.assertIsNone(phone.format_size(393, 9999))
 
-    def test_the_dock_fits_the_width(self):
-        self.assertEqual(phone.dock_size(390, 9, 48), 39)
-        self.assertEqual(phone.dock_size(1000, 3, 48), 48)
-        self.assertEqual(phone.dock_size(320, 16, 48), 20)
-
     def test_top_panel_keeps_what_has_no_other_way_and_gets_a_window_menu(self):
         types = {1: 'applicationsmenu', 2: 'tasklist', 3: 'separator', 4: 'pager', 6: 'systray', 8: 'clock', 10: 'actions'}
         self.assertEqual(phone.top_ids([1, 2, 3, 4, 6, 8, 10], types, {3}, 99), [1, 99, 3, 6, 8, 10])
+
+
+class OwnProcesses(unittest.TestCase):
+    """The start page and what is started from it never belong to the desktop watch: its restart kills all
+    that does."""
+
+    def setUp(self):
+        for patch in (mock.patch.object(phone, 'out', return_value=''),
+                      mock.patch.dict(phone.os.environ, {'DISPLAY': ':11', 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/tmp/s'})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_the_start_page_is_a_service_of_the_persons_manager(self):
+        manager = {'XDG_RUNTIME_DIR': '/run/user/1', 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/1/bus'}
+        with mock.patch.object(phone, 'manager_env', return_value=manager), \
+                mock.patch.object(phone.subprocess, 'run') as run, mock.patch.object(phone.subprocess, 'Popen') as popen:
+            run.return_value.returncode = 0
+            phone.start_home(':11')
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[:2], ['systemd-run', '--user'])
+        self.assertIn('--unit=ws-phone-home-11', argv)
+        self.assertEqual(run.call_args.kwargs['env']['XDG_RUNTIME_DIR'], '/run/user/1')
+        popen.assert_not_called()
+
+    def test_without_a_manager_there_is_no_start_page_and_it_says_so(self):
+        with mock.patch.object(phone, 'manager_env', return_value=None), \
+                mock.patch.object(phone.subprocess, 'run') as run, mock.patch.object(phone.subprocess, 'Popen') as popen, \
+                mock.patch.object(phone.sys, 'stderr') as err:
+            phone.start_home(':11')
+        run.assert_not_called()
+        popen.assert_not_called()
+        self.assertIn('start page did not start', ''.join(c.args[0] for c in err.write.call_args_list))
+
+    def test_a_program_gets_a_scope_of_its_own_and_keeps_the_sessions_bus(self):
+        manager = {'XDG_RUNTIME_DIR': '/run/user/1', 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/1/bus'}
+        with mock.patch.object(phone, 'manager_env', return_value=manager):
+            argv = phone.program_command(['gio', 'launch', '/a.desktop'])
+        self.assertIn('--scope', argv)
+        self.assertEqual(argv[-4:], ['DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/s', 'gio', 'launch', '/a.desktop'][-4:])
+
+    def test_the_windows_key_without_a_start_page_goes_to_the_next_window(self):
+        asked = []
+
+        def out(argv):
+            asked.append(argv)
+            return '_NET_ACTIVE_WINDOW(WINDOW): window id # 0x1, 0x0' if '_NET_ACTIVE_WINDOW' in argv else ''
+
+        with mock.patch.object(phone, 'out', out), mock.patch.object(phone, 'windows', return_value=['0x00000001', '0x00000002']):
+            phone.cards()
+        self.assertEqual(asked[-1], ['wmctrl', '-i', '-a', '0x00000002'])
+
+
+class HomeKey(unittest.TestCase):
+    def test_home_leads_to_the_start_page_and_from_there_back(self):
+        self.assertEqual(phone.home_steps(False, True), ['on'])
+        self.assertEqual(phone.home_steps(True, True), ['off', 'on'])  # a program opened from the start page
+        self.assertEqual(phone.home_steps(True, False), ['off'])
 
 
 class Requests(unittest.TestCase):
@@ -82,12 +135,16 @@ class SetAndRestore(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.xf = {('xfce4-panel', '/panels/panel-2/size'): '48', ('xfwm4', '/general/theme'): 'Default',
                    ('xsettings', '/Gtk/CursorThemeSize'): '32',
-                   ('xfce4-panel', '/panels/panel-2/autohide-behavior'): '1'}
+                   ('xfce4-panel', '/panels/panel-2/autohide-behavior'): '1',
+                   ('xfwm4', '/general/titleless_maximize'): 'false'}
+        self.homes = []  # the start page's process: 'start' / 'stop'
+        self.later = []  # panel settings to be said again
         self.size = {':0': '1920x1080'}
         self.ready = True
         self.ids = []
         plan = {'top': {'panel': 1, 'ids': [1, 2], 'menu': 9, 'added': True, 'phone': [1, 9]},
-                'dock': {'panel': 2, 'size': '48', 'autohide': '1', 'launchers': 9}}
+                'dock': {'panel': 2, 'size': '48', 'autohide': '1'}}
+        self.xf[('xfce4-panel', '/panels/panel-1/size')] = '28'
         for patch in (mock.patch.object(phone.Path, 'home', return_value=Path(tmp.name)),
                       mock.patch.dict(phone.os.environ, {'DISPLAY': ':0.0'}),
                       mock.patch.object(phone, 'screen', lambda d: ('Virtual-1', self.size[d])),
@@ -97,6 +154,9 @@ class SetAndRestore(unittest.TestCase):
                       mock.patch.object(phone, 'put_ids', lambda prop, ids: self.ids.append(ids)),
                       mock.patch.object(phone, 'out', return_value=''),
                       mock.patch.object(phone, 'restart_panel'),
+                      mock.patch.object(phone, 'start_home', lambda d: self.homes.append('start')),
+                      mock.patch.object(phone, 'stop_home', lambda d: self.homes.append('stop')),
+                      mock.patch.object(phone, 'put_panels_later', lambda sizes: self.later.append(sizes)),
                       mock.patch.object(phone.time, 'sleep'),
                       mock.patch.object(phone, 'panel_running', lambda: self.ready),
                       mock.patch.object(phone, 'session_ready', lambda: self.ready),
@@ -121,13 +181,60 @@ class SetAndRestore(unittest.TestCase):
         self.assertEqual(phone.apply((393, 660), None), 0)
         self.assertEqual(self.size[':0'], '1080x1814')
         self.assertEqual(self.xf[('xsettings', '/Gdk/WindowScalingFactor')], '2')
-        self.assertEqual(self.xf[('xfce4-panel', '/panels/panel-2/size')], '48')
-        self.assertEqual(self.xf[('xfce4-panel', '/panels/panel-2/autohide-behavior')], '0')
+        # programs fill the picture: no title bar, the panel hides under them; the dock is left alone
+        self.assertEqual(self.xf[('xfwm4', '/general/titleless_maximize')], 'true')
+        self.assertEqual(self.xf[('xfce4-panel', '/panels/panel-1/autohide-behavior')], '1')
+        self.assertEqual(self.xf[('xfce4-panel', '/panels/panel-2/autohide-behavior')], '1')
+        self.xf[('xfce4-panel', '/panels/panel-2/size')] = '49'  # a panel restart moved it
+        self.assertEqual(self.homes, ['start'])
         self.assertEqual(phone.apply((844, 320), None), 0)  # turned: the first state stays the one to go back to
         self.assertEqual(phone.restore(), 0)
         self.assertEqual(self.size[':0'], '1920x1080')
         self.assertEqual(self.xf, before)
         self.assertEqual(self.ids[-1], [1, 2])
+        self.assertEqual(self.homes, ['start', 'start', 'stop'])
+
+    def test_panel_sizes_are_said_again_later_without_waiting(self):
+        phone.apply((393, 660), None)
+        phone.restore()
+        self.assertIn([2, 'size', '48'], self.later[-1])
+        self.xf[('xfce4-panel', '/panels/panel-2/size')] = '49'
+        with mock.patch.object(phone, 'locked', lambda: phone.contextlib.nullcontext()):
+            phone.panels_again(self.later[-1])
+        self.assertEqual(self.xf[('xfce4-panel', '/panels/panel-2/size')], '48')
+
+    def test_a_state_saved_before_an_update_still_leads_all_the_way_back(self):
+        before = dict(self.xf)
+        phone.save(phone.state_file(':0'), {
+            'before': {}, 'close_key': None, 'size': '1920x1080', 'mirror': None, 'windows': [], 'seen': [], 'dialogs': {},
+            'panel': {'top': {'panel': 1, 'ids': [1, 2], 'menu': 9, 'added': True, 'phone': [1, 9]}},
+            'xsettings': {p: self.xf.get(('xsettings', p)) for p in phone.XSETTINGS}, 'wm_theme': 'Default'})
+        phone.apply((393, 660), None)
+        phone.restore()
+        self.assertEqual(self.xf, before)
+
+    def test_the_start_page_is_stopped_before_anything_else_is_put_back(self):
+        phone.apply((393, 660), None)
+        with mock.patch.object(phone, 'stop_home', side_effect=lambda d: self.assertEqual(self.size[':0'], '1080x1814')) as stop:
+            phone.restore()
+        stop.assert_called_once()
+
+    def test_a_set_that_dies_after_maximizing_leaves_nothing_maximized_behind(self):
+        asked = []
+
+        def out(argv):
+            if '-b' in argv:
+                asked.append(argv[-2:])
+                if argv[-1].startswith('add,'):
+                    raise KeyboardInterrupt  # as if killed right here
+            return ''
+
+        with mock.patch.object(phone, 'windows', lambda dialog=False: [] if dialog else ['0x7']), \
+                mock.patch.object(phone, 'out', out):
+            with self.assertRaises(KeyboardInterrupt):
+                phone.apply((393, 660), None)
+            phone.restore()
+        self.assertEqual(asked[-1], ['-b', f'remove,{phone.MAXIMIZED}'])
 
     def test_the_default_cursor_size_reaches_running_programs_too(self):
         """Programs take a size only when it is above 0: back to the default 0, they would keep the phone's."""
@@ -198,13 +305,13 @@ class GrowAndMaximize(SetAndRestore):
         state = {'windows': [], 'seen': []}
         with mock.patch.object(phone, 'windows', return_value=['0x1']), mock.patch.object(phone, 'out') as out:
             out.return_value = ''
-            phone.maximize(state)
+            phone.maximize(state, phone.state_file(':0'))
             self.assertEqual((state['windows'], state['seen']), (['0x1'], []))
             out.return_value = '_NET_WM_STATE_MAXIMIZED_VERT'
-            phone.maximize(state)
+            phone.maximize(state, phone.state_file(':0'))
             out.reset_mock()
             out.return_value = ''  # the person made it small again
-            phone.maximize(state)
+            phone.maximize(state, phone.state_file(':0'))
         self.assertEqual((state['windows'], state['seen']), (['0x1'], ['0x1']))
         out.assert_not_called()
 
@@ -387,6 +494,35 @@ vm.createContext(ctx);vm.runInContext(fs.readFileSync(SCRIPT,'utf8'),ctx);consol
 
 
 @unittest.skipUnless(shutil.which('node'), 'node is not installed')
+class Restarted(unittest.TestCase):
+    """A computer that signs in while the watcher is dead still gets its desktop back."""
+
+    def test_what_was_asked_meanwhile_is_read_old_logins_are_not(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        log = Path(tmp.name) / 'web.log'
+        log.write_text(line('/ws-format/393x660-1') + '\n')
+        ticks = []
+
+        class Phones:
+            def tick(self, names, wishes):
+                ticks.append((names, wishes))
+
+        def scan(offsets, names):
+            at = offsets.get(log, log.stat().st_size)
+            offsets[log] = log.stat().st_size
+            return [('anna', text) for text in log.read_text()[at:].splitlines()]
+
+        with mock.patch.object(desktop_watch, 'OFFSETS', f'{tmp.name}/offsets.json'), \
+                mock.patch.object(desktop_watch, 'scan', scan):
+            desktop_watch.start(Phones(), ['anna'])
+            self.assertEqual(ticks, [])
+            with open(log, 'a') as handle:
+                handle.write(line('/ws-format/desktop-2') + '\n')
+            desktop_watch.start(Phones(), ['anna'])
+        self.assertEqual(ticks, [(['anna'], [('anna', 'desktop')])])
+
+
 class PageRequests(unittest.TestCase):
     """The page script itself, on a stand-in for the browser."""
 
