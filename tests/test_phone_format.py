@@ -97,6 +97,7 @@ class SetAndRestore(unittest.TestCase):
                       mock.patch.object(phone, 'put_ids', lambda prop, ids: self.ids.append(ids)),
                       mock.patch.object(phone, 'out', return_value=''),
                       mock.patch.object(phone, 'restart_panel'),
+                      mock.patch.object(phone.time, 'sleep'),
                       mock.patch.object(phone, 'panel_running', lambda: self.ready),
                       mock.patch.object(phone, 'session_ready', lambda: self.ready),
                       mock.patch.object(phone, 'xfconf_get', lambda c, p: self.xf.get((c, p))),
@@ -190,6 +191,113 @@ class GrowAndMaximize(SetAndRestore):
             phone.maximize(state)
         self.assertEqual((state['windows'], state['seen']), (['0x1'], ['0x1']))
         out.assert_not_called()
+
+
+class WindowsGoBack(SetAndRestore):
+    """Back at the computer every window has a computer's place and size again."""
+
+    def setUp(self):
+        super().setUp()
+        self.wm = {}  # window -> [x, y, width, height]
+        self.max = set()
+
+        def out(argv):
+            if argv[:2] == ['wmctrl', '-lG']:
+                return ''.join(f'{w}  0 {" ".join(map(str, g))} host t\n' for w, g in self.wm.items())
+            if argv[:1] == ['xprop'] and '_NET_WM_STATE' in argv:
+                return '_NET_WM_STATE_MAXIMIZED_VERT' if argv[2] in self.max else ''
+            if argv[:2] == ['xprop', '-root']:
+                return '_NET_WORKAREA(CARDINAL) = 0, 30, 1920, 990, 0, 30, 1920, 990\n'
+            if '-b' in argv:
+                (self.max.add if argv[-1].startswith('add,') else self.max.discard)(argv[3])
+            if '-e' in argv:
+                asked = [int(v) for v in argv[-1].split(',')][1:]
+                self.wm[argv[3]] = [n if n >= 0 or i < 2 else o
+                                    for i, (n, o) in enumerate(zip(asked, self.wm[argv[3]]))]
+            return ''
+
+        for patch in (mock.patch.object(phone, 'out', out),
+                      mock.patch.object(phone, 'windows', lambda dialog=False: [] if dialog else list(self.wm))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def phone_shapes(self):
+        for window in self.max:
+            self.wm[window] = [0, 56, 1080, 1470]  # what stays of a window when the maximizing is taken away
+
+    def test_a_window_from_before_gets_its_old_place_and_size(self):
+        self.wm['0x1'] = [300, 200, 900, 600]
+        phone.apply((393, 660), None)
+        self.phone_shapes()
+        phone.restore()
+        self.assertEqual(self.wm['0x1'], [300, 200, 900, 600])
+
+    def test_a_window_maximized_before_stays_maximized(self):
+        self.wm['0x1'] = [0, 30, 1920, 990]
+        self.max.add('0x1')
+        phone.apply((393, 660), None)
+        phone.restore()
+        self.assertIn('0x1', self.max)
+
+    def test_windows_opened_on_the_phone_get_two_thirds_of_the_work_area_in_the_middle(self):
+        phone.apply((393, 660), None)
+        self.wm.update({'0x2': [0, 56, 1080, 1470], '0x3': [0, 56, 800, 900]})
+        phone.tidy((393, 660), None)
+        self.phone_shapes()
+        phone.restore()
+        self.assertEqual(self.max, set())
+        self.assertEqual(self.wm['0x2'], [320, 195, 1280, 660])
+        self.assertEqual(self.wm['0x3'], [352, 227, 1280, 660])  # the next one a little further: both title bars show
+
+    def test_a_window_the_person_made_small_on_the_phone_and_that_sticks_out_is_placed_too(self):
+        phone.apply((393, 660), None)
+        self.wm['0x2'] = [258, 631, 800, 700]
+        phone.restore()
+        self.assertEqual(self.wm['0x2'], [320, 195, 1280, 660])
+
+    def test_a_new_window_that_was_never_maximized_and_fits_is_left_alone(self):
+        phone.apply((393, 660), None)
+        self.wm['0x2'] = [100, 100, 300, 200]
+        phone.restore()
+        self.assertEqual(self.wm['0x2'], [100, 100, 300, 200])
+
+
+class CloseKey(SetAndRestore):
+    """"Close" on the phone closes the program window in front, never the desktop."""
+
+    def test_the_key_is_there_only_in_the_phones_shape_and_the_persons_own_comes_back(self):
+        key = ('xfce4-keyboard-shortcuts', phone.CLOSE_KEY)
+        phone.apply((393, 660), None)
+        self.assertTrue(self.xf[key].endswith('phone_format.py close'))
+        phone.restore()
+        self.assertNotIn(key, self.xf)
+        self.xf[key] = 'mine'
+        phone.apply((393, 660), None)
+        phone.apply((844, 320), None)
+        phone.restore()
+        self.assertEqual(self.xf[key], 'mine')
+
+    def closed(self, active, kind):
+        asked = []
+
+        def out(argv):
+            if argv[:2] == ['xprop', '-root']:
+                return f'_NET_ACTIVE_WINDOW(WINDOW): window id # {active}, 0x0\n'
+            if argv[:1] == ['xprop']:
+                return f'_NET_WM_WINDOW_TYPE(ATOM) = {kind}\n'
+            asked.append(argv)
+            return ''
+
+        with mock.patch.object(phone, 'out', out):
+            self.assertEqual(phone.main(['phone_format.py', 'close']), 0)
+        return asked
+
+    def test_only_a_program_window_or_a_dialog_is_closed(self):
+        for kind in ('_NET_WM_WINDOW_TYPE_NORMAL', '_NET_WM_WINDOW_TYPE_DIALOG'):
+            self.assertEqual(self.closed('0x22', kind), [['wmctrl', '-i', '-c', '0x22']])
+        self.assertEqual(self.closed('0x14', '_NET_WM_WINDOW_TYPE_DESKTOP'), [])
+        self.assertEqual(self.closed('0xc0', '_NET_WM_WINDOW_TYPE_DOCK'), [])
+        self.assertEqual(self.closed('0x0', ''), [])
 
 
 class Run(unittest.TestCase):

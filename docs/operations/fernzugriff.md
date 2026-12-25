@@ -96,7 +96,11 @@ höchstens 1400 Punkte je Seite; kleiner wird er erst wieder beim nächsten Umst
   Dock wird so klein wie nötig und bleibt immer sichtbar. Die Finger und die Tastenleiste arbeiten wie
   am Handy (unten).
 - **Zurück:** sobald die Seite an einem Rechner (oder Tablet) geöffnet wird, „Desktop-Ansicht“ gewählt wird
-  oder ein Moonlight-Stream startet. Alles Geänderte wird vorher gesichert und genau zurückgestellt. Einen
+  oder ein Moonlight-Stream startet. Alles Geänderte wird vorher gesichert und genau zurückgestellt, das
+  dauert wenige Sekunden. Ein Fenster, das es schon vorher gab, bekommt seinen alten Platz und seine alte
+  Größe (maximierte bleiben maximiert). Ein Fenster, das erst am Handy dazukam oder nicht mehr auf den
+  Bildschirm passt, erscheint mit zwei Dritteln der Arbeitsfläche in der Mitte, weitere jeweils etwas
+  versetzt; Programme, die sich selbst maximiert öffnen, bleiben maximiert. Einen
   Zeitablauf gibt es nicht: ohne eines davon bleibt das Format, auch nach Schließen der Seite.
 - **Wer umstellen darf:** jede Person nur ihre eigene Sitzung; die Konsole nur, wer sie hält (mit
   `one_desktop` bekommt man sie durch die Anmeldung) und nur, wenn niemand sie streamt. Sonst gilt
@@ -125,8 +129,8 @@ Gesten vom Bildschirmrand gibt es nicht; die gehören iOS und Safari.
 
 **Leiste im Handy-Format:** Tastatur, **Zurück** (Alt+Links), **Home** (Desktop zeigen, nochmal tippen holt die
 Fenster zurück; Strg+Alt+D), **Fenster** (Alt+Tab; kurz danach nochmal tippen geht weiter), **Schließen**
-(Alt+F4) und „Mehr“ mit Esc, Tab, Strg, Alt, Pfeilen, Rechtsklick, Scrollen, Ziehen, Zoom und
-„Desktop-Ansicht“. Es sind die Tastenkürzel von Xfce; wer sie ändert, ändert auch diese Tasten.
+(das Programmfenster vorn, nie den Desktop: Strg+Alt+W, nur im Handy-Format belegt) und „Mehr“ mit Esc, Tab, Strg, Alt, Pfeilen, Rechtsklick, Scrollen, Ziehen, Zoom und
+„Desktop-Ansicht“. Zurück, Home und Fenster sind die Tastenkürzel von Xfce; wer sie ändert, ändert auch diese Tasten.
 
 Das Scrollen geht in Rasten des Mausrads (mehr kennt der Desktop nicht): in Chrome springt der Inhalt je
 Raste um etwa ein Siebtel der Bildschirmhöhe.
@@ -305,6 +309,11 @@ iPhone-Plattform, Gegenprobe der Tasten als Android): scrollen in Chrome, VS Cod
 quer; Link antippen und „Zurück“; Datei per Doppeltipp öffnen; Kontextmenü durch Halten; Fenster ziehen;
 Text markieren in Chrome und VS Code; Zoom und Einrasten; „Home“, „Fenster“, „Schließen“ und Wischen auf der
 Leiste. Nur per Test (Node, ohne Browser): die Schwellen der Gestenerkennung und der Nachlauf.
+
+Zurück an den Rechner und „Schließen“, live auf der Test-VM: ein kleines Fenster bekommt Platz und Größe
+genau zurück, ein am Handy geöffnetes Terminal erscheint in der Mitte, nach etwa 2 Sekunden ist alles da;
+„Schließen“ auf dem leeren Desktop tut nichts (Theme `retro-space`; der Abmelde-Dialog des Xfce-Desktops ist
+nur per Test abgedeckt).
 
 ## Nicht getestet
 
