@@ -5,9 +5,12 @@
     phone_format.py tidy W H [--mirror :N]  keep it: maximize new windows, set again after a restart
     phone_format.py restore                 back to what was there before (nothing to do is fine)
     phone_format.py close                   close the program window in front (the phone's "Close" key)
+    phone_format.py home                    show the start page (the phone's "Home" key); pressed there: back to the programs
+    phone_format.py cards                   show the open windows as cards (the phone's "Windows" key)
 
 The screen takes the phone's shape at twice its CSS size and Xfce scales by two, so everything is shown
-twice as large. What gets changed is saved first, per display, and put back exactly by `restore`.
+twice as large. The start page (phone_home.py) replaces the dock, programs are maximized without a title
+bar. What gets changed is saved first, per display, and put back exactly by `restore`.
 Windows go back to the place and size they had; those opened on the phone get two thirds of the work area.
 `tidy` exits with 3 when somebody else restored (a Moonlight stream started): do not set it again.
 """
@@ -46,7 +49,16 @@ RESTORED_ELSEWHERE = 3
 # The phone's "Close" key, bound only while the desktop has the phone's shape. Alt+F4 would also close the
 # desktop itself (Xfce then asks to log out).
 CLOSE_KEY = '/commands/custom/<Primary><Alt>w'
+CARDS_TITLE = 'ws-phone-cards'  # the start page's own window of cards: never treated as a program's
+CARDS_KEY = '/commands/custom/<Primary><Alt>s'
+# Not Xfce's "show desktop" itself (Ctrl+Alt+D): that only toggles, and a program opened from the start page
+# leaves it switched on, so the next "Home" would not lead there.
+HOME_KEY = '/commands/custom/<Primary><Alt>h'
+# restored as they were: programs fill the picture, the top panel hides under them and shows on the start page
+PHONE_ONLY = {('xfwm4', '/general/titleless_maximize'): ('bool', 'true')}
+TOP_PHONE = {'autohide-behavior': '1', 'size': '40'}
 CASCADE = 32  # pixels between windows placed one over the other
+PANEL_SECONDS = 3.0  # a restarted panel is up again
 RESIZE_SECONDS = 1.0  # programs take the normal scaling a moment after it is set; then they are placed
 
 
@@ -72,11 +84,6 @@ def parse_request(line: str) -> str | tuple[int, int] | None:
         return 'desktop'
     css = int(m.group(1)), int(m.group(2))
     return css if format_size(*css) else None
-
-
-def dock_size(css_w: int, launchers: int, current: int) -> int:
-    """A panel row size at which all launchers of the dock fit into the phone's width."""
-    return max(20, min(current, (css_w - 12) // max(launchers, 1) - 3))
 
 
 def top_ids(ids: list[int], types: dict[int, str], expanding: set[int], menu: int) -> list[int]:
@@ -146,7 +153,7 @@ def windows(dialog: bool = False) -> list[str]:
     found = []
     for line in out(['wmctrl', '-l']).splitlines():
         cols = line.split()
-        if len(cols) >= 2 and cols[1] != '-1' and ('_NET_WM_WINDOW_TYPE_DIALOG' in out(
+        if len(cols) >= 2 and cols[1] != '-1' and not line.endswith(CARDS_TITLE) and ('_NET_WM_WINDOW_TYPE_DIALOG' in out(
                 ['xprop', '-id', cols[0], '_NET_WM_WINDOW_TYPE'])) == dialog:
             found.append(cols[0])
     return found
@@ -231,7 +238,7 @@ def window_need() -> list[int]:
     return need
 
 
-def maximize(state: dict) -> None:
+def maximize(state: dict, path: Path) -> None:
     """Every window fills the phone; those not maximized before are remembered. A window is asked until it
     is maximized once (the window manager refuses while the screen is too small), then left to the person."""
     for window in windows():
@@ -240,9 +247,10 @@ def maximize(state: dict) -> None:
         if maximized(window):
             state['seen'].append(window)
             continue
-        out(['wmctrl', '-i', '-r', window, '-b', f'add,{MAXIMIZED}'])
         if window not in state['windows']:
             state['windows'].append(window)
+            save(path, state)  # before: should this die now, restore still knows the window
+        out(['wmctrl', '-i', '-r', window, '-b', f'add,{MAXIMIZED}'])
 
 
 def panels() -> tuple[dict[int, str], dict[int, list[int]]]:
@@ -285,9 +293,13 @@ def plan_panels() -> dict | None:
     if not found:
         return None
     top = next((n for n, ids in found.items() if any(types.get(i) == 'tasklist' for i in ids)), None)
+    plan: dict = {'top': None, 'dock': None}
     count = {n: sum(types.get(i) == 'launcher' for i in ids) for n, ids in found.items() if n != top}
     bottom = max(count, key=count.get, default=None)
-    plan: dict = {'top': None, 'dock': None}
+    if bottom is not None and count[bottom]:
+        # the dock is only hidden, but the panel's restarts move its size by a pixel: put back like the rest
+        plan['dock'] = {'panel': bottom, 'size': xfconf_get('xfce4-panel', f'/panels/panel-{bottom}/size'),
+                        'autohide': xfconf_get('xfce4-panel', f'/panels/panel-{bottom}/autohide-behavior')}
     if top is not None:
         menu = next((i for i in found[top] if types.get(i) == 'windowmenu'), None)
         added = menu is None
@@ -296,11 +308,49 @@ def plan_panels() -> dict | None:
                      and xfconf_get('xfce4-panel', f'/plugins/plugin-{i}/expand') == 'true'}
         plan['top'] = {'panel': top, 'ids': found[top], 'menu': menu, 'added': added,
                        'phone': top_ids(found[top], types, expanding, menu)}
-    if bottom is not None and count[bottom]:
-        plan['dock'] = {'panel': bottom, 'size': xfconf_get('xfce4-panel', f'/panels/panel-{bottom}/size'),
-                        'autohide': xfconf_get('xfce4-panel', f'/panels/panel-{bottom}/autohide-behavior'),
-                        'launchers': count[bottom] + 2}  # show-desktop and the folder menu take a place too
     return plan
+
+
+def home_pattern(display: str) -> str:
+    return rf'phone_home\.py {display}( |$)'
+
+
+def start_home(display: str) -> None:
+    if out(['pgrep', '-u', str(os.getuid()), '-f', home_pattern(display)]):
+        return
+    log = Path.home() / '.cache' / 'ws-phone-home.log'
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, 'w') as handle:  # its own session: the watcher's time limit must not end it
+        subprocess.Popen([sys.executable, '-I', str(Path(__file__).resolve().parent / 'phone_home.py'), display],
+                         stdout=handle, stderr=handle, start_new_session=True)
+
+
+def stop_home(display: str) -> None:
+    out(['pkill', '-u', str(os.getuid()), '-f', home_pattern(display)])
+
+
+def cards() -> int:
+    out(['pkill', '-USR1', '-u', str(os.getuid()), '-f', home_pattern(os.environ.get('DISPLAY', '').split('.')[0])])
+    return 0
+
+
+def home_steps(showing: bool, on_program: bool) -> list[str]:
+    """What "Home" asks of the window manager (`wmctrl -k`)."""
+    if showing and not on_program:
+        return ['off']  # on the start page already: back to the programs, as before
+    return ['off', 'on'] if showing else ['on']
+
+
+def show_home() -> int:
+    showing = 'mode: ON' in out(['wmctrl', '-m'])
+    found = re.search(r'# (0x[0-9a-f]+)', out(['xprop', '-root', '_NET_ACTIVE_WINDOW']))
+    on_program = False
+    if found and int(found.group(1), 16):
+        kind = out(['xprop', '-id', found.group(1), '_NET_WM_WINDOW_TYPE'])
+        on_program = '_TYPE_DESKTOP' not in kind and '_TYPE_DOCK' not in kind
+    for step in home_steps(showing, on_program):
+        out(['wmctrl', '-k', step])
+    return 0
 
 
 def state_file(display: str) -> Path:
@@ -334,6 +384,19 @@ def locked():
         yield
 
 
+def remember(state: dict) -> None:
+    """Note what is about to be changed, once. Also for a state an earlier version saved: the workstation may
+    be updated while a phone has the desktop."""
+    for key, prop in (('close_key', CLOSE_KEY), ('cards_key', CARDS_KEY), ('home_key', HOME_KEY)):
+        if key not in state:
+            state[key] = xfconf_get('xfce4-keyboard-shortcuts', prop)
+    if 'phone_only' not in state:
+        state['phone_only'] = [[c, p, kind, xfconf_get(c, p)] for (c, p), (kind, _) in PHONE_ONLY.items()]
+    top = state['panel']['top']
+    if top and 'was' not in top:
+        top['was'] = {k: xfconf_get('xfce4-panel', f'/panels/panel-{top["panel"]}/{k}') for k in TOP_PHONE}
+
+
 def apply(css: tuple[int, int], mirror: str | None) -> int:
     display = os.environ.get('DISPLAY', '').split('.')[0]
     now = screen(display)
@@ -349,40 +412,50 @@ def apply(css: tuple[int, int], mirror: str | None) -> int:
             return 1
         found, dialogs = places(), windows(dialog=True)
         state = {'before': {w: None if maximized(w) else found[w] for w in windows() if w in found},
-                 'close_key': xfconf_get('xfce4-keyboard-shortcuts', CLOSE_KEY),
                  'size': now[1], 'mirror': mirror, 'windows': [], 'seen': [], 'panel': plan,
                  'dialogs': {d: found[d][:2] for d in dialogs if d in found},
                  'xsettings': {p: xfconf_get('xsettings', p) for p in XSETTINGS},
                  'wm_theme': xfconf_get('xfwm4', '/general/theme')}
+    remember(state)
     need = window_need()  # read at every set: a turn or a new start may make the desktop smaller again
     size = format_size(*css, need)
     wanted = f'{size[0]}x{size[1]}'
     state.update(mirror=mirror, css=list(css), seen=[], need=need, set=wanted)
     save(path, state)
-    maximize(state)  # before the screen shrinks: the window manager then keeps the old place for later
+    for (channel, prop), (kind, value) in PHONE_ONLY.items():
+        xfconf_put(channel, prop, kind, value)
+    maximize(state, path)  # before the screen shrinks: the window manager then keeps the old place for later
     set_screen(display, wanted)
     follow_mirror(mirror, wanted)
     for prop, (kind, value) in XSETTINGS.items():
         xfconf_put('xsettings', prop, kind, value)
     xfconf_put('xfce4-keyboard-shortcuts', CLOSE_KEY, 'string', f'python3 {Path(__file__).resolve()} close')
+    xfconf_put('xfce4-keyboard-shortcuts', CARDS_KEY, 'string', f'python3 {Path(__file__).resolve()} cards')
+    xfconf_put('xfce4-keyboard-shortcuts', HOME_KEY, 'string', f'python3 {Path(__file__).resolve()} home')
     if state['wm_theme'] == 'Default':
         xfconf_put('xfwm4', '/general/theme', 'string', 'Default-xhdpi')
-    top, bottom = state['panel']['top'], state['panel']['dock']
+    top = state['panel']['top']
     if top:
         if top['added']:
             xfconf_put('xfce4-panel', f'/plugins/plugin-{top["menu"]}', 'string', 'windowmenu')
         put_ids(f'/panels/panel-{top["panel"]}/plugin-ids', top['phone'])
-    if bottom:
-        current = int(bottom['size'] or 48)
-        xfconf_put('xfce4-panel', f'/panels/panel-{bottom["panel"]}/size', 'uint',
-                   str(dock_size(size[0] // SCALE, bottom['launchers'], current)))
-        # a hidden dock cannot be hovered back with a finger, and full-screen windows would cover it
-        xfconf_put('xfce4-panel', f'/panels/panel-{bottom["panel"]}/autohide-behavior', 'uint', '0')
+        for key, value in TOP_PHONE.items():
+            xfconf_put('xfce4-panel', f'/panels/panel-{top["panel"]}/{key}', 'uint', value)
     restart_panel()
-    maximize(state)  # windows whose minimum size did not fit the old screen
+    maximize(state, path)  # windows whose minimum size did not fit the old screen
     fit_dialogs(*size)
     save(path, state)
+    start_home(display)
     return 0
+
+
+def put_panels(top: dict | None, bottom: dict | None) -> None:
+    """The sizes and hiding the panels had before the phone."""
+    wanted = [(top['panel'], k, v) for k, v in (top or {}).get('was', {}).items()] if top else []
+    if bottom:
+        wanted += [(bottom['panel'], 'size', bottom['size']), (bottom['panel'], 'autohide-behavior', bottom['autohide'])]
+    for panel, key, value in wanted:
+        xfconf_put('xfce4-panel', f'/panels/panel-{panel}/{key}', 'uint', value)
 
 
 def restore() -> int:
@@ -391,6 +464,7 @@ def restore() -> int:
     state = load(path)
     if state is None:
         return 0
+    stop_home(display)  # first: the computer's desktop is not to wait behind the start page
     # Running programs take a cursor size only when it is above 0 (GDK): the default (0 or unset) would leave
     # them with the phone's large cursor. So the normal size is said first, and the person's setting comes back.
     default_cursor = state['xsettings'][CURSOR] in (None, '0')
@@ -399,14 +473,14 @@ def restore() -> int:
         xfconf_put('xsettings', prop, kind, value)
     if state['wm_theme'] == 'Default':
         xfconf_put('xfwm4', '/general/theme', 'string', 'Default')
-    top, bottom = state['panel']['top'], state['panel']['dock']
+    for channel, prop, kind, value in state.get('phone_only', []):
+        xfconf_put(channel, prop, kind, value)
+    top, bottom = state['panel']['top'], state['panel'].get('dock')
     if top:
         put_ids(f'/panels/panel-{top["panel"]}/plugin-ids', top['ids'])
         if top['added']:
             xfconf_put('xfce4-panel', f'/plugins/plugin-{top["menu"]}', 'string', None)
-    if bottom:
-        xfconf_put('xfce4-panel', f'/panels/panel-{bottom["panel"]}/size', 'uint', bottom['size'])
-        xfconf_put('xfce4-panel', f'/panels/panel-{bottom["panel"]}/autohide-behavior', 'uint', bottom['autohide'])
+    put_panels(top, bottom)
     set_screen(display, state['size'])
     follow_mirror(state['mirror'], state['size'])
     for window in state['windows']:
@@ -417,10 +491,17 @@ def restore() -> int:
             move(window, x, y)
     place_windows(state, state['size'])
     xfconf_put('xfce4-keyboard-shortcuts', CLOSE_KEY, 'string', state.get('close_key'))
+    if 'cards_key' in state:
+        xfconf_put('xfce4-keyboard-shortcuts', CARDS_KEY, 'string', state['cards_key'])
+    if 'home_key' in state:
+        xfconf_put('xfce4-keyboard-shortcuts', HOME_KEY, 'string', state['home_key'])
+    out(['wmctrl', '-k', 'off'])  # a computer is not handed a desktop with every window hidden
     if default_cursor:
         time.sleep(RESIZE_SECONDS)  # the programs have the normal size by now
         xfconf_put('xsettings', CURSOR, 'int', state['xsettings'][CURSOR])
     restart_panel()
+    time.sleep(PANEL_SECONDS)
+    put_panels(top, bottom)  # the panel writes its own sizes when it quits, a pixel off: say them again
     path.unlink(missing_ok=True)
     return 0
 
@@ -444,9 +525,10 @@ def tidy(css: tuple[int, int], mirror: str | None) -> int:
         save(path, state)
         set_screen(display, wanted)
     follow_mirror(mirror, wanted)
-    maximize(state)
+    maximize(state, path)
     fit_dialogs(*size)
     save(path, state)
+    start_home(display)  # again, should it have ended
     return 0
 
 
@@ -464,6 +546,10 @@ def main(argv: list[str]) -> int:
     args = argv[1:]
     if args == ['close']:
         return close()
+    if args == ['home']:
+        return show_home()
+    if args == ['cards']:
+        return cards()
     if args[:1] == ['restore']:
         try:
             with locked():

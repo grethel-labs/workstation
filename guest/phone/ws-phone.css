@@ -29,3 +29,6 @@ html.ws-format #ws-bar:not(.ws-closed) button.ws-handle, html.ws-format #ws-bar:
 /* "More" opened: the phone's keys stay in the first row, the rest wraps below. */
 html.ws-format #ws-bar.ws-open button.ws-more { order: 1; }
 html.ws-format #ws-bar.ws-open::after { content: ''; flex-basis: 100%; }
+/* KasmVNC's handle covers programs in the phone's shape; "More" -> "Display" shows it. */
+html.ws-format:not(.ws-kasm) #noVNC_control_bar_anchor { display: none !important; }
+html:not(.ws-format) #ws-bar button.ws-display { display: none; }

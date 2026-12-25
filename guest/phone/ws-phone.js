@@ -568,8 +568,8 @@
     }).classList.add('ws-key');
     // the phone's keys, with Xfce's own shortcuts
     phoneKey(text('‹ Zurück', '‹ Back'), text('Zurück (Alt+Links)', 'Back (Alt+Left)'), function () { chord([ALT], ['ArrowLeft', 'ArrowLeft']); });
-    phoneKey('⌂ Home', text('Desktop zeigen', 'Show the desktop'), function () { chord([CTRL, ALT], ['KeyD', 'd']); });
-    phoneKey(text('❐ Fenster', '❐ Windows'), text('Nächstes Fenster', 'Next window'), function () { switchWindow(false); });
+    phoneKey('⌂ Home', text('Startseite', 'Start page'), function () { chord([CTRL, ALT], ['KeyH', 'h']); });
+    phoneKey(text('❐ Fenster', '❐ Windows'), text('Offene Fenster', 'Open windows'), function () { chord([CTRL, ALT], ['KeyS', 's']); });
     phoneKey(text('✕ Schließen', '✕ Close'), text('Fenster schließen', 'Close the window'), function () { chord([CTRL, ALT], ['KeyW', 'w']); });
     button(bar, 'Esc', 'Esc', function () { press('noVNC_send_esc_button'); }).classList.add('ws-more');
     button(bar, 'Tab', 'Tab', function () { press('noVNC_send_tab_button'); }).classList.add('ws-more');
@@ -592,6 +592,10 @@
       view.scale = fitScale();
       place();
     }).classList.add('ws-zoom');
+    // KasmVNC's own handle at the left edge is out of the way in the phone's shape; this brings it back
+    button(bar, text('Anzeige', 'Display'), text('Einstellungen der Anzeige', 'Display settings'), function (b) {
+      b.classList.toggle('ws-on', document.documentElement.classList.toggle('ws-kasm'));
+    }).className = 'ws-more ws-display';
     button(bar, text('Desktop-Ansicht', 'Desktop view'), text('Ohne Handy-Bedienung', 'Without the phone controls'), desktopView)
       .classList.add('ws-more');
 
