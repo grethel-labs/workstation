@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -294,6 +295,21 @@ class ThemeProvision(unittest.TestCase):
         install = next(c['argv'] for c in self.commands() if c['argv'][:2] == ['apt-get', 'install'] and 'xfce4' in c['argv'])
         for pkg in ('fonts-terminus', 'python3-gi-cairo', 'fastfetch'):
             self.assertIn(pkg, install)
+
+    def test_apps_come_after_the_broken_docks_are_healed(self):
+        import provision
+        doc = self.doc(apps=appslib.validate([{'id': 'vscode'}], ['anna', 'ben', 'carl']))
+        doc['users'][1]['desktop'] = themes.resolve(DESK, 'users.ben.desktop')
+        ran = []
+        envs = lambda name: [{'DISPLAY': ':0', 'DBUS_SESSION_BUS_ADDRESS': 'console'}] if name == 'ben' else []
+        with mock.patch.object(provision, 'session_envs', envs), mock.patch.object(provision, 'write'), \
+                mock.patch.object(provision, 'DRYRUN', True), \
+                mock.patch.object(provision, 'run', lambda argv, **kw: ran.append(argv)):
+            provision.setup_dock(doc)
+        verbs = [a[next(i for i, x in enumerate(a) if x.endswith('/dock.py')) + 1] for a in ran]
+        self.assertEqual(verbs[0], 'heal')
+        self.assertEqual(set(verbs[1:]), {'add'})
+        self.assertIn('xfce4-terminal.desktop', ran[0])
 
     def test_no_theme_installs_nothing_of_it(self):
         self.run_provision(document())

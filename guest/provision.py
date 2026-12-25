@@ -76,6 +76,8 @@ LIB_DIR = '/usr/lib/x86_64-linux-gnu'
 KASM_WWW, KASM_WWW_COPY = '/usr/share/kasmvnc/www', '/etc/workstation/kasm-www'
 STREAM_PROFILES = {'lan': (60, 20), 'wan': (30, 20), 'mobile': (30, 15)}
 BROWSER_QUALITIES = ('off',) + tuple(STREAM_PROFILES)
+# what the browser desktop does on a phone: nothing, finger controls, or the desktop takes the phone's shape
+BROWSER_PHONE = ('off', 'controls', 'format')
 # x264 speed presets, fastest first: there is no video encoder on the virtual GPU. The defaults are Sunshine's own.
 ENCODER_PRESETS = ('ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium')
 ENCODER_PRESET, ENCODER_THREADS = 'superfast', 2
@@ -375,6 +377,10 @@ def validate(doc: dict) -> dict:
         raise Invalid(str(exc)) from None
     if doc['browser'].setdefault('quality', 'wan') not in BROWSER_QUALITIES:
         raise Invalid('bad browser quality')
+    if doc['browser'].setdefault('phone', 'controls') not in BROWSER_PHONE:
+        raise Invalid('bad browser phone mode')
+    if doc['browser']['phone'] == 'format' and (doc['session'] == 'tv' or doc['browser']['quality'] == 'off'):
+        raise Invalid('browser.phone format needs a desktop session and a browser quality')
     return doc
 
 
@@ -731,6 +737,7 @@ def setup_instance(user: str, inst: dict, default_mem: int) -> None:
 
 def setup_dock(doc: dict) -> None:
     """App launchers in each user's bottom dock; runs on every apply (cheap, adds only what is missing)."""
+    heal_docks(doc)  # first: launchers must not be added next to broken ones
     specs = [s for s in doc.get('apps') or [] if s['dock']]
     if not specs:
         return
@@ -740,6 +747,22 @@ def setup_dock(doc: dict) -> None:
         if not DRYRUN and not p(f'{home(user)}/.config/xfce4').exists():
             continue  # the user never logged in: the panel does not exist yet; the next apply adds the launchers
         run(['python3', '-I', f'{LIB}/dock.py', 'add', *files], user=user, check=False)
+
+
+def heal_docks(doc: dict) -> None:
+    """A themed dock with launchers that lost their files is rebuilt, in every running session, also when
+    this apply changes nothing of the theme."""
+    for u in doc['users']:
+        desktop = u.get('desktop')
+        if not desktop or desktop.get('dock') is None:
+            continue
+        files = themelib.dock_files(desktop, _app_docks(doc, u['name']))
+        envs = session_envs(u['name'])
+        if files and envs:
+            write(f'{LIB}/dock.py', (Path(__file__).resolve().parent / 'dock.py').read_text(), 0o755)
+        for env in envs if files else []:
+            run(['runuser', '-u', u['name'], '--', 'env', *[f'{k}={v}' for k, v in env.items()], f'HOME={home(u["name"])}',
+                 'python3', '-I', f'{LIB}/dock.py', 'heal', *files], check=False)
 
 
 def gateway_models(gw: dict, key: str) -> list[str]:
@@ -1218,6 +1241,26 @@ WantedBy=multi-user.target
 """
 
 
+def setup_phone_format(doc: dict, take_console: bool) -> None:
+    """The flags the desktop watch reads; without the format, what a phone changed earlier goes back."""
+    phone = doc['browser']['enabled'] and doc['browser'].get('phone') == 'format'
+    for path, on in (('/etc/workstation/phone-format', phone), ('/etc/workstation/browser-takes-console', take_console)):
+        if on:
+            write(path, '')
+        elif p(path).exists():
+            p(path).unlink()
+    if phone:
+        return
+    for u in doc['users']:
+        if DRYRUN or not USER_RE.fullmatch(u['name']) or not p(home(u['name'])).exists():
+            continue
+        for env in session_envs(u['name']):
+            number = re.sub(r'\D', '', env.get('DISPLAY', '').split('.')[0])
+            if p(f'{home(u["name"])}/.local/share/workstation/phone-format-{number}.json').exists():
+                run(['runuser', '-u', u['name'], '--', 'env', *[f'{k}={v}' for k, v in env.items()],
+                     f'HOME={home(u["name"])}', 'python3', '-I', f'{LIB}/phone_format.py', 'restore'], check=False)
+
+
 def setup_desktop_watch(enabled: bool) -> None:
     unit = '/etc/systemd/system/workstation-desktop-watch.service'
     if not enabled:
@@ -1248,10 +1291,13 @@ def current_console(users: list[dict], doc: dict) -> dict | None:
     return next(u for u in users if u['name'] == chosen)
 
 
-def sunshine_conf(name: str, multi: bool, stream: dict) -> str:
+def sunshine_conf(name: str, multi: bool, stream: dict, phone: bool = False) -> str:
     text = ('capture = x11\nencoder = software\nchannels = 2\norigin_web_ui_allowed = pc\n'
             f'sw_preset = {stream["encoder_preset"]}\nmin_threads = {stream["encoder_threads"]}\n'
             f'sunshine_name = {socket.gethostname() if not DRYRUN else "workstation"}\n')
+    if phone:  # a stream gets the normal desktop: put back what a phone changed before capture starts
+        command = f'/usr/bin/python3 -I {LIB}/phone_format.py restore'
+        text += f'global_prep_cmd = {json.dumps([{"do": command, "undo": "/usr/bin/true"}])}\n'
     if multi:
         text += (f'file_state = {SUNSHINE_SHARED}/sunshine_state.json\ncert = {SUNSHINE_SHARED}/cacert.pem\n'
                  f'pkey = {SUNSHINE_SHARED}/cakey.pem\n')
@@ -1285,7 +1331,7 @@ def sunshine_credentials(console: dict | None, doc: dict) -> None:
     run(['install', '-d', '-m', '0700', f'{home(name)}/.config/sunshine'], user=name)  # as the user: follows nothing as root
     if len(console_holders(doc['users'], doc)) > 1:
         # the credentials go where the shared state is; the file must name it before they are set
-        write(f'{home(name)}/.config/sunshine/sunshine.conf', sunshine_conf(name, True, doc['stream']), 0o600, owner=name)
+        write(f'{home(name)}/.config/sunshine/sunshine.conf', sunshine_conf(name, True, doc['stream'], doc['browser'].get('phone') == 'format'), 0o600, owner=name)
         prepare_shared_sunshine(name)
     password = secrets.token_urlsafe(24)
     run(['sunshine', f'{home(name)}/.config/sunshine/sunshine.conf', '--creds', 'admin', password], user=name)
@@ -1344,7 +1390,7 @@ def setup_console(console: dict | None, doc: dict) -> bool:
         if not stream:
             changed |= remove_owned(autostart, name)
         else:
-            changed |= write(f'{home(name)}/.config/sunshine/sunshine.conf', sunshine_conf(name, multi, doc['stream']), 0o600, owner=name)
+            changed |= write(f'{home(name)}/.config/sunshine/sunshine.conf', sunshine_conf(name, multi, doc['stream'], doc['browser'].get('phone') == 'format'), 0o600, owner=name)
             # With several holders the same user also has a browser session: only the console (:0) starts Sunshine.
             run_sunshine = (f'systemctl --user reset-failed {SUNSHINE_UNIT}; '  # many switches in a row: start limit
                             f'systemctl --user import-environment DISPLAY XAUTHORITY && systemctl --user restart {SUNSHINE_UNIT}')
@@ -1367,7 +1413,12 @@ def setup_console(console: dict | None, doc: dict) -> bool:
     elif p(CONSOLE_USERS).exists() and not DRYRUN:
         p(CONSOLE_USERS).unlink()
     setup_console_watch(stream)
-    setup_desktop_watch(multi and doc['follow_console'] and doc['one_desktop'] and doc['browser']['enabled'])
+    take_console = bool(multi and doc['follow_console'] and doc['one_desktop'] and doc['browser']['enabled'])
+    phone = doc['browser']['enabled'] and doc['browser'].get('phone') == 'format'
+    if phone:
+        install_lib()
+    setup_phone_format(doc, take_console)
+    setup_desktop_watch(take_console or phone)
     # Bring the console up now instead of at the next boot; restart it only when its settings changed.
     run(['systemctl', 'restart' if changed else 'start', 'lightdm.service'])
     return stream
@@ -1425,7 +1476,8 @@ def install_lib() -> bool:
     here = Path(__file__).resolve().parent
     changed = False
     for name, mode in (('provision.py', 0o644), ('bundles.py', 0o644), ('apps.py', 0o644), ('volumes.py', 0o644),
-                       ('console_watch.py', 0o755), ('desktop_watch.py', 0o755), ('tvhome.py', 0o755), ('mood.py', 0o644), ('moods.json', 0o644), ('ambilight.py', 0o755),
+                       ('console_watch.py', 0o755), ('desktop_watch.py', 0o755),
+                       ('phone_format.py', 0o755), ('phone_watch.py', 0o644), ('tvhome.py', 0o755), ('mood.py', 0o644), ('moods.json', 0o644), ('ambilight.py', 0o755),
                        ('retro_desktop.py', 0o755), ('dock.py', 0o755), ('tvcec.py', 0o755), ('tvhome/index.html', 0o644)):
         changed |= write(f'{LIB}/{name}', (here / name).read_text(), mode)
     for f in sorted((here / 'themes').rglob('*')):   # the theme package (code and manifests)
@@ -1787,7 +1839,7 @@ def phone_manifest(assets: Path) -> str:
                        'icons': icons}) + '\n'
 
 
-def setup_client_defaults(quality: str) -> bool:
+def setup_client_defaults(quality: str, phone: str = 'controls') -> bool:
     """Serve KasmVNC's page with the profile's defaults for the client's settings (once per profile
     in a browser, so what a person changes there stays). Returns True when a file changed."""
     source, copy = p(KASM_WWW), p(KASM_WWW_COPY)
@@ -1800,12 +1852,14 @@ def setup_client_defaults(quality: str) -> bool:
               f"var d={{{body}}};for(var k in d)localStorage.setItem(k,d[k]);localStorage.setItem('ws_stream_profile',m)}}"
               f"catch(e){{}}}})();</script>")
     # phones only (the script itself decides): finger controls, and the mobile profile to start with
-    script += (f'<script>window.wsPhoneProfile={json.dumps(client_settings("mobile"))}</script>'
-               '<script src="./ws-phone.js"></script><link rel="stylesheet" href="./ws-phone.css">')
+    if phone != 'off':
+        script += (f'<script>window.wsPhoneProfile={json.dumps(client_settings("mobile"))};'
+                   f'window.wsPhoneMode={json.dumps(phone)}</script>'
+                   '<script src="./ws-phone.js"></script><link rel="stylesheet" href="./ws-phone.css">')
     copy.mkdir(parents=True, exist_ok=True)
     changed = False
-    own = {'ws-manifest.webmanifest': phone_manifest(source / 'assets')}
-    for name in ('ws-phone.js', 'ws-phone.css'):
+    own = {} if phone == 'off' else {'ws-manifest.webmanifest': phone_manifest(source / 'assets')}
+    for name in () if phone == 'off' else ('ws-phone.js', 'ws-phone.css'):
         own[name] = (Path(__file__).resolve().parent / 'phone' / name).read_text()
     for name, content in own.items():
         changed |= write(f'{KASM_WWW_COPY}/{name}', content)
@@ -1833,7 +1887,7 @@ def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = F
     # asks about each one and may save a profile that later switches the first screen off.
     shared |= write('/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/displays.xml', DISPLAYS_XML)
     quality = doc['browser']['quality']
-    setup_client_defaults(quality)  # read per request: no restart needed
+    setup_client_defaults(quality, doc['browser'].get('phone', 'controls'))  # read per request: no restart needed
     httpd = f'server:\n  http:\n    httpd_directory: {KASM_WWW_COPY}\n' if quality != 'off' and p(KASM_WWW).is_dir() else ''
     run(['systemctl', 'daemon-reload'])
     write('/usr/local/bin/ws-keys', (Path(__file__).resolve().parent / 'ws-keys').read_text(), 0o755)

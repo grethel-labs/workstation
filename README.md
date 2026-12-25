@@ -91,6 +91,9 @@ SD to 720p, Widevine L3); see the [design](docs/superpowers/specs/2026-12-13-wor
 
 `console_users` lets several users hold the GPU console one at a time (`bin/service console --set USER`); `follow_console` gives each a "Desktop (NAME)" entry in Moonlight that hands the console over; `one_desktop` makes browser and Moonlight the same desktop, the latest login wins, and a running stream is guarded (`console --force` overrides) ([guide, German](docs/operations/fernzugriff.md)).
 
+`browser.phone` (`controls` default, `format`, `off`) sets what the browser desktop does on a phone; with
+`format` the desktop itself takes the phone's shape (see [fernzugriff](docs/operations/fernzugriff.md)).
+
 `browser.quality` (`off`, `lan`, `wan` default, `mobile`) sets the browser stream's frame rate and
 H.264 quality and installs the FFmpeg libraries KasmVNC needs for H.264; measured: 4 to 26 fps on a
 weak link ([guide, German](docs/operations/fernzugriff.md)).

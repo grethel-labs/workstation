@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """The latest browser login takes the console (the workstation service installs this as a unit).
 
-Each holder's browser session logs its page loads to ~/.vnc/*.log. A signed-in page load of a holder's
-session means that person opened their desktop: provision.browser_login gives them the console.
+Each browser session logs its page loads to ~/.vnc/*.log. A signed-in page load of a holder's session means
+that person opened their desktop: provision.browser_login gives them the console (one_desktop). With
+browser.phone: format the same log carries the phone's wishes (phone_watch.py).
 """
 from __future__ import annotations
 
@@ -11,9 +12,12 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import phone_format  # noqa: E402
+import phone_watch  # noqa: E402
 import provision  # noqa: E402
 
 USERS = '/etc/workstation/console-users'
+TAKEOVER = '/etc/workstation/browser-takes-console'  # one_desktop
 POLL = 1.0
 
 
@@ -22,10 +26,14 @@ def holders() -> list[str]:
     return path.read_text().split() if path.exists() else []
 
 
-def scan(offsets: dict[Path, int]) -> list[str]:
-    """New log lines since the last scan -> the people whose page load they show."""
+def browser_users() -> list[str]:
+    return sorted(env.stem for env in Path('/etc/workstation/kasm').glob('*.env'))
+
+
+def scan(offsets: dict[Path, int], names: list[str]) -> list[tuple[str, str]]:
+    """(person, new log line) of these people since the last scan."""
     found = []
-    for name in holders():
+    for name in names:
         for log in sorted(Path(f'/home/{name}/.vnc').glob('*.log')):
             try:
                 size = log.stat().st_size
@@ -39,18 +47,32 @@ def scan(offsets: dict[Path, int]) -> list[str]:
                 f.seek(offsets[log])
                 data = f.read(size - offsets[log])
             offsets[log] = size
-            if any(provision.is_browser_login(ln) for ln in data.decode('utf-8', 'replace').splitlines()):
-                found.append(name)
+            found += [(name, line) for line in data.decode('utf-8', 'replace').splitlines()]
     return found
+
+
+def logins(lines: list[tuple[str, str]], takers: list[str]) -> list[str]:
+    """Who of the console holders opened their desktop."""
+    return list(dict.fromkeys(n for n, line in lines if n in takers and provision.is_browser_login(line)))
 
 
 def main() -> int:
     offsets: dict[Path, int] = {}
-    scan(offsets)  # start at the end: old logins are no news
+    phones = phone_watch.Watcher() if Path(phone_watch.ENABLED).exists() else None
+    take = Path(TAKEOVER).exists()
+
+    def everyone() -> list[str]:
+        return browser_users() if phones else holders()
+
+    scan(offsets, everyone())  # start at the end: old logins are no news
     while True:
         time.sleep(POLL)
-        for name in dict.fromkeys(scan(offsets)):
+        names = everyone()
+        lines = scan(offsets, names)
+        for name in logins(lines, holders() if take else []):
             provision.browser_login(name)
+        if phones:
+            phones.tick(names, [(n, v) for n, line in lines if (v := phone_format.parse_request(line)) is not None])
 
 
 if __name__ == '__main__':
