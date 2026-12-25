@@ -98,11 +98,13 @@ def bonsai():
 
 
 def sync_dock(files):
-    stamp = Path.home() / '.cache' / 'ws-theme-dock'
+    # one stamp per session: each has its own panel settings (the console keeps the old name)
+    display = os.environ.get('DISPLAY', ':0').split('.')[0]
+    stamp = Path.home() / '.cache' / ('ws-theme-dock' + ('' if display == ':0' else display.replace(':', '-')))
     want = '\n'.join(files)
-    if stamp.exists() and stamp.read_text() == want:
-        return
-    done = subprocess.run(['python3', '-I', f'{LIB}/dock.py', 'sync', *files], capture_output=True, text=True)
+    # an unchanged list leaves the person's own arrangement; a dock with lost files is rebuilt
+    verb = 'heal' if stamp.exists() and stamp.read_text() == want else 'sync'
+    done = subprocess.run(['python3', '-I', f'{LIB}/dock.py', verb, *files], capture_output=True, text=True)
     if done.returncode == 0:
         stamp.parent.mkdir(exist_ok=True)
         stamp.write_text(want)
