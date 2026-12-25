@@ -6,13 +6,15 @@
   'use strict';
 
   /* the arithmetic, also run by the tests (guest/phone_format.py computes the same) */
-  function formatSize(w, h) { // CSS pixels of the phone -> pixels of the desktop
-    var clamp = function (v, low, high) { return Math.min(high, Math.max(low, v)); };
-    return { w: Math.floor(clamp(w, 320, 1100) * 2 / 8) * 8, h: clamp(h, 300, 1400) * 2 };
+  function formatSize(w, h) { // CSS pixels of the phone -> pixels of the desktop, at least
+    var width = Math.min(w, 1400), height = Math.min(h, 1400);
+    var factor = Math.max(1, 540 / width, 380 / height); // programs must fit (phone_format.py: MIN_WIDTH, MIN_HEIGHT)
+    factor = Math.max(1, Math.min(factor, 1400 / width, 1400 / height));
+    return { w: Math.ceil(width * factor * 2 / 8 - 1e-9) * 8, h: Math.ceil(height * factor - 1e-9) * 2 };
   }
-  function formatActive(canvas, css) { // has the desktop taken the shape we asked for?
+  function formatActive(canvas, css) { // has the desktop taken our shape? It may be larger (a program needed it).
     var want = formatSize(css.w, css.h);
-    return canvas.width === want.w && canvas.height === want.h;
+    return canvas.width >= want.w && canvas.height >= want.h && Math.abs(canvas.width / canvas.height - want.w / want.h) < 0.02;
   }
   function formatQuery(css) { return css.w + 'x' + css.h; }
   if (typeof module !== 'undefined' && module.exports) {

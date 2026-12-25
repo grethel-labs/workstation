@@ -86,7 +86,10 @@ oder Rechner), schaltet die Seite von selbst um:
 ### Handy-Format (`browser.phone: format`)
 
 Der Desktop bekommt die Form des Handy-Bildschirms (hochkant oder quer, folgt dem Drehen) und Xfce skaliert
-mit 2: alles ist etwa doppelt so groß, nichts muss verschoben werden.
+mit 2. Er ist dabei mindestens 540 Punkte breit und 380 hoch (etwa 300 ohne Leisten), damit übliche Programme
+hineinpassen; die Seite zeigt ihn ganz, auf schmalen Handys also verkleinert (kleine Schrift: mit zwei Fingern
+zoomen). Braucht ein geöffnetes Fenster mehr (seine Mindestgröße), wächst der Desktop in derselben Form, bis
+höchstens 1400 Punkte je Seite; kleiner wird er erst wieder beim nächsten Umstellen (z. B. Drehen).
 
 - **Was sich ändert:** Bildschirmgröße, Skalierung und Mauszeiger; vorhandene Fenster werden maximiert; die
   obere Leiste zeigt Menü, Fenstermenü (statt Taskliste und Arbeitsflächen), Infobereich, Uhr, Abmelden; das
@@ -98,9 +101,10 @@ mit 2: alles ist etwa doppelt so groß, nichts muss verschoben werden.
 - **Wer umstellen darf:** jede Person nur ihre eigene Sitzung; die Konsole nur, wer sie hält (mit
   `one_desktop` bekommt man sie durch die Anmeldung) und nur, wenn niemand sie streamt. Sonst gilt
   `controls`. Ein Moonlight-Stream, der nur **getrennt** und nicht beendet wurde, zählt weiter als laufend.
-- **Grenzen:** Manche Programme haben eine Mindestbreite, die größer ist als ein Handy (z. B. Chrome etwa
-  500 Punkte) und werden dann abgeschnitten. Nur Programmfenster werden maximiert, Dialoge nicht. Die
-  Widgets eines Themes sind für den großen Bildschirm gebaut.
+- **Grenzen:** Braucht ein Programm mehr als den größten Handy-Desktop, ragt sein Fenster hinaus und muss
+  auf der Seite verschoben werden. Nur Programmfenster werden maximiert;
+  offene Dialoge werden in den Bildschirm geschoben (ein Dialog, der größer als der Bildschirm ist, ragt
+  hinaus). Die Widgets eines Themes sind für den großen Bildschirm gebaut.
 - **Nicht möglich:** mit `session: tv` (das TV-Bild behält seine Größe) und mit `quality: off`.
 
 **Umlaute:** Am gespiegelten Desktop (`one_desktop`, `mirror_console`) kommen ä ö ü Ä Ö Ü ß € § ° an
