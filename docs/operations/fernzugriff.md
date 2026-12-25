@@ -93,8 +93,8 @@ höchstens 1400 Punkte je Seite; kleiner wird er erst wieder beim nächsten Umst
 
 - **Was sich ändert:** Bildschirmgröße, Skalierung und Mauszeiger; vorhandene Fenster werden maximiert; die
   obere Leiste zeigt Menü, Fenstermenü (statt Taskliste und Arbeitsflächen), Infobereich, Uhr, Abmelden; das
-  Dock wird so klein wie nötig und bleibt immer sichtbar. Die Tastenleiste hat eine Reihe, der Rest liegt
-  hinter „Mehr“.
+  Dock wird so klein wie nötig und bleibt immer sichtbar. Die Finger und die Tastenleiste arbeiten wie
+  am Handy (unten).
 - **Zurück:** sobald die Seite an einem Rechner (oder Tablet) geöffnet wird, „Desktop-Ansicht“ gewählt wird
   oder ein Moonlight-Stream startet. Alles Geänderte wird vorher gesichert und genau zurückgestellt. Einen
   Zeitablauf gibt es nicht: ohne eines davon bleibt das Format, auch nach Schließen der Seite.
@@ -106,6 +106,30 @@ höchstens 1400 Punkte je Seite; kleiner wird er erst wieder beim nächsten Umst
   offene Dialoge werden in den Bildschirm geschoben (ein Dialog, der größer als der Bildschirm ist, ragt
   hinaus). Die Widgets eines Themes sind für den großen Bildschirm gebaut.
 - **Nicht möglich:** mit `session: tv` (das TV-Bild behält seine Größe) und mit `quality: off`.
+
+**Gesten im Handy-Format:**
+
+| Geste | Wirkung |
+| --- | --- |
+| Tippen | Klick |
+| Zweimal tippen | Doppelklick (der zweite Tipp landet auf dem ersten) |
+| Ein Finger wischen | scrollt, der Inhalt folgt dem Finger, mit Nachlauf; die nächste Berührung hält an |
+| Halten, loslassen | Rechtsklick (ein Ring zeigt, dass das Halten greift) |
+| Halten, dann bewegen | zieht mit gedrückter Maustaste (Fenster, Regler, Text markieren, Symbole) |
+| Zwei Finger tippen | Rechtsklick |
+| Zwei Finger spreizen/zusammen | vergrößert und verkleinert; fast ganz zusammen rastet „alles sichtbar“ ein |
+| Zwei Finger schieben | vergrößert: verschiebt die Ansicht, sonst: scrollt |
+| Auf der Leiste nach rechts/links wischen | voriges/anderes Fenster (Alt+Tab, Alt+Umschalt+Tab) |
+
+Gesten vom Bildschirmrand gibt es nicht; die gehören iOS und Safari.
+
+**Leiste im Handy-Format:** Tastatur, **Zurück** (Alt+Links), **Home** (Desktop zeigen, nochmal tippen holt die
+Fenster zurück; Strg+Alt+D), **Fenster** (Alt+Tab; kurz danach nochmal tippen geht weiter), **Schließen**
+(Alt+F4) und „Mehr“ mit Esc, Tab, Strg, Alt, Pfeilen, Rechtsklick, Scrollen, Ziehen, Zoom und
+„Desktop-Ansicht“. Es sind die Tastenkürzel von Xfce; wer sie ändert, ändert auch diese Tasten.
+
+Das Scrollen geht in Rasten des Mausrads (mehr kennt der Desktop nicht): in Chrome springt der Inhalt je
+Raste um etwa ein Siebtel der Bildschirmhöhe.
 
 **Umlaute:** Am gespiegelten Desktop (`one_desktop`, `mirror_console`) kommen ä ö ü Ä Ö Ü ß € § ° an
 (die Workstation belegt dafür freie Tasten). Andere Zeichen außerhalb der US-Belegung (é, ñ …) gehen
@@ -276,13 +300,20 @@ Handy-Format, live auf der Test-VM mit Chromium-Handy-Emulation: hochkant, quer 
 Rechner-Seite und durch einen Moonlight-Start, Ablehnung während eines Streams, Neustart der Sitzung und
 `apply` im Handy-Format, `controls` unverändert.
 
+Handy-Gesten und Handy-Tasten, live auf der Test-VM mit echten Berührungsereignissen in Chromium (als
+iPhone-Plattform, Gegenprobe der Tasten als Android): scrollen in Chrome, VS Code und Thunar, hochkant und
+quer; Link antippen und „Zurück“; Datei per Doppeltipp öffnen; Kontextmenü durch Halten; Fenster ziehen;
+Text markieren in Chrome und VS Code; Zoom und Einrasten; „Home“, „Fenster“, „Schließen“ und Wischen auf der
+Leiste. Nur per Test (Node, ohne Browser): die Schwellen der Gestenerkennung und der Nachlauf.
+
 ## Nicht getestet
 
 - Das Handy-Format an einem echten Gerät (Drehen, Adressleiste, Bildschirmtastatur).
 - Ein echter Mac, ein iPhone oder iPad mit Moonlight, deren Dekoder, WLAN und Mobilfunk; der Mac-Browser
   zusammen mit `one_desktop`.
 - Die Moonlight-Oberfläche selbst bei einem Wechsel (getestet über die Befehlszeile).
-- Die Handy-Bedienung an einem **echten** iPhone oder Android-Gerät: Bildschirmtastatur, Autokorrektur,
+- Die Handy-Bedienung an einem **echten** iPhone oder Android-Gerät: wie sich die Gesten und der Nachlauf
+  anfühlen, Bildschirmtastatur, Autokorrektur,
   Safe-Area, H.264 in Safari, „Zum Home-Bildschirm“. Geprüft ist sie nur in Chromium-Emulation und in
   WebKit (Playwright, Linux).
 - Minecraft im Browser-Desktop (früher als schwarzes Fenster gemeldet): **nicht geprüft**, also nicht als

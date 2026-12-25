@@ -17,4 +17,15 @@ html.ws-phone #noVNC_control_bar .noVNC_button { min-width: 44px; min-height: 44
 #ws-bar button.ws-toggle { display: none; }
 html.ws-format #ws-bar button.ws-zoom, html.ws-format #ws-bar:not(.ws-open) button.ws-more { display: none; }
 html.ws-format #ws-bar:not(.ws-closed) button.ws-toggle { display: inline-block; }
-html.ws-format #ws-bar button { min-width: 40px; padding: 0 4px; }
+html.ws-format #ws-bar button { min-width: 44px; padding: 0 4px; }
+/* The phone's keys (back, home, windows, close) belong to the phone's shape: one row of large keys. */
+#ws-bar button.ws-shape { display: none; }
+html.ws-format #ws-bar:not(.ws-closed) button.ws-key { display: inline-block; flex: 1 1 44px; min-width: 44px; max-width: 90px; padding: 0; font-size: 11px; line-height: 16px; letter-spacing: -.01em; }
+html.ws-format #ws-bar:not(.ws-closed) button.ws-handle, html.ws-format #ws-bar:not(.ws-closed) button.ws-toggle { min-width: 44px; font-size: 13px; }
+#ws-held { position: fixed; z-index: 100; width: 72px; height: 72px; margin: -36px 0 0 -36px; border: 3px solid #93c5fd; border-radius: 50%;
+  background: rgba(37, 99, 235, .25); box-sizing: border-box; pointer-events: none; display: none; }
+#ws-held.ws-on { display: block; animation: ws-held .2s ease-out; }
+@keyframes ws-held { from { transform: scale(.4); opacity: 0; } }
+/* "More" opened: the phone's keys stay in the first row, the rest wraps below. */
+html.ws-format #ws-bar.ws-open button.ws-more { order: 1; }
+html.ws-format #ws-bar.ws-open::after { content: ''; flex-basis: 100%; }
