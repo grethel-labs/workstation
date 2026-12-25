@@ -161,9 +161,15 @@
     };
   }
 
+  // KasmVNC draws the pointer at the desktop's pixel size over a picture that is shown much smaller. Scaled like
+  // the picture it is as large as on a computer; `at` is where the pointer points, left/top where it is drawn.
+  function cursorFit(at, left, top, k) {
+    return { origin: (at.x - left) + 'px ' + (at.y - top) + 'px', transform: 'scale(' + k + ')' };
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = { formatSize: formatSize, formatActive: formatActive, formatQuery: formatQuery,
-      gestures: gestures, coast: coast, notches: notches, swallowed: swallowed };
+      gestures: gestures, coast: coast, notches: notches, swallowed: swallowed, cursorFit: cursorFit };
     return;
   }
 
@@ -285,6 +291,25 @@
       tell(formatQuery(css));
     }
 
+    var pointedAt = null, pointer = null; // the last mouse event and KasmVNC's cursor picture
+    function fitCursor() {
+      var c = canvas();
+      if (!pointer || !pointedAt || !c) return;
+      var fit = cursorFit(pointedAt, parseFloat(pointer.style.left) || 0, parseFloat(pointer.style.top) || 0,
+        c.clientWidth / c.width);
+      if (pointer.style.transformOrigin !== fit.origin) pointer.style.transformOrigin = fit.origin;
+      if (pointer.style.transform !== fit.transform) pointer.style.transform = fit.transform;
+    }
+
+    function findCursor() { // the client adds it to the body once it is connected
+      var found = Array.prototype.filter.call(document.body.children, function (e) {
+        return e.tagName === 'CANVAS' && e.style.zIndex === '65535';
+      })[0];
+      if (!found || found === pointer) return;
+      pointer = found; // moved or given another shape: fitted again
+      new MutationObserver(fitCursor).observe(pointer, { attributes: true, attributeFilter: ['style', 'width', 'height'] });
+    }
+
     function place() {
       var a = area();
       var w = view.w * view.scale, h = view.h * view.scale;
@@ -301,6 +326,7 @@
     }
 
     function layout() {
+      findCursor();
       var v = window.visualViewport;
       bar.style.bottom = (v ? Math.max(0, innerHeight - v.height - v.offsetTop) : 0) + 'px';
       var c = canvas();
@@ -317,6 +343,7 @@
       // in the phone's shape the whole desktop is shown; else readable first: never smaller than half size
       if (!view.manual) view.scale = fits ? fitScale() : Math.min(1, Math.max(0.5, area().h / view.h));
       place();
+      fitCursor();
     }
 
     function zoom(factor, cx, cy) {
@@ -339,6 +366,7 @@
       var c = canvas();
       // while a button is held the client listens on its own capture layer, not on the picture
       var held = document.getElementById('noVNC_mouse_capture_elem');
+      pointedAt = p;
       if (c && type !== 'mousedown' && held && held.style.display !== 'none') c = held;
       if (c) c.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window,
         clientX: p.x, clientY: p.y, button: button, buttons: buttons }));

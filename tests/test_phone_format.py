@@ -129,6 +129,22 @@ class SetAndRestore(unittest.TestCase):
         self.assertEqual(self.xf, before)
         self.assertEqual(self.ids[-1], [1, 2])
 
+    def test_the_default_cursor_size_reaches_running_programs_too(self):
+        """Programs take a size only when it is above 0: back to the default 0, they would keep the phone's."""
+        for before in ('0', None):
+            with self.subTest(before=before):
+                if before is None:
+                    self.xf.pop(('xsettings', '/Gtk/CursorThemeSize'), None)
+                else:
+                    self.xf[('xsettings', '/Gtk/CursorThemeSize')] = before
+                phone.apply((393, 660), None)
+                written = []
+                with mock.patch.object(phone, 'xfconf_put',
+                                       lambda c, p, k, v: (written.append((p, v)), self.put(c, p, k, v))):
+                    phone.restore()
+                self.assertEqual([v for p, v in written if p == '/Gtk/CursorThemeSize'], ['24', before])
+                self.assertEqual(self.xf.get(('xsettings', '/Gtk/CursorThemeSize')), before)
+
     def test_tidy_sets_again_after_a_restart_and_stops_after_a_restore(self):
         phone.apply((393, 660), None)
         self.size[':0'] = '1920x1080'
