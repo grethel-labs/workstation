@@ -188,9 +188,9 @@ class Cursor(unittest.TestCase):
 
     def test_scaled_with_the_picture_around_its_tip(self):
         js = (f'const p=require({json.dumps(str(PAGE))});'
-              'console.log(JSON.stringify(p.cursorFit({x:200,y:300},194,298,0.36)))')
+              'console.log(JSON.stringify(p.cursorFit({x:200,y:300},194,298,0.33418367346938777)))')
         got = json.loads(subprocess.run(['node', '-e', js], capture_output=True, text=True, check=True).stdout)
-        self.assertEqual(got, {'origin': '6px 2px', 'transform': 'scale(0.36)'})
+        self.assertEqual(got, {'origin': '6px 2px', 'transform': 'scale(0.334)'})
 
 
 if __name__ == '__main__':

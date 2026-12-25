@@ -164,7 +164,8 @@
   // KasmVNC draws the pointer at the desktop's pixel size over a picture that is shown much smaller. Scaled like
   // the picture it is as large as on a computer; `at` is where the pointer points, left/top where it is drawn.
   function cursorFit(at, left, top, k) {
-    return { origin: (at.x - left) + 'px ' + (at.y - top) + 'px', transform: 'scale(' + k + ')' };
+    var round = function (v) { return Math.round(v * 1000) / 1000; };
+    return { origin: round(at.x - left) + 'px ' + round(at.y - top) + 'px', transform: 'scale(' + round(k) + ')' };
   }
 
   if (typeof module !== 'undefined' && module.exports) {
@@ -292,13 +293,16 @@
     }
 
     var pointedAt = null, pointer = null; // the last mouse event and KasmVNC's cursor picture
+    var wrote = ''; // what we last set: a browser reads a style back rounded its own way, so never compare with that
     function fitCursor() {
       var c = canvas();
       if (!pointer || !pointedAt || !c) return;
       var fit = cursorFit(pointedAt, parseFloat(pointer.style.left) || 0, parseFloat(pointer.style.top) || 0,
         c.clientWidth / c.width);
-      if (pointer.style.transformOrigin !== fit.origin) pointer.style.transformOrigin = fit.origin;
-      if (pointer.style.transform !== fit.transform) pointer.style.transform = fit.transform;
+      if (wrote === fit.origin + fit.transform) return; // writing calls the observer again
+      wrote = fit.origin + fit.transform;
+      pointer.style.transformOrigin = fit.origin;
+      pointer.style.transform = fit.transform;
     }
 
     function findCursor() { // the client adds it to the body once it is connected
@@ -307,6 +311,7 @@
       })[0];
       if (!found || found === pointer) return;
       pointer = found; // moved or given another shape: fitted again
+      wrote = '';
       new MutationObserver(fitCursor).observe(pointer, { attributes: true, attributeFilter: ['style', 'width', 'height'] });
     }
 
