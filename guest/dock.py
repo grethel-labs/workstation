@@ -3,6 +3,7 @@
 
     dock.py add FILE.desktop...    FILE is a desktop file id from /usr/share/applications or the Flatpak exports
     dock.py sync FILE.desktop...   make the launchers of the dock exactly these, in this order (no duplicates)
+    dock.py heal FILE.desktop...   sync only when a launcher of the dock lost its desktop file
 
 Run as the user. With a running session the change reaches the live panel (the session's bus is used);
 without one a private bus writes the user's panel settings for the next login.
@@ -23,15 +24,27 @@ CHANNEL = 'xfce4-panel'
 PRIVATE_BUS = 'WS_DOCK_PRIVATE_BUS'
 
 
+def session_pids() -> list[str]:
+    return subprocess.run(['pgrep', '-u', str(os.getuid()), 'xfce4-session'], capture_output=True, text=True).stdout.split()
+
+
+def environ_of(pid: str) -> dict[str, str]:
+    try:
+        raw = Path(f'/proc/{pid}/environ').read_bytes().decode(errors='replace')
+    except OSError:
+        return {}
+    return dict(item.split('=', 1) for item in raw.split('\0') if '=' in item)
+
+
 def session_bus() -> str | None:
-    me = os.getuid()
-    for pid in subprocess.run(['pgrep', '-u', str(me), 'xfce4-session'], capture_output=True, text=True).stdout.split():
-        try:
-            for item in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0'):
-                if item.startswith(b'DBUS_SESSION_BUS_ADDRESS='):
-                    return item.split(b'=', 1)[1].decode()
-        except OSError:
-            continue
+    """The bus of the session to work on. Each session has its own panel settings daemon: a caller inside
+    a session means that one; from outside the console (:0) comes first."""
+    if os.environ.get('DISPLAY') and os.environ.get('DBUS_SESSION_BUS_ADDRESS'):
+        return os.environ['DBUS_SESSION_BUS_ADDRESS']
+    found = [environ_of(pid) for pid in session_pids()]
+    for env in sorted(found, key=lambda e: e.get('DISPLAY', '').split('.')[0] != ':0'):
+        if env.get('DBUS_SESSION_BUS_ADDRESS'):
+            return env['DBUS_SESSION_BUS_ADDRESS']
     return None
 
 
@@ -99,9 +112,11 @@ def sync(files: list[str], env: dict) -> list[str]:
     ids = panels[dock]
     at = min((ids.index(i) for i in launchers(ids)), default=len(ids))
     keep = [i for i in ids if i not in launchers(ids)]
+    alone = len(session_pids()) <= 1  # the folders are shared: another session's panel may still show them
     for i in launchers(ids):   # forget the old launchers (and their copies of the desktop files)
         subprocess.run(['xfconf-query', '-c', CHANNEL, '-r', '-R', '-p', f'/plugins/plugin-{i}'], env=env, capture_output=True)
-        shutil.rmtree(Path.home() / '.config/xfce4/panel' / f'launcher-{i}', ignore_errors=True)
+        if alone:
+            shutil.rmtree(Path.home() / '.config/xfce4/panel' / f'launcher-{i}', ignore_errors=True)
     new_id = max([int(k) for k in types] + [0]) + 1
     placed, added = [], []
     for name in files:
@@ -124,11 +139,28 @@ def sync(files: list[str], env: dict) -> list[str]:
     return added
 
 
+def heal(files: list[str], env: dict) -> list[str]:
+    """sync, but only when a launcher lost its desktop file or has none (it then shows a stand-in icon)."""
+    for line in xq('-lv', env=env).splitlines():
+        m = re.match(r'^/plugins/plugin-(\d+)\s+launcher$', line)
+        if not m:
+            continue
+        folder = Path.home() / '.config/xfce4/panel' / f'launcher-{m.group(1)}'
+        items = xq('-p', f'/plugins/plugin-{m.group(1)}/items', env=env).splitlines()
+        names = [item for item in items if DESKTOP_RE.fullmatch(item)]
+        # the panel empties the items of a launcher whose file disappeared
+        if not names or not all((folder / name).is_file() for name in names):
+            return sync(files, env)
+    return []
+
+
 def main(argv: list[str]) -> int:
     if len(argv) >= 2 and argv[1] == 'sync':
         verb = sync
     elif len(argv) >= 2 and argv[1] == 'add':
         verb = add
+    elif len(argv) >= 2 and argv[1] == 'heal':
+        verb = heal
     else:
         print(__doc__)
         return 2
@@ -145,7 +177,7 @@ def main(argv: list[str]) -> int:
     if bus:
         env['DBUS_SESSION_BUS_ADDRESS'] = bus
         added = verb(argv[2:], env)
-        if added or verb is sync:  # the panel picks up new launchers only after a restart
+        if added or argv[1] == 'sync':  # the panel picks up new launchers only after a restart
             subprocess.run(['xfce4-panel', '-r'], env=env, capture_output=True)
     else:  # no session: a private bus; xfconfd writes the user's files on exit
         env[PRIVATE_BUS] = '1'  # the second run must not start yet another bus (that loop was a fork bomb)
