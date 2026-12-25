@@ -21,13 +21,34 @@ def line(path, status=200):
 
 
 class Sizes(unittest.TestCase):
-    def test_twice_the_css_size_with_a_width_divisible_by_eight(self):
-        self.assertEqual(phone.format_size(393, 660), (784, 1320))
-        self.assertEqual(phone.format_size(844, 320), (1688, 640))
+    def test_a_narrow_phone_gets_a_desktop_the_programs_fit_into_in_its_own_shape(self):
+        for css in ((390, 591), (393, 660), (844, 268)):
+            w, h = phone.format_size(*css)
+            self.assertGreaterEqual(w // 2, phone.MIN_WIDTH, css)
+            self.assertGreaterEqual(h // 2, phone.MIN_HEIGHT, css)
+            self.assertAlmostEqual(w / h, css[0] / css[1], delta=0.02)
+            self.assertEqual(w % 8, 0)
+        self.assertEqual(phone.format_size(390, 591), (1080, 1638))
+
+    def test_a_large_enough_screen_stays_twice_the_css_size(self):
+        self.assertEqual(phone.format_size(800, 600), (1600, 1200))
+
+    def test_a_program_that_needs_more_makes_it_grow_up_to_the_limit(self):
+        w, h = phone.format_size(390, 591, (700, 0))
+        self.assertEqual(w, 1400)
+        self.assertAlmostEqual(w / h, 390 / 591, delta=0.02)
+        w, h = phone.format_size(390, 591, (5000, 0))
+        self.assertLessEqual(w, 2800)
+        self.assertLessEqual(h, 2800)
+
+    def test_a_window_minimum_in_device_pixels_becomes_the_logical_need(self):
+        hints = 'WM_NORMAL_HINTS(WM_SIZE_HINTS):\n\t\tprogram specified minimum size: 1400 by 541\n'
+        with mock.patch.object(phone, 'windows', return_value=['0x1']), mock.patch.object(phone, 'out', return_value=hints):
+            self.assertEqual(phone.window_need(), [700, 271 + phone.PANELS])
 
     def test_small_and_large_are_clamped_and_nonsense_is_refused(self):
-        self.assertEqual(phone.format_size(300, 250), (640, 600))
-        self.assertEqual(phone.format_size(1900, 1900), (2200, 2800))
+        self.assertEqual(phone.format_size(300, 250), (1080, 900))
+        self.assertEqual(phone.format_size(1900, 1900), (2800, 2800))
         self.assertIsNone(phone.format_size(10, 660))
         self.assertIsNone(phone.format_size(393, 9999))
 
@@ -97,9 +118,9 @@ class SetAndRestore(unittest.TestCase):
     def test_set_then_turn_then_restore(self):
         before = dict(self.xf)
         self.assertEqual(phone.apply((393, 660), None), 0)
-        self.assertEqual(self.size[':0'], '784x1320')
+        self.assertEqual(self.size[':0'], '1080x1814')
         self.assertEqual(self.xf[('xsettings', '/Gdk/WindowScalingFactor')], '2')
-        self.assertEqual(self.xf[('xfce4-panel', '/panels/panel-2/size')], '39')
+        self.assertEqual(self.xf[('xfce4-panel', '/panels/panel-2/size')], '48')
         self.assertEqual(self.xf[('xfce4-panel', '/panels/panel-2/autohide-behavior')], '0')
         self.assertEqual(phone.apply((844, 320), None), 0)  # turned: the first state stays the one to go back to
         self.assertEqual(phone.restore(), 0)
@@ -111,10 +132,76 @@ class SetAndRestore(unittest.TestCase):
         phone.apply((393, 660), None)
         self.size[':0'] = '1920x1080'
         self.assertEqual(phone.tidy((393, 660), None), 0)
-        self.assertEqual(self.size[':0'], '784x1320')
+        self.assertEqual(self.size[':0'], '1080x1814')
         phone.restore()
         self.assertEqual(phone.tidy((393, 660), None), phone.RESTORED_ELSEWHERE)
         self.assertEqual(self.size[':0'], '1920x1080')
+
+
+class GrowAndMaximize(SetAndRestore):
+    def test_a_new_program_that_needs_more_grows_once_without_restarting_the_panel(self):
+        phone.apply((393, 660), None)
+        phone.restart_panel.reset_mock()
+        with mock.patch.object(phone, 'window_need', return_value=[700, 0]):
+            phone.tidy((393, 660), None)
+        grown = self.size[':0']
+        self.assertEqual(grown.split('x')[0], '1400')
+        phone.tidy((393, 660), None)  # the program is gone: no way back until the next set
+        self.assertEqual(self.size[':0'], grown)
+        phone.restart_panel.assert_not_called()
+
+    def test_an_unchanged_look_writes_nothing(self):
+        phone.apply((393, 660), None)
+        path = phone.state_file(':0')
+        with mock.patch.object(phone.os, 'replace') as replace:
+            phone.tidy((393, 660), None)
+        replace.assert_not_called()
+        self.assertTrue(path.exists())
+
+    def test_a_dialog_sticking_out_is_moved_in_and_put_back(self):
+        listed = '0x9  0 644 209 620 660 host Setup\n'
+        moved = []
+
+        def out(argv):
+            if argv[:2] == ['wmctrl', '-lG']:
+                return listed
+            if '-e' in argv:
+                moved.append(argv[-1])
+            return ''
+
+        with mock.patch.object(phone, 'windows', lambda dialog=False: ['0x9'] if dialog else []), \
+                mock.patch.object(phone, 'out', out):
+            phone.apply((393, 660), None)
+            self.assertEqual(moved[0], '0,460,209,-1,-1')
+            moved.clear()
+            phone.restore()
+        self.assertEqual(moved[0], '0,644,209,-1,-1')
+
+    def test_a_window_is_asked_until_it_is_maximized_then_left_alone(self):
+        state = {'windows': [], 'seen': []}
+        with mock.patch.object(phone, 'windows', return_value=['0x1']), mock.patch.object(phone, 'out') as out:
+            out.return_value = ''
+            phone.maximize(state)
+            self.assertEqual((state['windows'], state['seen']), (['0x1'], []))
+            out.return_value = '_NET_WM_STATE_MAXIMIZED_VERT'
+            phone.maximize(state)
+            out.reset_mock()
+            out.return_value = ''  # the person made it small again
+            phone.maximize(state)
+        self.assertEqual((state['windows'], state['seen']), (['0x1'], ['0x1']))
+        out.assert_not_called()
+
+
+class Run(unittest.TestCase):
+    def test_runs_as_the_person_without_a_login_session_in_the_journal(self):
+        with mock.patch.object(phone_watch.subprocess, 'run') as run, \
+                mock.patch.object(phone_watch, 'primary_group', return_value=1000), \
+                mock.patch.object(phone_watch.provision, 'home', return_value='/home/anna'):
+            run.return_value.returncode = 0
+            phone_watch.Watcher.run(None, 'anna', {'DISPLAY': ':0'}, 'restore')
+        argv = run.call_args[0][0]
+        self.assertEqual(argv[:6], ['setpriv', '--reuid=anna', '--regid=1000', '--init-groups', '--inh-caps=-all', '--'])
+        self.assertIn('USER=anna', argv)
 
 
 class Watch(unittest.TestCase):
@@ -191,11 +278,19 @@ class PageRequests(unittest.TestCase):
 @unittest.skipUnless(shutil.which('node'), 'node is not installed')
 class PageArithmetic(unittest.TestCase):
     def test_the_page_computes_the_same_size_as_the_workstation(self):
-        cases = [[393, 660], [844, 320], [300, 250], [1900, 1900], [375, 553]]
+        cases = [[393, 660], [844, 320], [300, 250], [1900, 1900], [375, 553], [390, 591], [844, 268]]
         js = (f'const p=require({json.dumps(str(GUEST / "phone" / "ws-phone.js"))});'
               f'console.log(JSON.stringify({json.dumps(cases)}.map(c=>{{const s=p.formatSize(c[0],c[1]);return [s.w,s.h]}})))')
         got = json.loads(subprocess.run(['node', '-e', js], capture_output=True, text=True, check=True).stdout)
         self.assertEqual(got, [list(phone.format_size(*c)) for c in cases])
+
+    def test_a_grown_desktop_of_the_same_shape_counts_and_another_shape_does_not(self):
+        css = {'w': 390, 'h': 591}
+        canvases = [phone.format_size(390, 591), phone.format_size(390, 591, (700, 0)), (1920, 1080), (780, 1182)]
+        js = (f'const p=require({json.dumps(str(GUEST / "phone" / "ws-phone.js"))});'
+              f'console.log(JSON.stringify({json.dumps(canvases)}.map(c=>p.formatActive({{width:c[0],height:c[1]}},{json.dumps(css)}))))')
+        got = json.loads(subprocess.run(['node', '-e', js], capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(got, [True, True, False, False])
 
 
 if __name__ == '__main__':

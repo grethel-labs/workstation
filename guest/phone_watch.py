@@ -7,6 +7,7 @@ streams it, else their own browser session.
 from __future__ import annotations
 
 import json
+import pwd
 import subprocess
 from pathlib import Path
 
@@ -40,6 +41,10 @@ def console_holder() -> str | None:
     return None
 
 
+def primary_group(name: str) -> int:
+    return pwd.getpwnam(name).pw_gid
+
+
 class Watcher:
     def __init__(self):
         path = Path(REQUESTS)
@@ -69,7 +74,9 @@ class Watcher:
         return None
 
     def run(self, name: str, env: dict, *args: str) -> int:
-        argv = ['runuser', '-u', name, '--', 'env', *[f'{k}={v}' for k, v in env.items()], f'HOME={provision.home(name)}',
+        # setpriv, not runuser: no PAM session, so this every few seconds writes nothing to the journal
+        argv = ['setpriv', f'--reuid={name}', f'--regid={primary_group(name)}', '--init-groups', '--inh-caps=-all', '--',
+                'env', *[f'{k}={v}' for k, v in env.items()], f'HOME={provision.home(name)}', f'USER={name}', f'LOGNAME={name}',
                 'timeout', '60', 'python3', '-I', f'{provision.LIB}/phone_format.py', *args]
         return subprocess.run(argv, check=False).returncode
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
+import math
 import os
 import re
 import subprocess
@@ -27,7 +28,11 @@ import dock  # noqa: E402
 SCALE = 2
 # what a phone reports; anything outside is no phone and is ignored
 CSS_RANGE = (200, 2000)
-CSS_WIDTH, CSS_HEIGHT = (320, 1100), (300, 1400)  # what the desktop can still be used at
+MAX_WIDTH, MAX_HEIGHT = 1400, 1400  # logical pixels of the largest desktop
+# The least the desktop offers, in logical pixels (device pixels / SCALE). Measured minimum widths: Chrome 520,
+# Prism Launcher 512, VS Code 400 x 270. PANELS is what the top panel and the dock take of the height.
+MIN_WIDTH, PANELS = 540, 80
+MIN_HEIGHT = 300 + PANELS
 # KasmVNC logs the path without its query, so the message is the path; 404 is the normal answer
 REQUEST_RE = re.compile(r'"GET /ws-format/(?:([0-9]{1,4})x([0-9]{1,4})|(desktop))(?:-[0-9]{1,16})? HTTP/1\.[01]" (?:200|404)')
 XSETTINGS = {'/Gdk/WindowScalingFactor': ('int', str(SCALE)), '/Gtk/CursorThemeSize': ('int', str(24 * SCALE))}
@@ -37,13 +42,17 @@ MAXIMIZED = 'maximized_vert,maximized_horz'
 RESTORED_ELSEWHERE = 3
 
 
-def format_size(css_w: int, css_h: int) -> tuple[int, int] | None:
-    """The screen size for a phone of css_w x css_h; None for measures no phone has."""
+def format_size(css_w: int, css_h: int, need: tuple[int, int] | list[int] = (0, 0)) -> tuple[int, int] | None:
+    """The screen size for a phone of css_w x css_h: its shape, large enough that programs fit (MIN_WIDTH x
+    MIN_HEIGHT, or `need` logical pixels) up to the largest desktop; None for measures no phone has."""
     if not all(CSS_RANGE[0] <= v <= CSS_RANGE[1] for v in (css_w, css_h)):
         return None
-    width = min(max(css_w, CSS_WIDTH[0]), CSS_WIDTH[1]) * SCALE
-    height = min(max(css_h, CSS_HEIGHT[0]), CSS_HEIGHT[1]) * SCALE
-    return width // 8 * 8, height  # video timings want a width divisible by 8
+    width, height = min(css_w, MAX_WIDTH), min(css_h, MAX_HEIGHT)
+    factor = max(1, max(MIN_WIDTH, need[0]) / width, max(MIN_HEIGHT, need[1]) / height)
+    factor = max(1, min(factor, MAX_WIDTH / width, MAX_HEIGHT / height))
+    # video timings want a width divisible by 8; the small subtraction keeps exact results from rounding up
+    return (math.ceil(width * factor * SCALE / 8 - 1e-9) * 8,
+            math.ceil(height * factor - 1e-9) * SCALE)
 
 
 def parse_request(line: str) -> str | tuple[int, int] | None:
@@ -124,26 +133,65 @@ def follow_mirror(mirror: str | None, size: str) -> None:
     out(['pkill', '-u', str(os.getuid()), '-f', f'^kasmxproxy -a :0 -v {mirror}( |$)'])
 
 
-def windows() -> list[str]:
-    """Normal program windows (panels and the desktop sit on no workspace: -1)."""
+def windows(dialog: bool = False) -> list[str]:
+    """Normal program windows, or the dialogs (panels and the desktop sit on no workspace: -1)."""
     found = []
     for line in out(['wmctrl', '-l']).splitlines():
         cols = line.split()
-        if len(cols) >= 2 and cols[1] != '-1' and '_NET_WM_WINDOW_TYPE_DIALOG' not in out(
-                ['xprop', '-id', cols[0], '_NET_WM_WINDOW_TYPE']):
+        if len(cols) >= 2 and cols[1] != '-1' and ('_NET_WM_WINDOW_TYPE_DIALOG' in out(
+                ['xprop', '-id', cols[0], '_NET_WM_WINDOW_TYPE'])) == dialog:
             found.append(cols[0])
     return found
 
 
-def maximize(state: dict) -> None:
-    """Every window fills the phone; those not maximized before are remembered."""
+def places() -> dict[str, list[int]]:
+    """window -> [x, y, width, height]"""
+    rows = (line.split() for line in out(['wmctrl', '-lG']).splitlines())
+    return {c[0]: [int(v) for v in c[2:6]] for c in rows if len(c) >= 6}
+
+
+def move(window: str, x: int, y: int) -> None:
+    """wmctrl places the frame but reports the inside: asked a second time, corrected by the difference."""
+    out(['wmctrl', '-i', '-r', window, '-e', f'0,{x},{y},-1,-1'])
+    now = places().get(window)
+    if now and now[:2] != [x, y]:
+        out(['wmctrl', '-i', '-r', window, '-e', f'0,{2 * x - now[0]},{2 * y - now[1]},-1,-1'])
+
+
+def fit_dialogs(width: int, height: int) -> None:
+    """Dialogs are not maximized: one that sticks out of the smaller screen is moved in."""
+    found = places()
+    for window in windows(dialog=True):
+        if window in found:
+            x, y, w, h = found[window]
+            inside = max(0, min(x, width - w)), max(0, min(y, height - h))
+            if inside != (x, y):
+                move(window, *inside)
+
+
+def window_need() -> list[int]:
+    """Logical [width, height] of the desktop at which the minimum sizes of all open windows fit."""
+    need = [0, 0]
     for window in windows():
-        if window in state['windows'] or window in state['seen']:
+        hint = re.search(r'minimum size: (\d+) by (\d+)', out(['xprop', '-id', window, 'WM_NORMAL_HINTS']))
+        if hint:
+            need = [max(need[0], math.ceil(int(hint.group(1)) / SCALE)),
+                    max(need[1], math.ceil(int(hint.group(2)) / SCALE) + PANELS)]
+    return need
+
+
+def maximize(state: dict) -> None:
+    """Every window fills the phone; those not maximized before are remembered. A window is asked until it
+    is maximized once (the window manager refuses while the screen is too small), then left to the person."""
+    for window in windows():
+        if window in state['seen']:
             continue
-        if '_NET_WM_STATE_MAXIMIZED_VERT' not in out(['xprop', '-id', window, '_NET_WM_STATE']):
-            out(['wmctrl', '-i', '-r', window, '-b', f'add,{MAXIMIZED}'])
+        if '_NET_WM_STATE_MAXIMIZED_VERT' in out(['xprop', '-id', window, '_NET_WM_STATE']):
+            state['seen'].append(window)
+            continue
+        out(['wmctrl', '-i', '-r', window, '-b', f'add,{MAXIMIZED}'])
+        if window not in state['windows']:
             state['windows'].append(window)
-        state['seen'].append(window)
 
 
 def panels() -> tuple[dict[int, str], dict[int, list[int]]]:
@@ -217,6 +265,8 @@ def load(path: Path) -> dict | None:
 
 
 def save(path: Path, state: dict) -> None:
+    if load(path) == state:
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix('.tmp')
     tmp.write_text(json.dumps(state))
@@ -234,10 +284,9 @@ def locked():
 
 
 def apply(css: tuple[int, int], mirror: str | None) -> int:
-    size = format_size(*css)
     display = os.environ.get('DISPLAY', '').split('.')[0]
     now = screen(display)
-    if size is None or now is None:
+    if format_size(*css) is None or now is None:
         return 1
     path = state_file(display)
     state = load(path)
@@ -247,13 +296,17 @@ def apply(css: tuple[int, int], mirror: str | None) -> int:
         plan = plan_panels()
         if plan is None:
             return 1
+        found, dialogs = places(), windows(dialog=True)
         state = {'size': now[1], 'mirror': mirror, 'windows': [], 'seen': [], 'panel': plan,
+                 'dialogs': {d: found[d][:2] for d in dialogs if d in found},
                  'xsettings': {p: xfconf_get('xsettings', p) for p in XSETTINGS},
                  'wm_theme': xfconf_get('xfwm4', '/general/theme')}
-    state['mirror'], state['css'], state['seen'] = mirror, list(css), []
+    need = window_need()  # read at every set: a turn or a new start may make the desktop smaller again
+    size = format_size(*css, need)
+    wanted = f'{size[0]}x{size[1]}'
+    state.update(mirror=mirror, css=list(css), seen=[], need=need, set=wanted)
     save(path, state)
     maximize(state)  # before the screen shrinks: the window manager then keeps the old place for later
-    wanted = f'{size[0]}x{size[1]}'
     set_screen(display, wanted)
     follow_mirror(mirror, wanted)
     for prop, (kind, value) in XSETTINGS.items():
@@ -272,6 +325,8 @@ def apply(css: tuple[int, int], mirror: str | None) -> int:
         # a hidden dock cannot be hovered back with a finger, and full-screen windows would cover it
         xfconf_put('xfce4-panel', f'/panels/panel-{bottom["panel"]}/autohide-behavior', 'uint', '0')
     restart_panel()
+    maximize(state)  # windows whose minimum size did not fit the old screen
+    fit_dialogs(*size)
     save(path, state)
     return 0
 
@@ -298,6 +353,10 @@ def restore() -> int:
     follow_mirror(state['mirror'], state['size'])
     for window in state['windows']:
         out(['wmctrl', '-i', '-r', window, '-b', f'remove,{MAXIMIZED}'])
+    still_open = places()
+    for window, (x, y) in state.get('dialogs', {}).items():
+        if window in still_open:
+            move(window, x, y)
     restart_panel()
     path.unlink(missing_ok=True)
     return 0
@@ -309,13 +368,21 @@ def tidy(css: tuple[int, int], mirror: str | None) -> int:
     state = load(path)
     if state is None:
         return RESTORED_ELSEWHERE
-    size, now = format_size(*css), screen(display)
-    if size is None or now is None:
+    now = screen(display)
+    if format_size(*css) is None or now is None:
         return 1
-    if now[1] != f'{size[0]}x{size[1]}':  # the session or the console started again
+    if now[1] != state.get('set'):  # the session or the console started again
         return apply(css, mirror)
-    follow_mirror(mirror, now[1])
+    need = [max(a, b) for a, b in zip(state.get('need', [0, 0]), window_need())]  # grows only
+    size = format_size(*css, need)
+    wanted = f'{size[0]}x{size[1]}'
+    if wanted != now[1]:  # a program that needs more: larger in the same shape, panels stay
+        state.update(need=need, set=wanted, seen=[])
+        save(path, state)
+        set_screen(display, wanted)
+    follow_mirror(mirror, wanted)
     maximize(state)
+    fit_dialogs(*size)
     save(path, state)
     return 0
 
