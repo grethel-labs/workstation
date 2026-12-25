@@ -226,9 +226,10 @@ def run(display: str) -> int:
 
     def launch(app) -> None:
         try:
-            app.launch([], Gdk.Display.get_default().get_app_launch_context())
-        except GLib.Error as exc:
-            print(f'phone home: {app.get_id()}: {exc.message}', file=sys.stderr, flush=True)
+            subprocess.Popen(phone_format.program_command(['gio', 'launch', app.get_filename()]),
+                             stdin=subprocess.DEVNULL, start_new_session=True)
+        except OSError as exc:
+            print(f'phone home: {app.get_id()}: {exc}', file=sys.stderr, flush=True)
         show('start')
 
     clock = label('', 'ws-clock', 1)

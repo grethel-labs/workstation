@@ -97,6 +97,10 @@ höchstens 1400 Punkte je Seite; kleiner wird er erst wieder beim nächsten Umst
   führt zurück zu den Programmen.
 - **Programme** füllen das Bild, ohne Titelleiste. „Fenster“ zeigt die offenen als Karten mit Symbol und Titel
   (antippen: nach vorn; „Schließen“ auf der Karte).
+- **Von der Startseite gestartete Programme** gehören der Sitzung der Person, nicht dem Dienst: ein Neustart
+  des Wächters oder ein `apply` beendet sie nicht. Die Startseite läuft als Dienst im systemd-Benutzermanager
+  (für Browser-Personen ist „lingering“ an); ohne ihn gibt es keine Startseite, nur den Desktop, und das
+  Journal sagt es.
 - **Was sich ändert:** Bildschirmgröße, Skalierung und Mauszeiger; vorhandene Fenster werden maximiert; das
   Dock ist ausgeblendet; die obere Leiste (Menü, Fenstermenü statt Taskliste und Arbeitsflächen, Infobereich
   mit Netz, Ton und Benachrichtigungen, Uhr, Abmelden) verschwindet unter Programmen und steht auf der
@@ -327,7 +331,8 @@ nur per Test abgedeckt).
 Startseite und Karten, live auf der Test-VM in Chromium (als iPhone), Theme `retro-space` und ohne Theme:
 Kacheln, „Alle Apps“ mit Wischen, Programm starten, Karten wechseln und schließen, „Home“, Drehen; zurück
 durch eine Rechner-Seite, „Desktop-Ansicht“ und den Befehl, den ein Moonlight-Start ausführt; Wächter mitten
-im Umstellen beendet, Anmeldung am Rechner, Wächter wieder gestartet. Abmelden von der Startseite ist nicht
+im Umstellen beendet, Anmeldung am Rechner, Wächter wieder gestartet; von der Startseite gestartete Programme
+laufen über Wächter-Neustart, zweites `apply` und die Rückkehr weiter (Konsole und eigene Browser-Sitzung). Abmelden von der Startseite ist nicht
 ausprobiert.
 
 ## Nicht getestet

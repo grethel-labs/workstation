@@ -58,6 +58,56 @@ class Sizes(unittest.TestCase):
         self.assertEqual(phone.top_ids([1, 2, 3, 4, 6, 8, 10], types, {3}, 99), [1, 99, 3, 6, 8, 10])
 
 
+class OwnProcesses(unittest.TestCase):
+    """The start page and what is started from it never belong to the desktop watch: its restart kills all
+    that does."""
+
+    def setUp(self):
+        for patch in (mock.patch.object(phone, 'out', return_value=''),
+                      mock.patch.dict(phone.os.environ, {'DISPLAY': ':11', 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/tmp/s'})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_the_start_page_is_a_service_of_the_persons_manager(self):
+        manager = {'XDG_RUNTIME_DIR': '/run/user/1', 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/1/bus'}
+        with mock.patch.object(phone, 'manager_env', return_value=manager), \
+                mock.patch.object(phone.subprocess, 'run') as run, mock.patch.object(phone.subprocess, 'Popen') as popen:
+            run.return_value.returncode = 0
+            phone.start_home(':11')
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[:2], ['systemd-run', '--user'])
+        self.assertIn('--unit=ws-phone-home-11', argv)
+        self.assertEqual(run.call_args.kwargs['env']['XDG_RUNTIME_DIR'], '/run/user/1')
+        popen.assert_not_called()
+
+    def test_without_a_manager_there_is_no_start_page_and_it_says_so(self):
+        with mock.patch.object(phone, 'manager_env', return_value=None), \
+                mock.patch.object(phone.subprocess, 'run') as run, mock.patch.object(phone.subprocess, 'Popen') as popen, \
+                mock.patch.object(phone.sys, 'stderr') as err:
+            phone.start_home(':11')
+        run.assert_not_called()
+        popen.assert_not_called()
+        self.assertIn('start page did not start', ''.join(c.args[0] for c in err.write.call_args_list))
+
+    def test_a_program_gets_a_scope_of_its_own_and_keeps_the_sessions_bus(self):
+        manager = {'XDG_RUNTIME_DIR': '/run/user/1', 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/1/bus'}
+        with mock.patch.object(phone, 'manager_env', return_value=manager):
+            argv = phone.program_command(['gio', 'launch', '/a.desktop'])
+        self.assertIn('--scope', argv)
+        self.assertEqual(argv[-4:], ['DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/s', 'gio', 'launch', '/a.desktop'][-4:])
+
+    def test_the_windows_key_without_a_start_page_goes_to_the_next_window(self):
+        asked = []
+
+        def out(argv):
+            asked.append(argv)
+            return '_NET_ACTIVE_WINDOW(WINDOW): window id # 0x1, 0x0' if '_NET_ACTIVE_WINDOW' in argv else ''
+
+        with mock.patch.object(phone, 'out', out), mock.patch.object(phone, 'windows', return_value=['0x00000001', '0x00000002']):
+            phone.cards()
+        self.assertEqual(asked[-1], ['wmctrl', '-i', '-a', '0x00000002'])
+
+
 class HomeKey(unittest.TestCase):
     def test_home_leads_to_the_start_page_and_from_there_back(self):
         self.assertEqual(phone.home_steps(False, True), ['on'])
@@ -88,6 +138,7 @@ class SetAndRestore(unittest.TestCase):
                    ('xfce4-panel', '/panels/panel-2/autohide-behavior'): '1',
                    ('xfwm4', '/general/titleless_maximize'): 'false'}
         self.homes = []  # the start page's process: 'start' / 'stop'
+        self.later = []  # panel settings to be said again
         self.size = {':0': '1920x1080'}
         self.ready = True
         self.ids = []
@@ -105,6 +156,7 @@ class SetAndRestore(unittest.TestCase):
                       mock.patch.object(phone, 'restart_panel'),
                       mock.patch.object(phone, 'start_home', lambda d: self.homes.append('start')),
                       mock.patch.object(phone, 'stop_home', lambda d: self.homes.append('stop')),
+                      mock.patch.object(phone, 'put_panels_later', lambda sizes: self.later.append(sizes)),
                       mock.patch.object(phone.time, 'sleep'),
                       mock.patch.object(phone, 'panel_running', lambda: self.ready),
                       mock.patch.object(phone, 'session_ready', lambda: self.ready),
@@ -141,6 +193,15 @@ class SetAndRestore(unittest.TestCase):
         self.assertEqual(self.xf, before)
         self.assertEqual(self.ids[-1], [1, 2])
         self.assertEqual(self.homes, ['start', 'start', 'stop'])
+
+    def test_panel_sizes_are_said_again_later_without_waiting(self):
+        phone.apply((393, 660), None)
+        phone.restore()
+        self.assertIn([2, 'size', '48'], self.later[-1])
+        self.xf[('xfce4-panel', '/panels/panel-2/size')] = '49'
+        with mock.patch.object(phone, 'locked', lambda: phone.contextlib.nullcontext()):
+            phone.panels_again(self.later[-1])
+        self.assertEqual(self.xf[('xfce4-panel', '/panels/panel-2/size')], '48')
 
     def test_a_state_saved_before_an_update_still_leads_all_the_way_back(self):
         before = dict(self.xf)

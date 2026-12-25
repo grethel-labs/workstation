@@ -315,14 +315,41 @@ def home_pattern(display: str) -> str:
     return rf'phone_home\.py {display}( |$)'
 
 
+def manager_env() -> dict[str, str] | None:
+    """How to reach the person's systemd manager (it runs at every login, and lingers for browser users)."""
+    runtime = f'/run/user/{os.getuid()}'
+    if not Path(runtime, 'bus').exists():
+        return None
+    return {'XDG_RUNTIME_DIR': runtime, 'DBUS_SESSION_BUS_ADDRESS': f'unix:path={runtime}/bus'}
+
+
+def program_command(argv: list[str]) -> list[str]:
+    """`argv` in a scope of its own, so that it outlives the start page and its service. The program keeps
+    the session's environment (its session bus may not be the manager's)."""
+    manager = manager_env()
+    if manager is None:
+        return argv
+    session = [f'{k}={os.environ[k]}' for k in manager if k in os.environ]
+    return ['env', *[f'{k}={v}' for k, v in manager.items()], 'systemd-run', '--user', '--scope', '--quiet',
+            '--collect', '--', 'env', *session, *argv]
+
+
+def home_running(display: str) -> bool:
+    return bool(out(['pgrep', '-u', str(os.getuid()), '-f', home_pattern(display)]))
+
+
 def start_home(display: str) -> None:
-    if out(['pgrep', '-u', str(os.getuid()), '-f', home_pattern(display)]):
+    """The start page as a service of the person's own manager. Never as a child of this process: that is the
+    desktop watch's, and its restart (every apply) would kill the page and whatever was started from it."""
+    if home_running(display):
         return
-    log = Path.home() / '.cache' / 'ws-phone-home.log'
-    log.parent.mkdir(parents=True, exist_ok=True)
-    with open(log, 'w') as handle:  # its own session: the watcher's time limit must not end it
-        subprocess.Popen([sys.executable, '-I', str(Path(__file__).resolve().parent / 'phone_home.py'), display],
-                         stdout=handle, stderr=handle, start_new_session=True)
+    manager = manager_env()
+    unit = f'ws-phone-home-{re.sub(r"[^0-9]", "", display)}'
+    argv = ['systemd-run', '--user', '--quiet', '--collect', f'--unit={unit}', '--', sys.executable, '-I',
+            str(Path(__file__).resolve().parent / 'phone_home.py'), display]
+    if manager is None or subprocess.run(argv, env={**os.environ, **manager}, check=False, timeout=15).returncode:
+        print('phone format: the start page did not start (no systemd user manager?); the phone has the desktop',
+              file=sys.stderr)
 
 
 def stop_home(display: str) -> None:
@@ -330,7 +357,14 @@ def stop_home(display: str) -> None:
 
 
 def cards() -> int:
-    out(['pkill', '-USR1', '-u', str(os.getuid()), '-f', home_pattern(os.environ.get('DISPLAY', '').split('.')[0])])
+    display = os.environ.get('DISPLAY', '').split('.')[0]
+    if home_running(display):
+        out(['pkill', '-USR1', '-u', str(os.getuid()), '-f', home_pattern(display)])
+    elif found := windows():  # no start page: "Windows" goes to the next one, as it did before the cards
+        active = re.search(r'# (0x[0-9a-f]+)', out(['xprop', '-root', '_NET_ACTIVE_WINDOW']))
+        current = int(active.group(1), 16) if active else 0
+        at = next((n for n, w in enumerate(found) if int(w, 16) == current), -1)
+        out(['wmctrl', '-i', '-a', found[(at + 1) % len(found)]])
     return 0
 
 
@@ -449,13 +483,32 @@ def apply(css: tuple[int, int], mirror: str | None) -> int:
     return 0
 
 
-def put_panels(top: dict | None, bottom: dict | None) -> None:
-    """The sizes and hiding the panels had before the phone."""
-    wanted = [(top['panel'], k, v) for k, v in (top or {}).get('was', {}).items()] if top else []
+def panel_settings(top: dict | None, bottom: dict | None) -> list[list]:
+    """[panel, key, value] of the sizes and hiding the panels had before the phone."""
+    wanted = [[top['panel'], k, v] for k, v in top.get('was', {}).items()] if top else []
     if bottom:
-        wanted += [(bottom['panel'], 'size', bottom['size']), (bottom['panel'], 'autohide-behavior', bottom['autohide'])]
+        wanted += [[bottom['panel'], 'size', bottom['size']], [bottom['panel'], 'autohide-behavior', bottom['autohide']]]
+    return wanted
+
+
+def put_panels(wanted: list[list]) -> None:
     for panel, key, value in wanted:
         xfconf_put('xfce4-panel', f'/panels/panel-{panel}/{key}', 'uint', value)
+
+
+def put_panels_later(wanted: list[list]) -> None:
+    """The restarting panel writes its own sizes as it quits, a pixel off: they are said again once it is back,
+    in a process of its own, so that nobody (a Moonlight start) waits for it."""
+    subprocess.Popen([sys.executable, '-I', str(Path(__file__).resolve()), 'panels', json.dumps(wanted)],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def panels_again(wanted: list[list]) -> int:
+    time.sleep(PANEL_SECONDS)
+    with locked():
+        if load(state_file(os.environ.get('DISPLAY', '').split('.')[0])) is None:  # not for a phone that is back
+            put_panels(wanted)
+    return 0
 
 
 def restore() -> int:
@@ -468,6 +521,7 @@ def restore() -> int:
     # Running programs take a cursor size only when it is above 0 (GDK): the default (0 or unset) would leave
     # them with the phone's large cursor. So the normal size is said first, and the person's setting comes back.
     default_cursor = state['xsettings'][CURSOR] in (None, '0')
+    said = time.monotonic()
     for prop, (kind, _) in XSETTINGS.items():
         value = str(CURSOR_SIZE) if default_cursor and prop == CURSOR else state['xsettings'][prop]
         xfconf_put('xsettings', prop, kind, value)
@@ -480,7 +534,8 @@ def restore() -> int:
         put_ids(f'/panels/panel-{top["panel"]}/plugin-ids', top['ids'])
         if top['added']:
             xfconf_put('xfce4-panel', f'/plugins/plugin-{top["menu"]}', 'string', None)
-    put_panels(top, bottom)
+    sizes = panel_settings(top, bottom)
+    put_panels(sizes)
     set_screen(display, state['size'])
     follow_mirror(state['mirror'], state['size'])
     for window in state['windows']:
@@ -497,12 +552,11 @@ def restore() -> int:
         xfconf_put('xfce4-keyboard-shortcuts', HOME_KEY, 'string', state['home_key'])
     out(['wmctrl', '-k', 'off'])  # a computer is not handed a desktop with every window hidden
     if default_cursor:
-        time.sleep(RESIZE_SECONDS)  # the programs have the normal size by now
+        time.sleep(max(0.0, RESIZE_SECONDS - (time.monotonic() - said)))  # until the programs have the normal size
         xfconf_put('xsettings', CURSOR, 'int', state['xsettings'][CURSOR])
     restart_panel()
-    time.sleep(PANEL_SECONDS)
-    put_panels(top, bottom)  # the panel writes its own sizes when it quits, a pixel off: say them again
     path.unlink(missing_ok=True)
+    put_panels_later(sizes)
     return 0
 
 
@@ -548,6 +602,8 @@ def main(argv: list[str]) -> int:
         return close()
     if args == ['home']:
         return show_home()
+    if args[:1] == ['panels'] and len(args) == 2:
+        return panels_again(json.loads(args[1]))
     if args == ['cards']:
         return cards()
     if args[:1] == ['restore']:
