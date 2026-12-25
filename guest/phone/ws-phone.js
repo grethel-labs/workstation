@@ -537,7 +537,7 @@
     phoneKey(text('‹ Zurück', '‹ Back'), text('Zurück (Alt+Links)', 'Back (Alt+Left)'), function () { chord([ALT], ['ArrowLeft', 'ArrowLeft']); });
     phoneKey('⌂ Home', text('Desktop zeigen', 'Show the desktop'), function () { chord([CTRL, ALT], ['KeyD', 'd']); });
     phoneKey(text('❐ Fenster', '❐ Windows'), text('Nächstes Fenster', 'Next window'), function () { switchWindow(false); });
-    phoneKey(text('✕ Schließen', '✕ Close'), text('Fenster schließen', 'Close the window'), function () { chord([ALT], ['F4', 'F4']); });
+    phoneKey(text('✕ Schließen', '✕ Close'), text('Fenster schließen', 'Close the window'), function () { chord([CTRL, ALT], ['KeyW', 'w']); });
     button(bar, 'Esc', 'Esc', function () { press('noVNC_send_esc_button'); }).classList.add('ws-more');
     button(bar, 'Tab', 'Tab', function () { press('noVNC_send_tab_button'); }).classList.add('ws-more');
     sticky(text('Strg', 'Ctrl'), text('Strg halten', 'Hold Ctrl'), 'noVNC_toggle_ctrl_button');

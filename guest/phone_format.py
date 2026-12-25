@@ -4,9 +4,11 @@
     phone_format.py set W H [--mirror :N]   W H are the phone's screen in CSS pixels
     phone_format.py tidy W H [--mirror :N]  keep it: maximize new windows, set again after a restart
     phone_format.py restore                 back to what was there before (nothing to do is fine)
+    phone_format.py close                   close the program window in front (the phone's "Close" key)
 
 The screen takes the phone's shape at twice its CSS size and Xfce scales by two, so everything is shown
 twice as large. What gets changed is saved first, per display, and put back exactly by `restore`.
+Windows go back to the place and size they had; those opened on the phone get two thirds of the work area.
 `tidy` exits with 3 when somebody else restored (a Moonlight stream started): do not set it again.
 """
 from __future__ import annotations
@@ -40,6 +42,11 @@ TOP_KEEP = ('applicationsmenu', 'whiskermenu', 'windowmenu', 'systray', 'statusn
             'notification-plugin', 'power-manager-plugin', 'clock', 'actions')
 MAXIMIZED = 'maximized_vert,maximized_horz'
 RESTORED_ELSEWHERE = 3
+# The phone's "Close" key, bound only while the desktop has the phone's shape. Alt+F4 would also close the
+# desktop itself (Xfce then asks to log out).
+CLOSE_KEY = '/commands/custom/<Primary><Alt>w'
+CASCADE = 32  # pixels between windows placed one over the other
+RESIZE_SECONDS = 1.0  # programs take the normal scaling a moment after it is set; then they are placed
 
 
 def format_size(css_w: int, css_h: int, need: tuple[int, int] | list[int] = (0, 0)) -> tuple[int, int] | None:
@@ -150,12 +157,55 @@ def places() -> dict[str, list[int]]:
     return {c[0]: [int(v) for v in c[2:6]] for c in rows if len(c) >= 6}
 
 
-def move(window: str, x: int, y: int) -> None:
+def move(window: str, x: int, y: int, width: int = -1, height: int = -1) -> None:
     """wmctrl places the frame but reports the inside: asked a second time, corrected by the difference."""
-    out(['wmctrl', '-i', '-r', window, '-e', f'0,{x},{y},-1,-1'])
+    out(['wmctrl', '-i', '-r', window, '-e', f'0,{x},{y},{width},{height}'])
     now = places().get(window)
     if now and now[:2] != [x, y]:
-        out(['wmctrl', '-i', '-r', window, '-e', f'0,{2 * x - now[0]},{2 * y - now[1]},-1,-1'])
+        out(['wmctrl', '-i', '-r', window, '-e', f'0,{2 * x - now[0]},{2 * y - now[1]},{width},{height}'])
+
+
+def maximized(window: str) -> bool:
+    return '_NET_WM_STATE_MAXIMIZED_VERT' in out(['xprop', '-id', window, '_NET_WM_STATE'])
+
+
+def work_area(width: int, height: int) -> list[int]:
+    """[x, y, width, height] of the screen without the panels."""
+    found = re.search(r'= (\d+), (\d+), (\d+), (\d+)', out(['xprop', '-root', '_NET_WORKAREA']))
+    return [int(v) for v in found.groups()] if found else [0, 0, width, height]
+
+
+def places_back(before: dict, ours: list[str], now: dict, size: tuple[int, int], area: list[int]):
+    """Where the windows that are not maximized go on the computer's screen of `size`: (window, exact,
+    [x, y, width, height]). `before` holds the windows that were there before the phone (None: maximized),
+    `ours` those the phone maximized."""
+    width, height = size
+    ax, ay, aw, ah = area
+    w, h = aw * 2 // 3, ah * 2 // 3
+    placed = 0
+    for window, (x, y, wide, high) in now.items():
+        old = before.get(window)
+        if old and old[2] <= width and old[3] <= height:
+            yield window, True, old
+        elif window in ours or x < 0 or y < 0 or x + wide > width or y + high > height:
+            step = CASCADE * (placed % 6)
+            placed += 1
+            yield window, False, [ax + (aw - w) // 2 + step, ay + (ah - h) // 2 + step, w, h]
+
+
+def place_windows(state: dict, size: str) -> None:
+    if not windows():
+        return
+    time.sleep(RESIZE_SECONDS)
+    width, height = (int(v) for v in size.split('x'))
+    found = places()
+    now = {window: found[window] for window in windows() if window in found and not maximized(window)}
+    for window, exact, (x, y, w, h) in places_back(state.get('before', {}), state['windows'], now, (width, height),
+                                                   work_area(width, height)):
+        if exact:
+            move(window, x, y, w, h)
+        else:  # the frame's corner: the title bar is inside the work area
+            out(['wmctrl', '-i', '-r', window, '-e', f'0,{x},{y},{w},{h}'])
 
 
 def fit_dialogs(width: int, height: int) -> None:
@@ -186,7 +236,7 @@ def maximize(state: dict) -> None:
     for window in windows():
         if window in state['seen']:
             continue
-        if '_NET_WM_STATE_MAXIMIZED_VERT' in out(['xprop', '-id', window, '_NET_WM_STATE']):
+        if maximized(window):
             state['seen'].append(window)
             continue
         out(['wmctrl', '-i', '-r', window, '-b', f'add,{MAXIMIZED}'])
@@ -297,7 +347,9 @@ def apply(css: tuple[int, int], mirror: str | None) -> int:
         if plan is None:
             return 1
         found, dialogs = places(), windows(dialog=True)
-        state = {'size': now[1], 'mirror': mirror, 'windows': [], 'seen': [], 'panel': plan,
+        state = {'before': {w: None if maximized(w) else found[w] for w in windows() if w in found},
+                 'close_key': xfconf_get('xfce4-keyboard-shortcuts', CLOSE_KEY),
+                 'size': now[1], 'mirror': mirror, 'windows': [], 'seen': [], 'panel': plan,
                  'dialogs': {d: found[d][:2] for d in dialogs if d in found},
                  'xsettings': {p: xfconf_get('xsettings', p) for p in XSETTINGS},
                  'wm_theme': xfconf_get('xfwm4', '/general/theme')}
@@ -311,6 +363,7 @@ def apply(css: tuple[int, int], mirror: str | None) -> int:
     follow_mirror(mirror, wanted)
     for prop, (kind, value) in XSETTINGS.items():
         xfconf_put('xsettings', prop, kind, value)
+    xfconf_put('xfce4-keyboard-shortcuts', CLOSE_KEY, 'string', f'python3 {Path(__file__).resolve()} close')
     if state['wm_theme'] == 'Default':
         xfconf_put('xfwm4', '/general/theme', 'string', 'Default-xhdpi')
     top, bottom = state['panel']['top'], state['panel']['dock']
@@ -357,6 +410,8 @@ def restore() -> int:
     for window, (x, y) in state.get('dialogs', {}).items():
         if window in still_open:
             move(window, x, y)
+    place_windows(state, state['size'])
+    xfconf_put('xfce4-keyboard-shortcuts', CLOSE_KEY, 'string', state.get('close_key'))
     restart_panel()
     path.unlink(missing_ok=True)
     return 0
@@ -387,8 +442,20 @@ def tidy(css: tuple[int, int], mirror: str | None) -> int:
     return 0
 
 
+def close() -> int:
+    """Close the window in front if it is a program's or a dialog; the desktop and the panels stay."""
+    found = re.search(r'# (0x[0-9a-f]+)', out(['xprop', '-root', '_NET_ACTIVE_WINDOW']))
+    if found and int(found.group(1), 16):
+        kind = out(['xprop', '-id', found.group(1), '_NET_WM_WINDOW_TYPE'])
+        if '_TYPE_DESKTOP' not in kind and '_TYPE_DOCK' not in kind:
+            out(['wmctrl', '-i', '-c', found.group(1)])
+    return 0
+
+
 def main(argv: list[str]) -> int:
     args = argv[1:]
+    if args == ['close']:
+        return close()
     if args[:1] == ['restore']:
         try:
             with locked():
