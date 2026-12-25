@@ -37,7 +37,8 @@ MIN_WIDTH, PANELS = 540, 80
 MIN_HEIGHT = 300 + PANELS
 # KasmVNC logs the path without its query, so the message is the path; 404 is the normal answer
 REQUEST_RE = re.compile(r'"GET /ws-format/(?:([0-9]{1,4})x([0-9]{1,4})|(desktop))(?:-[0-9]{1,16})? HTTP/1\.[01]" (?:200|404)')
-XSETTINGS = {'/Gdk/WindowScalingFactor': ('int', str(SCALE)), '/Gtk/CursorThemeSize': ('int', str(24 * SCALE))}
+CURSOR, CURSOR_SIZE = '/Gtk/CursorThemeSize', 24
+XSETTINGS = {'/Gdk/WindowScalingFactor': ('int', str(SCALE)), CURSOR: ('int', str(CURSOR_SIZE * SCALE))}
 TOP_KEEP = ('applicationsmenu', 'whiskermenu', 'windowmenu', 'systray', 'statusnotifier', 'pulseaudio',
             'notification-plugin', 'power-manager-plugin', 'clock', 'actions')
 MAXIMIZED = 'maximized_vert,maximized_horz'
@@ -390,8 +391,12 @@ def restore() -> int:
     state = load(path)
     if state is None:
         return 0
+    # Running programs take a cursor size only when it is above 0 (GDK): the default (0 or unset) would leave
+    # them with the phone's large cursor. So the normal size is said first, and the person's setting comes back.
+    default_cursor = state['xsettings'][CURSOR] in (None, '0')
     for prop, (kind, _) in XSETTINGS.items():
-        xfconf_put('xsettings', prop, kind, state['xsettings'][prop])
+        value = str(CURSOR_SIZE) if default_cursor and prop == CURSOR else state['xsettings'][prop]
+        xfconf_put('xsettings', prop, kind, value)
     if state['wm_theme'] == 'Default':
         xfconf_put('xfwm4', '/general/theme', 'string', 'Default')
     top, bottom = state['panel']['top'], state['panel']['dock']
@@ -412,6 +417,9 @@ def restore() -> int:
             move(window, x, y)
     place_windows(state, state['size'])
     xfconf_put('xfce4-keyboard-shortcuts', CLOSE_KEY, 'string', state.get('close_key'))
+    if default_cursor:
+        time.sleep(RESIZE_SECONDS)  # the programs have the normal size by now
+        xfconf_put('xsettings', CURSOR, 'int', state['xsettings'][CURSOR])
     restart_panel()
     path.unlink(missing_ok=True)
     return 0

@@ -77,6 +77,7 @@ oder Rechner), schaltet die Seite von selbst um:
   zieht mit gedrückter Taste (Fenster verschieben, Text markieren).
 - **Leiste unten:** Tastatur, Esc, Tab, Strg und Alt (rasten ein), Pfeile; „▾“ klappt sie weg. Die
   KasmVNC-Leiste am linken Rand bleibt, ihre Knöpfe sind am Handy fingergroß.
+- **Mauszeiger:** so groß wie das Bild, in das er zeigt, also im selben Verhältnis wie am Rechner.
 - **Stream:** beim ersten Mal das Profil `mobile`; was man danach im Zahnrad ändert, bleibt.
 - **„Desktop-Ansicht“** stellt die bisherige Bedienung wieder her und merkt sich das; „📱 Handy-Ansicht“
   führt zurück.
@@ -97,7 +98,8 @@ höchstens 1400 Punkte je Seite; kleiner wird er erst wieder beim nächsten Umst
   am Handy (unten).
 - **Zurück:** sobald die Seite an einem Rechner (oder Tablet) geöffnet wird, „Desktop-Ansicht“ gewählt wird
   oder ein Moonlight-Stream startet. Alles Geänderte wird vorher gesichert und genau zurückgestellt, das
-  dauert wenige Sekunden. Ein Fenster, das es schon vorher gab, bekommt seinen alten Platz und seine alte
+  dauert wenige Sekunden. Der Mauszeiger wird dabei auch in schon laufenden Programmen wieder normal groß; steht
+  die Größe auf dem Standard (0), sagt das Zurückstellen ihnen kurz 24 und setzt dann wieder 0. Ein Fenster, das es schon vorher gab, bekommt seinen alten Platz und seine alte
   Größe (maximierte bleiben maximiert). Ein Fenster, das erst am Handy dazukam oder nicht mehr auf den
   Bildschirm passt, erscheint mit zwei Dritteln der Arbeitsfläche in der Mitte, weitere jeweils etwas
   versetzt; Programme, die sich selbst maximiert öffnen, bleiben maximiert. Einen

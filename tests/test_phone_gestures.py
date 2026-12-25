@@ -182,6 +182,16 @@ class WheelNotches(unittest.TestCase):
         got = json.loads(subprocess.run(['node', '-e', js], capture_output=True, text=True, check=True).stdout)
         self.assertEqual(got, [2, 1, 0, -2, -2, 4])
 
+@unittest.skipUnless(shutil.which('node'), 'node is not installed')
+class Cursor(unittest.TestCase):
+    """The pointer is shown as large as the picture it points into, its tip where it was."""
+
+    def test_scaled_with_the_picture_around_its_tip(self):
+        js = (f'const p=require({json.dumps(str(PAGE))});'
+              'console.log(JSON.stringify(p.cursorFit({x:200,y:300},194,298,0.33418367346938777)))')
+        got = json.loads(subprocess.run(['node', '-e', js], capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(got, {'origin': '6px 2px', 'transform': 'scale(0.334)'})
+
 
 if __name__ == '__main__':
     unittest.main()
