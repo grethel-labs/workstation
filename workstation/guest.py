@@ -43,7 +43,7 @@ def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str 
                     'tls_cert': ws.browser.tls_cert.resolve() if ws.browser.tls_cert else None,
                     'tls_key': ws.browser.tls_key.resolve() if ws.browser.tls_key else None,
                     'mirror_console': ws.browser.mirror_console,
-                    'quality': ws.browser.quality,
+                    'quality': ws.browser.quality, 'phone': ws.browser.phone,
                     'sign_in': ({'check': ws.browser.sign_in.check, 'user_header': ws.browser.sign_in.user_header}
                                 if ws.browser.sign_in else None)},
         'session': ws.session,

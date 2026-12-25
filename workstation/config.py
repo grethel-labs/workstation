@@ -186,6 +186,7 @@ class Access:
     quality: str = 'wan'  # browser stream profile: off, lan, wan, mobile
     encoder_preset: str = 'superfast'  # stream: x264 speed preset of Sunshine's software encoder
     encoder_threads: int = 2  # stream: Sunshine's min_threads
+    phone: str = 'controls'  # browser on a phone: off, controls, format
 
 
 @dataclass(frozen=True)
@@ -458,10 +459,11 @@ def _proxmox(value: Any) -> Proxmox:
 
 
 BROWSER_QUALITIES = ('off', 'lan', 'wan', 'mobile')
+BROWSER_PHONE = ('off', 'controls', 'format')
 
 
 def _access(value: Any, where: str, tls: bool) -> Access:
-    optional = ({'allowed_networks', 'tls_cert', 'tls_key', 'mirror_console', 'sign_in', 'quality'} if tls
+    optional = ({'allowed_networks', 'tls_cert', 'tls_key', 'mirror_console', 'sign_in', 'quality', 'phone'} if tls
                 else {'allowed_networks', 'encoder_preset', 'encoder_threads'})
     d = _obj(value, where, {'enabled'}, optional)
     enabled = _bool(d['enabled'], f'{where}.enabled')
@@ -477,11 +479,16 @@ def _access(value: Any, where: str, tls: bool) -> Access:
     quality = _str(d.get('quality', 'wan'), f'{where}.quality')
     if quality not in BROWSER_QUALITIES:
         raise ConfigError(f'{where}.quality: expected one of {", ".join(BROWSER_QUALITIES)}')
+    phone = _str(d.get('phone', 'controls'), f'{where}.phone')
+    if phone not in BROWSER_PHONE:
+        raise ConfigError(f'{where}.phone: expected one of {", ".join(BROWSER_PHONE)}')
+    if phone == 'format' and quality == 'off':
+        raise ConfigError(f'{where}.phone: format needs a quality other than off (the page carries the phone script)')
     preset = _str(d.get('encoder_preset', 'superfast'), f'{where}.encoder_preset')
     if preset not in ENCODER_PRESETS:
         raise ConfigError(f'{where}.encoder_preset: expected one of {", ".join(ENCODER_PRESETS)}')
     threads = _int(d.get('encoder_threads', 2), f'{where}.encoder_threads', 1, 16)
-    return Access(enabled, nets, cert, key, mirror, sign_in, quality, preset, threads)
+    return Access(enabled, nets, cert, key, mirror, sign_in, quality, preset, threads, phone)
 
 
 SIGN_IN_PATH_RE = re.compile(r'/[A-Za-z0-9._~/-]{0,200}')
@@ -639,6 +646,9 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
     session = _str(d.get('session', 'desktop'), f'{w}.session')
     if session not in SESSIONS:
         raise ConfigError(f'{w}.session: expected one of {", ".join(SESSIONS)}')
+    raw_browser = d.get('browser')
+    if session == 'tv' and isinstance(raw_browser, dict) and raw_browser.get('phone') == 'format':
+        raise ConfigError(f'{w}.browser.phone: format needs session desktop (the TV picture keeps its size)')
     bundles = [_str(b, f'{w}.bundles') for b in _list(d.get('bundles', []), f'{w}.bundles', 0, len(BUNDLES))]
     if not set(bundles) <= set(BUNDLES) or len(set(bundles)) != len(bundles):
         raise ConfigError(f'{w}.bundles: expected distinct entries of {", ".join(BUNDLES)}')

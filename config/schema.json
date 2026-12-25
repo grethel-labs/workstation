@@ -539,7 +539,7 @@
                 ],
                 "default": "wan",
                 "description": "browser stream profile: H.264 frame rate and quality for the network (off keeps KasmVNC's defaults)"
-              }
+              }, "phone": {"enum": ["off", "controls", "format"], "default": "controls", "description": "the browser desktop on a phone: off leaves the page as on a computer, controls keeps the desktop's size and adds finger controls, format also switches the desktop to the phone's shape until a computer or Moonlight takes it (not with session tv or quality off)"}
             }
           },
           "stream": {

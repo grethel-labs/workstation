@@ -1,10 +1,32 @@
 /* The browser desktop on a phone (installed by the workstation service). It runs before KasmVNC's client.
- * On a phone the desktop keeps its size (nothing asks the server to resize), a finger pans and zooms it,
- * and a bar offers the keys a phone lacks. Computers and large tablets are left as they are. */
+ * On a phone a finger pans and zooms the desktop and a bar offers the keys a phone lacks. With the mode
+ * "format" the page also tells the workstation the phone's size, and the desktop takes that shape.
+ * Computers and large tablets are left as they are. */
 (function () {
   'use strict';
+
+  /* the arithmetic, also run by the tests (guest/phone_format.py computes the same) */
+  function formatSize(w, h) { // CSS pixels of the phone -> pixels of the desktop
+    var clamp = function (v, low, high) { return Math.min(high, Math.max(low, v)); };
+    return { w: Math.floor(clamp(w, 320, 1100) * 2 / 8) * 8, h: clamp(h, 300, 1400) * 2 };
+  }
+  function formatActive(canvas, css) { // has the desktop taken the shape we asked for?
+    var want = formatSize(css.w, css.h);
+    return canvas.width === want.w && canvas.height === want.h;
+  }
+  function formatQuery(css) { return css.w + 'x' + css.h; }
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { formatSize: formatSize, formatActive: formatActive, formatQuery: formatQuery };
+    return;
+  }
+
+  var phoneMode = window.wsPhoneMode || 'controls';
+  function tell(query) { // the request itself is the message: the workstation reads it in its web log
+    if (phoneMode === 'format') fetch('./ws-format/' + query + '-' + Date.now(), { cache: 'no-store', credentials: 'include' })
+      .catch(function () {});
+  }
   var phone = window.matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 600;
-  if (!phone) return;
+  if (!phone) { tell('desktop'); return; } // a computer gets the normal desktop back
   var store = window.localStorage;
   var german = (navigator.language || '').toLowerCase().indexOf('de') === 0;
   var text = function (de, en) { return german ? de : en; };
@@ -28,6 +50,7 @@
   }
 
   if (store.getItem('ws_phone') === 'off') { // the person chose the desktop view: only offer the way back
+    tell('desktop');
     ready(function () {
       var back = document.createElement('div');
       back.id = 'ws-back';
@@ -102,6 +125,19 @@
       return Math.min(a.w / view.w, a.h / view.h);
     }
 
+    var asked = null; // the size last sent (mode "format")
+    var formatted = false;
+
+    function ask(force) {
+      var safe = parseFloat(getComputedStyle(bar).paddingBottom) || 4;
+      var css = { w: Math.round(innerWidth), h: Math.round(innerHeight - 52 - safe) }; // one row of the bar
+      // the height alone changes with the on-screen keyboard: only the width (turning the phone) counts
+      if (phoneMode !== 'format' || (!force && asked && asked.w === css.w)) return;
+      asked = css;
+      view.manual = false;
+      tell(formatQuery(css));
+    }
+
     function place() {
       var a = area();
       var w = view.w * view.scale, h = view.h * view.scale;
@@ -125,8 +161,14 @@
       view.w = c.width;
       view.h = c.height;
       document.documentElement.classList.add('ws-fit');
-      // readable first: never smaller than half size; the whole desktop is one tap away
-      if (!view.manual) view.scale = Math.min(1, Math.max(0.5, area().h / view.h));
+      var fits = !!asked && formatActive(c, asked);
+      if (fits !== formatted) {
+        formatted = fits;
+        view.manual = false;
+        document.documentElement.classList.toggle('ws-format', fits);
+      }
+      // in the phone's shape the whole desktop is shown; else readable first: never smaller than half size
+      if (!view.manual) view.scale = fits ? fitScale() : Math.min(1, Math.max(0.5, area().h / view.h));
       place();
     }
 
@@ -263,11 +305,13 @@
       button(bar, label, title, function (b) {
         press(id);
         b.classList.toggle('ws-on');
-      });
+      }).classList.add('ws-more');
     }
 
     function mode(label, title, name) {
-      button(bar, label, title, function () { arm(name, !armed[name]); }).dataset.mode = name;
+      var b = button(bar, label, title, function () { arm(name, !armed[name]); });
+      b.dataset.mode = name;
+      if (name !== 'right') b.classList.add('ws-more');
     }
 
     button(bar, '▾', text('Leiste ein- und ausklappen', 'Show or hide the bar'), function (b) {
@@ -288,24 +332,34 @@
     sticky(text('Strg', 'Ctrl'), text('Strg halten', 'Hold Ctrl'), 'noVNC_toggle_ctrl_button');
     sticky('Alt', text('Alt halten', 'Hold Alt'), 'noVNC_toggle_alt_button');
     [['←', 'ArrowLeft'], ['↑', 'ArrowUp'], ['↓', 'ArrowDown'], ['→', 'ArrowRight']].forEach(function (a) {
-      button(bar, a[0], a[1], function () { key(a[1]); });
+      button(bar, a[0], a[1], function () { key(a[1]); }).classList.add('ws-more');
     });
     mode(text('Rechtsklick', 'Right'), text('Nächstes Tippen ist ein Rechtsklick', 'The next tap is a right click'), 'right');
     mode(text('Scrollen', 'Scroll'), text('Ein Finger scrollt', 'One finger scrolls'), 'scroll');
     mode(text('Ziehen', 'Drag'), text('Ein Finger zieht mit gedrückter Maustaste', 'One finger drags with the button held'), 'drag');
-    button(bar, '−', text('Verkleinern', 'Zoom out'), function () { var a = area(); zoom(0.8, a.w / 2, a.h / 2); });
-    button(bar, '+', text('Vergrößern', 'Zoom in'), function () { var a = area(); zoom(1.25, a.w / 2, a.h / 2); });
+    button(bar, text('Mehr', 'More'), text('Weitere Tasten', 'More keys'), function (b) {
+      b.classList.toggle('ws-on', bar.classList.toggle('ws-open'));
+      layout();
+    }).className = 'ws-toggle';
+    button(bar, '−', text('Verkleinern', 'Zoom out'), function () { var a = area(); zoom(0.8, a.w / 2, a.h / 2); }).classList.add('ws-zoom');
+    button(bar, '+', text('Vergrößern', 'Zoom in'), function () { var a = area(); zoom(1.25, a.w / 2, a.h / 2); }).classList.add('ws-zoom');
     button(bar, text('Ganz', 'Fit'), text('Ganzen Desktop zeigen', 'Show the whole desktop'), function () {
       view.manual = true;
       view.scale = fitScale();
       place();
-    });
-    button(bar, text('Desktop-Ansicht', 'Desktop view'), text('Ohne Handy-Bedienung', 'Without the phone controls'), desktopView);
+    }).classList.add('ws-zoom');
+    button(bar, text('Desktop-Ansicht', 'Desktop view'), text('Ohne Handy-Bedienung', 'Without the phone controls'), desktopView)
+      .classList.add('ws-more');
 
     document.body.appendChild(pad);
     document.body.appendChild(bar);
     window.addEventListener('orientationchange', function () { view.manual = false; });
     if (window.visualViewport) window.visualViewport.addEventListener('resize', layout);
+    var turned;
+    window.addEventListener('resize', function () { clearTimeout(turned); turned = setTimeout(function () { ask(false); }, 600); });
+    // coming back to the page: a computer may have taken the desktop in between
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) ask(true); });
+    ask(true);
     setInterval(layout, 500); // the picture appears late and changes size with the console
   });
 })();

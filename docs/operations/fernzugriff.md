@@ -55,7 +55,15 @@ H.264-Strom mit 60 fps kam auf der nachgebildeten WAN-Strecke nicht zuverlässig
 Strecke VPS → Labor durch den Tunnel: 26 ms RTT, kaum Schwankung (5 Pings). Das Labor zur
 öffentlichen Adresse des VPS schwankte stärker (25–81 ms).
 
-## Der Browser-Desktop am Handy
+## Der Browser-Desktop am Handy (Workstation vom Handy bedienen)
+
+Die Einstellung `browser.phone` je Workstation wählt, was die Seite am Handy tut:
+
+| Wert | Am Handy |
+|------|----------|
+| `controls` (Vorgabe) | Der Desktop behält seine Größe; Verschieben, Zoomen, Tastenleiste (unten beschrieben). |
+| `format` | Zusätzlich schaltet **der Desktop selbst** ins Handy-Format (nächster Abschnitt). |
+| `off` | Die Seite bleibt am Handy wie am Rechner. |
 
 Auf Geräten mit Touch-Bildschirm, deren kürzere Seite unter 600 Punkten liegt (Handys, nicht Tablets
 oder Rechner), schaltet die Seite von selbst um:
@@ -74,6 +82,26 @@ oder Rechner), schaltet die Seite von selbst um:
   führt zurück.
 - **Vollbild:** „Zum Home-Bildschirm“ (Teilen-Menü) öffnet den Desktop ohne Adressleiste.
 - Mit `"quality": "off"` bleibt die KasmVNC-Seite unverändert, also ohne all das.
+
+### Handy-Format (`browser.phone: format`)
+
+Der Desktop bekommt die Form des Handy-Bildschirms (hochkant oder quer, folgt dem Drehen) und Xfce skaliert
+mit 2: alles ist etwa doppelt so groß, nichts muss verschoben werden.
+
+- **Was sich ändert:** Bildschirmgröße, Skalierung und Mauszeiger; vorhandene Fenster werden maximiert; die
+  obere Leiste zeigt Menü, Fenstermenü (statt Taskliste und Arbeitsflächen), Infobereich, Uhr, Abmelden; das
+  Dock wird so klein wie nötig und bleibt immer sichtbar. Die Tastenleiste hat eine Reihe, der Rest liegt
+  hinter „Mehr“.
+- **Zurück:** sobald die Seite an einem Rechner (oder Tablet) geöffnet wird, „Desktop-Ansicht“ gewählt wird
+  oder ein Moonlight-Stream startet. Alles Geänderte wird vorher gesichert und genau zurückgestellt. Einen
+  Zeitablauf gibt es nicht: ohne eines davon bleibt das Format, auch nach Schließen der Seite.
+- **Wer umstellen darf:** jede Person nur ihre eigene Sitzung; die Konsole nur, wer sie hält (mit
+  `one_desktop` bekommt man sie durch die Anmeldung) und nur, wenn niemand sie streamt. Sonst gilt
+  `controls`. Ein Moonlight-Stream, der nur **getrennt** und nicht beendet wurde, zählt weiter als laufend.
+- **Grenzen:** Manche Programme haben eine Mindestbreite, die größer ist als ein Handy (z. B. Chrome etwa
+  500 Punkte) und werden dann abgeschnitten. Nur Programmfenster werden maximiert, Dialoge nicht. Die
+  Widgets eines Themes sind für den großen Bildschirm gebaut.
+- **Nicht möglich:** mit `session: tv` (das TV-Bild behält seine Größe) und mit `quality: off`.
 
 **Umlaute:** Am gespiegelten Desktop (`one_desktop`, `mirror_console`) kommen ä ö ü Ä Ö Ü ß € § ° an
 (die Workstation belegt dafür freie Tasten). Andere Zeichen außerhalb der US-Belegung (é, ñ …) gehen
@@ -239,8 +267,14 @@ Start des eigenen Eintrags, Bild, Ton, Trennen, erneut verbinden, Abmelden an de
 sich wieder an, der Stream geht danach), Wechsel über den Eintrag einer anderen Person, Ablehnung eines
 Wechsels während eines laufenden Streams, Speicherfrage eines Editors beim Wechsel.
 
+Handy-Format, live auf der Test-VM mit Chromium-Handy-Emulation: hochkant, quer und Drehen, Themes
+`retro-space` und Xfce-Standard, zwei Konsolen-Personen, eigene Browser-Sitzung, zurück durch eine
+Rechner-Seite und durch einen Moonlight-Start, Ablehnung während eines Streams, Neustart der Sitzung und
+`apply` im Handy-Format, `controls` unverändert.
+
 ## Nicht getestet
 
+- Das Handy-Format an einem echten Gerät (Drehen, Adressleiste, Bildschirmtastatur).
 - Ein echter Mac, ein iPhone oder iPad mit Moonlight, deren Dekoder, WLAN und Mobilfunk; der Mac-Browser
   zusammen mit `one_desktop`.
 - Die Moonlight-Oberfläche selbst bei einem Wechsel (getestet über die Befehlszeile).

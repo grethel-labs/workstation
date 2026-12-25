@@ -13,3 +13,8 @@ html.ws-phone.ws-fit #noVNC_container { position: fixed !important; margin: 0 !i
 /* KasmVNC's own panel stays; its buttons just become finger-sized. */
 html.ws-phone #noVNC_control_bar_anchor { z-index: 120; }
 html.ws-phone #noVNC_control_bar .noVNC_button { min-width: 44px; min-height: 44px; }
+/* The desktop has the phone's shape: nothing to zoom, one row of keys, the rest behind "More". */
+#ws-bar button.ws-toggle { display: none; }
+html.ws-format #ws-bar button.ws-zoom, html.ws-format #ws-bar:not(.ws-open) button.ws-more { display: none; }
+html.ws-format #ws-bar:not(.ws-closed) button.ws-toggle { display: inline-block; }
+html.ws-format #ws-bar button { min-width: 40px; padding: 0 4px; }
