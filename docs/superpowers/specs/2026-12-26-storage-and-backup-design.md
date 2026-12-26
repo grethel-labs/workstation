@@ -314,11 +314,20 @@ root helper. A snapshot that was not frozen still has an open journal; reading s
 ### 9.3 Steam
 
 `appmanifest_<id>.acf` holds the state ("fully installed"), the build number, the size on disk and per depot the
-manifest number. It holds **no checksum of any file and no record of files changed by hand**, so alone it is not
-enough. Steam keeps the depot manifests with a checksum per file in `depotcache`, according to community sources;
-their file names may be encrypted, and without an account none of this could be checked here. Therefore
-**phase 1 backs up Steam games whole** and only says which of them Steam records as installed. To check with a
-real installation: whether `depotcache` can be read for a proof per file.
+manifest number. It holds no checksum of any file. Steam keeps the depot manifests in `depotcache`, and they do.
+
+Measured with SteamCMD and an anonymous sign-in (a free redistributable, 111 MB, 4 files): the manifest
+`depotcache/<depot>_<manifest>.manifest` is readable without Steam (a short header per section, then Protocol
+Buffers), lists every file with its size and SHA-1, names were not encrypted, and all four checksums matched the
+files. So a proof **per file** is possible: a file whose checksum equals Steam's record is left out, a changed or
+added file (a mod) is backed up. The record is a file in the guest, so the list says "according to Steam", not
+"checked".
+
+Not checked: the desktop client with a bought game (no account was used); it may write names encrypted
+(`filenames_encrypted` in the manifest). If a game has no readable manifest, the fallback is: left out only when
+Steam records it as fully installed **and** nothing points to a change (no file newer than Steam's last update,
+the total size fits, no known mod folder); otherwise the whole game is backed up. Saved games, `compatdata` and
+`userdata` are always backed up, also when the game is left out.
 
 ### 9.4 Still open
 
