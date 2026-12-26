@@ -1,6 +1,6 @@
 # Storage and backup of a workstation: design
 
-Date: 2026-12-26. Status: **draft for the owner's approval; nothing is built.** The owner chose way A
+Date: 2026-12-26. Status: **approved by the owner on 2026-12-26; nothing is built yet.** The owner chose way A
 (section 4) and the rules in section 2; calls made while writing are listed under *Rulings*.
 Issue: [workstation#12](https://github.com/grethel-labs/workstation/issues/12).
 
