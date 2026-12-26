@@ -31,12 +31,59 @@ def emit(result: dict, fmt: str) -> None:
         print(f'  {step}' if isinstance(step, str) else f'  {step["target"]}: {step["text"]}')
     for problem in result.get('problems', []):
         print(f'  problem: {problem}')
+    if result['result'] == 'dry_run':
+        for name, report in result['workstations'].items():
+            print(f'  {name}')
+            for line in report_lines(report):
+                print(f'    {line}')
+        return
     for name, ws in result.get('workstations', {}).items() if isinstance(result.get('workstations'), dict) else []:
         print(f'  {name}: ' + ', '.join(f'{k}={v}' for k, v in ws.items() if k != 'browser'))
         for b in ws.get('browser', []) or []:
             print(f'    browser {b["user"]}: {b["url"]} (certificate SHA-256 {b.get("fingerprint")})')
     if result.get('kiosk'):
         print(f"  kiosk: {result['kiosk']}")
+
+
+def _size(n: int) -> str:
+    for unit, factor in (('GiB', 1024 ** 3), ('MiB', 1024 ** 2), ('KiB', 1024)):
+        if n >= factor:
+            return f'{n / factor:.1f} {unit}'
+    return f'{n} bytes'
+
+
+LEFT_OUT = {'excluded': 'your choice (backup.exclude)', 'loadable': 'can be loaded again', 'cache': 'caches'}
+
+
+def report_lines(report: dict) -> list[str]:
+    """The dry run as text: sums; names only of public things, chosen paths and large unknown folders."""
+    lines = []
+    shared = [('shared folders', report['shared'])] if 'shared' in report else []
+    for person, r in [*sorted(report.get('people', {}).items()), *shared]:
+        lines.append(f'{person}:')
+        if 'error' in r:
+            lines.append(f'  {r["error"]}')
+            continue
+        size, files = r['totals']['backup']
+        lines.append(f'  backed up {_size(size)} in {files} files')
+        for reason, text in LEFT_OUT.items():
+            size, files = r['totals'][reason]
+            if files:
+                lines.append(f'  left out {_size(size)} in {files} files: {text}')
+        lines += [f'    {" ".join(filter(None, (x["kind"], x["name"])))}: {_size(x["bytes"])}, {x["evidence"]}' for x in r['listed']]
+        lines += [f'    chosen: {x["path"]} ({_size(x["bytes"])})' for x in r['named']]
+        lines += [f'  not recognised, over 5 GiB, backed up: {x["path"]} ({_size(x["bytes"])})' for x in r['large']]
+        if r.get('unreadable'):
+            lines.append(f'  could not be read: {r["unreadable"]} (backed up)')
+        if r.get('truncated'):
+            lines.append('  too many files or folders too deep: the rest was not looked at and is backed up')
+    lines += [f'not looked at (a link or a file beside the folders), backed up: {x}' for x in report.get('not_looked_at', [])]
+    return [printable(line) for line in lines]
+
+
+def printable(text: str) -> str:
+    """Names are chosen by the people of a workstation: show what a terminal would act on, or cannot write, escaped."""
+    return ''.join(c if c.isprintable() else c.encode('unicode_escape').decode('ascii') for c in text)
 
 
 def _sources(app: dict) -> list[str]:
@@ -75,6 +122,7 @@ def main(argv: list[str] | None = None, factories=None) -> int:
     parser.add_argument('--delete-volumes', action='store_true',
                         help='destroy: also delete the data volumes (otherwise they are kept with a holder VM)')
     parser.add_argument('--user', metavar='NAME', help='vault-password: the user whose master password is shown')
+    parser.add_argument('--dry-run', action='store_true', help='backup: show what would be backed up and left out')
     parser.add_argument('--force', action='store_true', help='console: switch even while the holder streams with Moonlight')
     parser.add_argument('--set', metavar='MOOD', help='mood: the mood to show now (an id of guest/moods.json)')
     args = parser.parse_args(argv)
@@ -108,7 +156,7 @@ def main(argv: list[str] | None = None, factories=None) -> int:
         print(('Made just now. ' if created else '') + 'This is the master password of the password manager: set it at the '
               'first single sign-on login, then keep it only in OpenBao.', file=sys.stderr)
         return OK
-    if args.operation in ('backup', 'restore', 'upgrade'):
+    if args.operation in ('restore', 'upgrade') or (args.operation == 'backup' and not args.dry_run):
         emit({**base, 'result': 'not_implemented'}, args.format)
         return NOT_IMPLEMENTED
     if args.operation == 'mood':
@@ -172,6 +220,17 @@ def main(argv: list[str] | None = None, factories=None) -> int:
             problems = ops.health_problems(cfg, st)
             emit({**base, 'result': 'healthy' if not problems else 'unhealthy', 'problems': problems, **st}, args.format)
             return OK if not problems else FAILED
+        if args.operation == 'backup':
+            from .guest import stocktake_request
+            out, failed = {}, []
+            for ws in cfg.workstations:
+                st = pve.vm(ws.vmid)
+                if st and st.get('status') == 'running':
+                    out[ws.name] = guest(ws).stocktake(stocktake_request(ws))
+                else:
+                    failed.append(f'{ws.name}: the VM is not running')
+            emit({**base, 'result': 'dry_run', 'workstations': out, **({'problems': failed} if failed else {})}, args.format)
+            return OK if not failed else FAILED
         if args.operation == 'mood':
             import time
             from .guest import mood_document
