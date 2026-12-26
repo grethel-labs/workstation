@@ -259,6 +259,8 @@ class Workstation:
     one_desktop: bool = False  # one desktop per holder: the browser shows the console; signing in takes it over
     apps: list[dict] = field(default_factory=list)
     volumes: dict[str, int] = field(default_factory=dict)  # volume name -> size in GiB (see VOLUMES)
+    backup_exclude: list[str] = field(default_factory=list)  # paths a person chose to leave out of backups
+    backup_always: list[str] = field(default_factory=list)  # paths that are backed up whatever the rules say
     workspace: Workspace | None = None
 
     @property
@@ -576,7 +578,7 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
     w = f'workstations[{i}]'
     d = _obj(value, w, {'name', 'vmid', 'cores', 'memory_mib', 'disk_gib', 'gpu', 'users', 'browser', 'stream'},
              {'network', 'interfaces', 'screens', 'reserved_cores', 'memory_min_mib', 'session', 'bundles', 'mood', 'desktop', 'usb',
-              'tv', 'ambilight', 'cec', 'console_users', 'follow_console', 'one_desktop', 'apps', 'volumes', 'workspace'})
+              'tv', 'ambilight', 'cec', 'console_users', 'follow_console', 'one_desktop', 'apps', 'volumes', 'workspace', 'backup'})
     if ('network' in d) == ('interfaces' in d):
         raise ConfigError(f'{w}: set network or interfaces, not both' if 'network' in d else f'{w}: set network or interfaces')
     if 'network' in d:
@@ -708,6 +710,7 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
     if 'library' in volumes and 'shared' in {u.name for u in users}:
         raise ConfigError(f'{w}.users: the name shared is the shared folder of the library volume')
     apps = [_app_secrets(a, f'{w}.apps') for a in apps]
+    backup = _obj(d.get('backup', {}), f'{w}.backup', set(), {'exclude', 'always'})
     return Workstation(
         name=_str(d['name'], f'{w}.name', NAME_RE),
         vmid=_int(d['vmid'], f'{w}.vmid', 100, 999999999 - HOLDER_OFFSET),
@@ -736,7 +739,20 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
         apps=apps,
         volumes=volumes,
         workspace=workspace,
+        backup_exclude=_data_paths(backup.get('exclude', []), f'{w}.backup.exclude'),
+        backup_always=_data_paths(backup.get('always', []), f'{w}.backup.always'),
     )
+
+
+def _data_paths(value: Any, where: str) -> list[str]:
+    """Files or folders on the data disks, written out in full."""
+    paths = _list(value, where, 0, 256)
+    for i, path in enumerate(paths):
+        parts = path.split('/') if isinstance(path, str) else []
+        if (len(parts) < 3 or parts[0] != '' or parts[1] not in ('home', 'workspace', 'library') or len(path) > 1000
+                or not path.isprintable() or any(x in ('', '.', '..') for x in parts[2:])):
+            raise ConfigError(f'{where}[{i}]: a full path below /home, /workspace or /library')
+    return paths
 
 
 def _volumes(value: Any, where: str) -> dict[str, int]:

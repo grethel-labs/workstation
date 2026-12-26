@@ -751,6 +751,29 @@
               }
             }
           },
+          "backup": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "bin/service backup --dry-run: paths below /home, /workspace or /library",
+            "properties": {
+              "exclude": {
+                "type": "array",
+                "maxItems": 256,
+                "items": {
+                  "type": "string",
+                  "pattern": "^/(home|workspace|library)/"
+                }
+              },
+              "always": {
+                "type": "array",
+                "maxItems": 256,
+                "items": {
+                  "type": "string",
+                  "pattern": "^/(home|workspace|library)/"
+                }
+              }
+            }
+          },
           "workspace": {
             "type": "object",
             "additionalProperties": false,

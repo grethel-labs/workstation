@@ -69,6 +69,18 @@ def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str 
     }
 
 
+def stocktake_request(ws: Workstation) -> dict:
+    """What the stock-take needs to know from the configuration; no secrets."""
+    mods = []
+    for app in ws.apps:
+        for instance in (app.get('options') or {}).get('instances', []) if app.get('id') == 'minecraft' else []:
+            for item in [*instance.get('mods', []), *instance.get('shaderpacks', [])]:
+                if item.get('url'):
+                    mods.append({'filename': item.get('filename') or item['url'].rsplit('/', 1)[-1],
+                                 'sha256': item['sha256'], 'url': item['url']})
+    return {'exclude': ws.backup_exclude, 'always': ws.backup_always, 'mods': mods}
+
+
 def _json(out: str) -> dict:
     lines = out.strip().splitlines()
     try:
@@ -126,6 +138,12 @@ class Guest:
         self._upload()
         return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', 'mood'],
                                      stdin=json.dumps(doc), timeout=300))
+
+    def stocktake(self, request: dict) -> dict:
+        """What a backup would take and leave out (guest/stocktake.py); reads only."""
+        self._upload()
+        return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/stocktake.py', 'collect'],
+                                     stdin=json.dumps(request), timeout=6 * 3600))
 
     def set_console(self, user: str, force: bool = False) -> dict:
         """Give the GPU console to USER now (the guest ends the current console session)."""
