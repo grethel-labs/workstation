@@ -8,6 +8,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -361,6 +362,54 @@ class Careful(unittest.TestCase):
         os.close(write)
 
 
+class Names(Tree):
+    """Names are the person's to choose; none of them may cost the report."""
+
+    def test_an_odd_or_long_public_name_is_cleaned_not_refused(self):
+        folder = '.local/share/Steam/steamapps'
+        acf = ('"AppState" { "appid" "7" "StateFlags" "4" "installdir" "Game" "name" "Ga\u200bme\x1b' + 'x' * 400 +
+               '" "LastUpdated" "9999999999" "SizeOnDisk" "4" }')
+        self.put(f'{folder}/appmanifest_7.acf', acf.encode())
+        self.put(f'{folder}/common/Game/g.pak', b'data')
+        result = stocktake.check(self.scan(), [self.home])
+        (item,) = result['listed']
+        self.assertTrue(item['name'].isprintable() and len(item['name']) <= 300 and item['name'].startswith('Ga?me?x'))
+
+    def test_a_long_chosen_path_comes_back(self):
+        path = os.path.join(self.home, *['d' * 100] * 4)
+        os.makedirs(path)
+        Path(path, 'f').write_text('x')
+        result = stocktake.check(self.scan(exclude=[path]), [self.home])
+        self.assertEqual(result['named'][0]['path'], path)
+
+
+class Worker(unittest.TestCase):
+    """The process of a person is read with limits: its owner can only spoil their own result."""
+
+    def run_worker(self, code, **kw):
+        return stocktake.answer_of([sys.executable, '-c', code], '{}', **kw)
+
+    def test_an_answer_beyond_the_limit_ends_the_process(self):
+        started = time.monotonic()
+        with self.assertRaisesRegex(stocktake.Unusable, 'too long'):
+            self.run_worker('import sys\nwhile True: sys.stdout.write("x" * 65536)', limit=1 << 20)
+        self.assertLess(time.monotonic() - started, 20)
+
+    def test_a_process_that_hangs_is_ended(self):
+        with self.assertRaisesRegex(stocktake.Unusable, 'too long'):
+            self.run_worker('import time; time.sleep(60)', seconds=1)
+
+    def test_a_crash_tells_the_code_and_the_kind_never_the_message(self):
+        with self.assertRaises(stocktake.Unusable) as caught:
+            self.run_worker('raise KeyError("/home/anna/diary of a secret.txt")')
+        self.assertIn('1', str(caught.exception))
+        self.assertIn('KeyError', str(caught.exception))
+        self.assertNotIn('diary', str(caught.exception))
+
+    def test_a_good_answer_and_much_noise_on_stderr(self):
+        self.assertEqual(self.run_worker('import sys; sys.stderr.write("x" * 3000000); print("{}")'), {})
+
+
 class Collect(unittest.TestCase):
     """Root only puts results together: every person is scanned with their own rights, and what comes back
     is checked."""
@@ -386,7 +435,7 @@ class Collect(unittest.TestCase):
             return stocktake.scan(request, fetch=Web(), rules=saves.Saves([], {}))
         self.collect(spawn)
         self.assertEqual(sorted(seen), [('anna', ['/home/anna', '/library/anna']), ('ben', ['/home/ben']),
-                                        ('shared', ['/workspace', '/library/shared'])])
+                                        ('shared folders', ['/workspace', '/library/shared'])])
 
     def test_a_person_can_only_judge_their_own_files(self):
         def spawn(who, request):
@@ -398,6 +447,23 @@ class Collect(unittest.TestCase):
         self.assertIn('error', out['people']['anna'])
         self.assertEqual(out['excluded'], [])
         self.assertNotIn('error', out['people']['ben'])
+
+    def test_every_folder_is_in_the_report(self):
+        os.makedirs(f'{self.tmp.name}/home/shared')
+        os.symlink('/tmp', f'{self.tmp.name}/home/elsewhere')
+        out = self.collect(lambda who, request: stocktake.scan(request, fetch=Web(), rules=saves.Saves([], {})))
+        self.assertEqual(sorted(out['people']), ['anna', 'ben', 'shared'])
+        self.assertIn('totals', out['shared'])
+        self.assertEqual(out['not_looked_at'], [f'{self.tmp.name}/home/elsewhere'])
+
+    def test_an_answer_nested_without_end_costs_only_that_person(self):
+        def spawn(who, request):
+            if who['name'] == 'ben':
+                return json.loads('[' * 200_000 + ']' * 200_000)
+            return stocktake.scan(request, fetch=Web(), rules=saves.Saves([], {}))
+        out = self.collect(spawn)
+        self.assertIn('RecursionError', out['people']['ben']['error'])
+        self.assertNotIn('error', out['people']['anna'])
 
     def test_a_broken_answer_costs_only_that_person(self):
         def spawn(who, request):

@@ -20,12 +20,14 @@ import os
 import pwd
 import re
 import select
+import selectors
 import signal
 import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -36,6 +38,8 @@ CACHE_PROOF_OVER = 100 * 1024 * 1024
 LARGE = 5 * 1024 ** 3
 MAX_FILES, MAX_DEPTH = 2_000_000, 64
 MAX_ANSWER, WORKER_SECONDS = 256 * 1024 * 1024, 4 * 3600
+NAME_LENGTH, PATH_LENGTH = 300, 1000  # as config.py allows for chosen paths
+SHARED = 'shared folders'  # not a user name: those have no space
 REASONS = ('excluded', 'loadable', 'cache')
 KINDS = ('huggingface', 'ollama', 'flatpak', 'image', 'minecraft', 'mod', 'steam')
 TAG = b'Signature: 8a477f597d28d172789f06886806bc55'
@@ -135,6 +139,11 @@ def _below(path: str, prefixes: list[str]) -> str | None:
     return next((x for x in prefixes if path == x or path.startswith(x + '/')), None)
 
 
+def tidy(name: str) -> str:
+    """A public name as the report takes it: a game or mod may call itself anything."""
+    return ''.join(c if c.isprintable() else '?' for c in name)[:NAME_LENGTH]
+
+
 def scan(request: dict, fetch=proofs.web_fetch, rules: saves.Saves | None = None, run=run_program) -> dict:
     rules = rules or saves.load()
     exclude, always = request.get('exclude') or [], request.get('always') or []
@@ -172,7 +181,7 @@ def scan(request: dict, fetch=proofs.web_fetch, rules: saves.Saves | None = None
             proof = claim and claim.expected()
             if proof and (claim.algo is None or hashes(path, claim.algo) == proof):
                 reason = 'loadable'
-                count(listed.setdefault((claim.kind, claim.name, claim.evidence), [0, 0]), size)
+                count(listed.setdefault((claim.kind, tidy(claim.name), claim.evidence), [0, 0]), size)
             elif claim is None and size <= CACHE_PROOF_OVER and (CACHE_RE.search(rel) or _tagged(path, root['path'], tagged)):
                 reason = 'cache'
             else:
@@ -213,15 +222,19 @@ def _large(folders: dict, roots: list[str]) -> list[dict]:
 
 # --- root: one scan per person, answers checked ----------------------------------------------------
 
+class Unusable(ValueError):
+    """Why an answer was not taken; the message is ours and holds nothing of the person's."""
+
+
 def _number(value) -> int:
     if type(value) is not int or value < 0:
-        raise ValueError('not a number')
+        raise Unusable('not a number')
     return value
 
 
-def _text(value) -> str:
-    if not isinstance(value, str) or len(value) > 300 or not value.isprintable():
-        raise ValueError('not a name')
+def _text(value, length: int = NAME_LENGTH) -> str:
+    if not isinstance(value, str) or len(value) > length or not value.isprintable():
+        raise Unusable('not a name')
     return value
 
 
@@ -230,7 +243,7 @@ def check(result: dict, roots: list[str]) -> dict:
     def own(path, or_root=False) -> str:
         if not isinstance(path, str) or os.path.normpath(path) != path or not (
                 any(path.startswith(r + '/') for r in roots) or (or_root and path in roots)):
-            raise ValueError('a path outside the own folders')
+            raise Unusable('a path outside the own folders')
         return path
 
     out = {'excluded': [[own(p), _number(s), _number(m), r] for p, s, m, r in result['excluded']
@@ -241,7 +254,7 @@ def check(result: dict, roots: list[str]) -> dict:
                        'evidence': _text(x['evidence']), 'bytes': _number(x['bytes']), 'files': _number(x['files'])}
                       for x in result['listed']],
            # configured by the operator, so only its own words come back
-           'named': [{'path': _text(x['path']), 'bytes': _number(x['bytes']), 'files': _number(x['files'])}
+           'named': [{'path': _text(x['path'], PATH_LENGTH), 'bytes': _number(x['bytes']), 'files': _number(x['files'])}
                      for x in result['named']],
            'unreadable': _number(result['unreadable']), 'truncated': result['truncated'] is True}
     cache = {}
@@ -254,7 +267,7 @@ def check(result: dict, roots: list[str]) -> dict:
 
 
 def _fail():
-    raise ValueError('unexpected value')
+    raise Unusable('unexpected value')
 
 
 def watch_caller(fd: int, stop) -> None:
@@ -287,19 +300,67 @@ def spawn_as(who: dict, request: dict) -> dict:
     argv = ['setpriv', f'--reuid={who["uid"]}', f'--regid={who["gid"]}', *groups, 'env', '-i',
             f'HOME={who["home"]}', 'PATH=/usr/bin:/bin', 'LANG=C.UTF-8',
             'nice', '-n', '19', 'ionice', '-c', '3', sys.executable, '-I', '-B', str(Path(__file__).resolve()), 'scan']
-    worker = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    return answer_of(argv, json.dumps(request))
+
+
+def answer_of(argv: list[str], request: str, limit: int = MAX_ANSWER, seconds: float = WORKER_SECONDS):
+    """Run a scan and read its answer. The process belongs to the person, so it is not trusted to stop:
+    more than limit bytes or longer than seconds ends it, and only the end of its error output is kept."""
+    worker = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               start_new_session=True)
     _running.append(worker)
+
+    def send() -> None:
+        try:
+            worker.stdin.write(request.encode())
+            worker.stdin.close()
+        except OSError:
+            pass
+
+    out, err, deadline = bytearray(), bytearray(), time.monotonic() + seconds
     try:
-        out, err = worker.communicate(json.dumps(request), timeout=WORKER_SECONDS)
-    except subprocess.TimeoutExpired:
-        os.killpg(worker.pid, signal.SIGKILL)
-        raise
+        threading.Thread(target=send, daemon=True).start()
+        with selectors.DefaultSelector() as ready:
+            ready.register(worker.stdout, selectors.EVENT_READ, out)
+            ready.register(worker.stderr, selectors.EVENT_READ, err)
+            while ready.get_map():
+                if time.monotonic() > deadline:
+                    raise Unusable('the scan took too long')
+                events = ready.select(timeout=1)
+                if not events and worker.poll() is not None:
+                    break  # ended, and only a child of it still holds a pipe
+                for key, _ in events:
+                    block = os.read(key.fileobj.fileno(), 1 << 16)
+                    if not block:
+                        ready.unregister(key.fileobj)
+                        continue
+                    key.data.extend(block)
+                    if len(out) > limit:
+                        raise Unusable('the answer is too long')
+                    del err[:-4096]
+        try:
+            code = worker.wait(timeout=max(1.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            raise Unusable('the scan took too long') from None
+        if code != 0:
+            raise Unusable(f'the scan ended with {code} {_kind(err)}'.rstrip())
+        return json.loads(out)
     finally:
+        try:
+            os.killpg(worker.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        worker.wait()
+        worker.stdout.close()
+        worker.stderr.close()
         _running.remove(worker)
-    if worker.returncode != 0 or len(out) > MAX_ANSWER:
-        raise ValueError(f'the scan ended with {worker.returncode}: {err[-200:]}')
-    return json.loads(out)
+
+
+def _kind(err: bytearray) -> str:
+    """The name of the exception a traceback ends with, never its message (which may hold file names)."""
+    lines = err.decode('utf-8', 'replace').strip().splitlines()
+    found = re.match(r'(?:[a-z_]+\.)*([A-Z][A-Za-z]{0,40}(?:Error|Exception|Interrupt|Exit))(?::|$)', lines[-1] if lines else '')
+    return f'({found.group(1)})' if found else ''
 
 
 def _person(name: str, path: str) -> dict:
@@ -311,53 +372,68 @@ def _person(name: str, path: str) -> dict:
     return {'name': name, 'uid': st.st_uid, 'gid': st.st_gid, 'groups': [], 'login': login, 'home': path}
 
 
-def _people(base: str) -> list[tuple[dict, list[dict]]]:
-    """(who reads, which folders) for everything on the data disks."""
+def _people(base: str) -> tuple[list[tuple[dict, list[dict]]], list[str]]:
+    """(who reads, which folders) for everything on the data disks, and what is not looked at."""
     found: dict[str, tuple[dict, list]] = {}
+    skipped = []
     for parent, kind in (('home', 'home'), ('library', 'library')):
         try:
             entries = sorted(os.scandir(f'{base}/{parent}'), key=lambda e: e.name)
         except OSError:
             continue
         for e in entries:
-            if e.is_dir(follow_symlinks=False) and e.name not in ('lost+found', 'shared'):
+            if e.name == 'lost+found' or (kind == 'library' and e.name == 'shared' and not e.is_symlink()):
+                continue
+            if e.is_dir(follow_symlinks=False):
                 person = found.setdefault(e.name, (_person(e.name, e.path), []))
                 person[1].append({'path': e.path, 'kind': kind})
-    shared = [x for x in (f'{base}/workspace', f'{base}/library/shared') if os.path.isdir(x) and not os.path.islink(x)]
+            else:
+                skipped.append(e.path)  # a link or a file beside the folders of people
+    shared = []
+    for path in (f'{base}/workspace', f'{base}/library/shared'):
+        if os.path.islink(path):
+            skipped.append(path)
+        elif os.path.isdir(path):
+            shared.append(path)
+    out = list(found.values())
     if shared:
         groups = sorted({os.stat(x).st_gid for x in shared} - {0})
-        who = {'name': 'shared', 'uid': 65534, 'gid': 65534, 'groups': groups, 'login': False, 'home': '/nonexistent'}
-        found[''] = (who, [{'path': x, 'kind': 'shared'} for x in shared])
-    return list(found.values())
+        who = {'name': SHARED, 'uid': 65534, 'gid': 65534, 'groups': groups, 'login': False, 'home': '/nonexistent'}
+        out.append((who, [{'path': x, 'kind': 'shared'} for x in shared]))
+    return out, skipped
 
 
 def collect(doc: dict, spawn=spawn_as, base: str = '', state: str = '/var/lib/workstation/stocktake') -> dict:
-    people, excluded = {}, []
+    people, excluded, shared = {}, [], None
     os.makedirs(state, mode=0o700, exist_ok=True)
-    for who, roots in _people(base):
+    everyone, skipped = _people(base)
+    for who, roots in everyone:
         name, paths = who['name'], [r['path'] for r in roots]
         if who['uid'] == 0:
-            people[name] = {'error': 'owned by root: not looked at, all of it is backed up'}
-            continue
-        kept = Path(state) / f'{name}.json'
-        try:
-            cache = json.loads(kept.read_text())
-        except (OSError, ValueError):
-            cache = {}
-        request = {'roots': roots, 'cache': cache, 'exclude': doc.get('exclude') or [], 'always': doc.get('always') or [],
-                   'mods': doc.get('mods') or []}
-        try:
-            result = check(spawn(who, request), paths)
-        except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.SubprocessError) as exc:
-            people[name] = {'error': f'no usable answer, all of it is backed up: {exc}'[:300]}
-            continue
-        tmp = kept.with_suffix('.tmp')
-        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
-            json.dump(result.pop('cache'), f)
-        os.replace(tmp, kept)
-        excluded += result.pop('excluded')
-        people[name] = result
-    return {'people': people, 'excluded': excluded}
+            report = {'error': 'owned by root: not looked at, all of it is backed up'}
+        else:
+            kept = Path(state) / f'{name}.json'
+            try:
+                cache = json.loads(kept.read_text())
+            except (OSError, ValueError, RecursionError):
+                cache = {}
+            request = {'roots': roots, 'cache': cache, 'exclude': doc.get('exclude') or [],
+                       'always': doc.get('always') or [], 'mods': doc.get('mods') or []}
+            try:
+                report = check(spawn(who, request), paths)
+                tmp = kept.with_suffix('.tmp')
+                with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
+                    json.dump(report.pop('cache'), f)
+                os.replace(tmp, kept)
+                excluded += report.pop('excluded')
+            except Exception as exc:  # noqa: BLE001 - whatever one person's answer does, the others are reported
+                why = str(exc) if isinstance(exc, Unusable) else type(exc).__name__
+                report = {'error': f'no usable answer, all of it is backed up: {why}'}
+        if name == SHARED:
+            shared = report
+        else:
+            people[name] = report
+    return {'people': people, **({'shared': shared} if shared else {}), 'not_looked_at': skipped, 'excluded': excluded}
 
 
 def main(argv: list[str]) -> int:

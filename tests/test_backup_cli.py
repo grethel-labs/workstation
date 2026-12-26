@@ -24,7 +24,10 @@ REPORT = {'people': {
              'large': [{'path': '/home/anna/Videos/raw', 'bytes': 6 * 1024 ** 3}],
              'listed': [{'kind': 'ollama', 'name': 'llama:latest', 'evidence': 'checked', 'bytes': 2 * 1024 ** 3, 'files': 3}],
              'named': [{'path': '/home/anna/tmp', 'bytes': 10, 'files': 1}], 'unreadable': 2, 'truncated': False},
-    'shared': {'error': 'no usable answer, all of it is backed up: x'}}}
+    'ben': {'error': 'no usable answer, all of it is backed up: x'}},
+    'shared': {'totals': {'backup': [1, 1], 'excluded': [0, 0], 'loadable': [0, 0], 'cache': [0, 0]},
+               'large': [], 'listed': [], 'named': [], 'unreadable': 0, 'truncated': False},
+    'not_looked_at': ['/home/elsewhere']}
 
 
 def with_backup(**backup):
@@ -104,8 +107,34 @@ class Cli(unittest.TestCase):
         self.fake_guest()
         code, out = self.run_cli('backup', '--dry-run', '--only', 'ws-games')
         for wanted in ('anna', 'backed up 3.0 GiB', 'left out', 'llama:latest', 'Videos/raw', '/home/anna/tmp',
-                       'could not be read: 2', 'shared', 'no usable answer'):
+                       'could not be read: 2', 'shared folders', 'no usable answer',
+                       '/home/elsewhere'):
             self.assertIn(wanted, out)
+
+    def test_names_with_control_characters_or_no_valid_text_are_shown_escaped(self):
+        self.run_cli('apply', '--format', 'json')
+        report = copy.deepcopy(REPORT)
+        report['people']['anna']['large'] = [{'path': '/home/anna/\x1b[2Jevil', 'bytes': 6 * 1024 ** 3},
+                                             {'path': '/home/anna/bad\udcff', 'bytes': 6 * 1024 ** 3}]
+        real = self.world.guest
+
+        def guest(ws):
+            g = real(ws)
+            g.stocktake = lambda request: report
+            return g
+        self.world.guest = guest
+        for form in ('human', 'json'):
+            raw = io.BytesIO()
+            out = io.TextIOWrapper(raw, encoding='utf-8', errors='strict')  # like a terminal
+            with redirect_stdout(out):
+                code = cli.main(['backup', '--dry-run', '--only', 'ws-games', '--format', form,
+                                 '--config', str(ROOT / 'examples/config.json')], factories=self.world.factories)
+                out.flush()
+            text = raw.getvalue().decode()
+            self.assertEqual(code, 0)
+            self.assertNotIn('\x1b', text)
+            self.assertIn('evil', text)
+            self.assertIn('udcff', text)
 
     def test_a_stopped_workstation_is_said_not_started(self):
         asked = self.fake_guest()

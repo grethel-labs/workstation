@@ -9,6 +9,7 @@ files that source's own records name. Never paths or file names of people.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -62,7 +63,7 @@ class Context:
 
     def get_json(self, url: str, headers: dict | None = None, sha1: str | None = None):
         status, body, _ = self.fetch(url, headers)
-        if status != 200 or (sha1 and __import__('hashlib').sha1(body).hexdigest() != sha1):
+        if status != 200 or (sha1 and hashlib.sha1(body).hexdigest() != sha1):
             return None
         try:
             return json.loads(body)

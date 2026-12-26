@@ -65,7 +65,9 @@ No file name and no path of a person is sent. The sources see the workstation's 
 Every person's folders are read by a process with that person's rights (`nice 19`, idle I/O), never as root:
 their files can only make their own result wrong. Root puts the answers together and checks them; an answer
 that names a file outside the person's folders is discarded, and everything of that person is backed up.
-Links are not followed, other file systems are not entered. Checksums are kept under
+Links are not followed, other file systems are not entered; a link or a file directly beside the folders in
+`/home` or `/library` is named as not looked at. An answer is read up to a limit and a time, and names with
+characters a terminal would act on are shown escaped. Checksums are kept under
 `/var/lib/workstation/stocktake` and computed again only when size or time change; nothing is written into
 anybody's folders. Interrupting the command stops the run in the workstation too.
 

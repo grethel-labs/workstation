@@ -58,8 +58,9 @@ LEFT_OUT = {'excluded': 'your choice (backup.exclude)', 'loadable': 'can be load
 def report_lines(report: dict) -> list[str]:
     """The dry run as text: sums; names only of public things, chosen paths and large unknown folders."""
     lines = []
-    for person, r in sorted(report.get('people', {}).items()):
-        lines.append(f'{person or "shared folders"}:')
+    shared = [('shared folders', report['shared'])] if 'shared' in report else []
+    for person, r in [*sorted(report.get('people', {}).items()), *shared]:
+        lines.append(f'{person}:')
         if 'error' in r:
             lines.append(f'  {r["error"]}')
             continue
@@ -76,7 +77,13 @@ def report_lines(report: dict) -> list[str]:
             lines.append(f'  could not be read: {r["unreadable"]} (backed up)')
         if r.get('truncated'):
             lines.append('  too many files or folders too deep: the rest was not looked at and is backed up')
-    return lines
+    lines += [f'not looked at (a link or a file beside the folders), backed up: {x}' for x in report.get('not_looked_at', [])]
+    return [printable(line) for line in lines]
+
+
+def printable(text: str) -> str:
+    """Names are chosen by the people of a workstation: show what a terminal would act on, or cannot write, escaped."""
+    return ''.join(c if c.isprintable() else c.encode('unicode_escape').decode('ascii') for c in text)
 
 
 def _sources(app: dict) -> list[str]:
