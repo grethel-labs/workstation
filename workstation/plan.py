@@ -107,6 +107,11 @@ def has_serial(value: str, serial: str) -> bool:
     return f'serial={serial}' in value.split(',')
 
 
+def unused_disks(conf: dict) -> list[str]:
+    """The disks a VM holds without using them ("unused0: <volume>"): detached, with their data."""
+    return [f'{k}: {v}' for k, v in sorted(conf.items()) if re.fullmatch(r'unused[0-9]+', k)]
+
+
 def volume_steps(ws: Workstation, conf: dict, pve, problems: list[str]) -> list[Step]:
     """Attach, grow or report the data volumes. Volumes are never detached or shrunk by a plan."""
     steps: list[Step] = []
@@ -136,6 +141,14 @@ def volume_steps(ws: Workstation, conf: dict, pve, problems: list[str]) -> list[
                 problems.append(f'{ws.name}: the holder VM {ws.holder_vmid} has a different disk in {slot}')
                 continue
             source = 'holder' if held else 'new'
+            detached = [(ws.vmid, d) for d in unused_disks(conf)] + [(ws.holder_vmid, d) for d in unused_disks(holder)]
+            if source == 'new' and detached:
+                vmid = detached[0][0]
+                problems.append(f'{ws.name}: the {name} volume is not attached, and VM {vmid} has detached disks '
+                                f'({"; ".join(d for _, d in detached)}). No new empty disk is made beside them. If one of '
+                                f'them is this volume, attach it again on the Proxmox host: qm set {vmid} --{slot} '
+                                f'<volume>,serial={serial}. If none is, remove them from the VM in Proxmox.')
+                continue
             have = disk_gib(held) if held else None
         if source is not None:
             steps.append(Step('attach_volume', ws.name, {'vmid': ws.vmid, 'volume': name, 'slot': slot, 'serial': serial,

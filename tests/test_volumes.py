@@ -241,6 +241,55 @@ class LibraryVolume(unittest.TestCase):
             load_dict(data)
 
 
+UNUSED = 'local-lvm:vm-9480-disk-3'
+
+
+class DetachedDisks(unittest.TestCase):
+    """A disk taken off the VM (unusedN) holds somebody's data: nothing replaces it and nothing deletes it."""
+
+    def setUp(self):
+        self.cfg = load_dict(with_volumes())
+
+    def plan(self, **conf):
+        vms = ready_vms()
+        vms[9480]['config'].update(conf)
+        return make_plan(self.cfg, FakePve(vms), FakeHost(kiosk=KIOSK_OK))
+
+    def test_no_new_empty_disk_beside_a_detached_one(self):
+        plan = self.plan(scsi1=HOME_DISK, unused0=UNUSED)
+        self.assertNotIn('attach_volume', [s.kind for s in plan.steps])
+        (problem,) = plan.problems
+        for part in ('unused0', UNUSED, 'workspace', 'serial=WSWORKSPACE'):
+            self.assertIn(part, problem)
+
+    def test_nothing_changes_when_every_volume_is_attached(self):
+        plan = self.plan(scsi1=HOME_DISK, scsi2=WORK_DISK, unused0=UNUSED)
+        self.assertEqual((plan.problems, [s.kind for s in plan.steps if s.target == 'ws-games']), ([], ['provision']))
+
+    def test_a_detached_disk_on_the_holder_counts_too(self):
+        vms = ready_vms()
+        del vms[9480]
+        vms[109480] = {'status': 'stopped', 'config': {'tags': 'workstation-data', 'scsi1': HOME_DISK, 'unused0': UNUSED}}
+        plan = make_plan(self.cfg, FakePve(vms), FakeHost(kiosk=KIOSK_OK))
+        self.assertTrue(plan.problems)
+        self.assertEqual([s.detail['volume'] for s in plan.steps if s.kind == 'attach_volume'], ['home'])
+
+    def world(self, **conf):
+        return RecordingPve({9480: {'status': 'running', 'config': {'tags': 'workstation', 'scsi1': HOME_DISK, **conf}}})
+
+    def test_destroy_refuses_before_anything_is_touched(self):
+        pve = self.world(unused0=UNUSED)
+        with self.assertRaisesRegex(ops.ApplyError, 'unused0'):
+            ops.destroy(self.cfg, pve, None, False)
+        self.assertEqual(pve.calls, [])
+
+    def test_destroy_with_delete_volumes_names_them_and_deletes(self):
+        pve, said = self.world(unused0=UNUSED), []
+        self.assertEqual(ops.destroy(self.cfg, pve, None, False, delete_volumes=True, say=said.append), ['ws-games'])
+        self.assertIn(UNUSED, said[0])
+        self.assertIn(('destroy', 9480), pve.calls)
+
+
 class VolumeSchema(unittest.TestCase):
     def test_the_schema_describes_every_volume_and_the_workspace(self):
         props = json.loads((ROOT / 'config/schema.json').read_text())['properties']['workstations']['items']['properties']

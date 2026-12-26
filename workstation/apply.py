@@ -8,7 +8,7 @@ from dataclasses import replace
 from .config import TIMEZONE_RE, VOLUMES, Config, ConfigError, Workstation
 from .proxmox import PveError
 from .ssh import RemoteError
-from .plan import Plan, Step, make_plan, virgl_vga
+from .plan import Plan, Step, make_plan, virgl_vga, _tags, unused_disks
 
 
 class ApplyError(RuntimeError):
@@ -237,8 +237,29 @@ def keep_volumes(cfg: Config, ws: Workstation, pve) -> list[str]:
     return [n for n, _ in present]
 
 
-def destroy(cfg: Config, pve, host, kiosk_in_scope: bool, delete_volumes: bool = False) -> list[str]:
+def check_detached(cfg: Config, pve, delete_volumes: bool, say) -> None:
+    """Destroying a VM deletes its detached disks too, and only --delete-volumes may delete data: refuse before
+    anything is touched, or name them before they go."""
+    for ws in cfg.workstations:
+        for vmid, tag in ((ws.vmid, 'workstation'), (ws.holder_vmid, 'workstation-data')):
+            if pve.vm(vmid) is None or (vmid == ws.holder_vmid and not delete_volumes):
+                continue
+            conf = pve.vm_config(vmid)
+            disks = unused_disks(conf)
+            if not disks or tag not in _tags(conf):
+                continue
+            listed = '; '.join(disks)
+            if not delete_volumes:
+                raise ApplyError(f'{ws.name}: VM {vmid} has detached disks ({listed}) which destroying it would delete; '
+                                 f'nothing was destroyed. Attach them again (qm set {vmid} --scsiN <volume>,serial=...), '
+                                 f'or remove them in Proxmox if their data is not needed, or use --delete-volumes.')
+            say(f'{ws.name}: deleting the detached disks of VM {vmid} too: {listed}')
+
+
+def destroy(cfg: Config, pve, host, kiosk_in_scope: bool, delete_volumes: bool = False,
+            say=lambda message: None) -> list[str]:
     """Destroy the VMs. Their data volumes stay with a holder VM unless delete_volumes is set."""
+    check_detached(cfg, pve, delete_volumes, say)
     destroyed = []
     for ws in cfg.workstations:
         st = pve.vm(ws.vmid)

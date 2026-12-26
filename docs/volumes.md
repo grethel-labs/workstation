@@ -65,6 +65,11 @@ sessions. A variable of one's own in `~/.profile` or `~/.bashrc` comes later and
 | users | a user whose home already exists on the volume (or, without a home volume, whose `/library/<user>` does) gets that uid and gid again, whatever the order of `users` |
 | SSH | the service user's home (`wsadmin`) is copied onto a reattached volume, so the service keeps its access |
 
+**Detached disks.** A disk taken off the VM in Proxmox stays on it as `unused0`, with its data. While there is
+one, the service makes no new empty data disk in its place (`plan` names the disks and how to attach them again),
+and `destroy` refuses, because destroying a VM deletes them too. `destroy --delete-volumes` deletes them and names
+them first.
+
 A holder VM that does not carry the tag, or a holder that already holds a disk in the slot, stops the plan
 (or the destroy) with a message instead of guessing.
 

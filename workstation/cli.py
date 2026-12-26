@@ -223,8 +223,10 @@ def main(argv: list[str] | None = None, factories=None) -> int:
             emit({**base, 'result': 'applied', 'workstations': out}, args.format)
             return OK
         if args.operation == 'destroy':
-            gone = ops.destroy(cfg, pve, host, kiosk_in_scope, args.delete_volumes)
-            emit({**base, 'result': 'destroyed', 'destroyed': gone}, args.format)
+            notes: list[str] = []
+            gone = ops.destroy(cfg, pve, host, kiosk_in_scope, args.delete_volumes,
+                               say=lambda m: (notes.append(m), print(m, file=sys.stderr, flush=True)))
+            emit({**base, 'result': 'destroyed', 'destroyed': gone, **({'warnings': notes} if notes else {})}, args.format)
             return OK
     except (PveError, RemoteError, ConfigError, ops.ApplyError) as exc:
         emit({**base, 'result': 'failed', 'error': str(exc)}, args.format)
