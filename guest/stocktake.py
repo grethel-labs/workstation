@@ -52,6 +52,8 @@ def walk(root: str, files: dict, links: dict, tagged: set, counts: dict) -> None
                     counts['truncated'] = True
                     return
                 name = f'{path}/{entry.name}'
+                if depth == 0 and entry.name == 'lost+found':
+                    continue  # root's own folder of a disk, not a person's data
                 try:
                     st = entry.stat(follow_symlinks=False)
                     if stat.S_ISREG(st.st_mode):

@@ -123,6 +123,10 @@ class Caches(Tree):
         os.truncate(path, stocktake.CACHE_PROOF_OVER + 1)
         self.assertEqual(self.reasons(self.scan()), {})
 
+    def test_lost_and_found_of_a_disk_is_not_called_unreadable(self):
+        os.makedirs(os.path.join(self.home, 'lost+found'), mode=0)
+        self.assertEqual(self.scan()['unreadable'], 0)
+
     def test_links_are_not_followed(self):
         outside = os.path.join(self.tmp.name, 'outside')
         os.makedirs(outside)
@@ -150,6 +154,20 @@ class Proofs(Tree):
         self.assertEqual(self.reasons(result), {f'{base}/blobs/{sha256(blob)}': 'loadable'})
         self.assertEqual(result['listed'][0]['name'], 'org/net')
         self.assertEqual(result['listed'][0]['evidence'], 'checked')
+
+    def test_hugging_face_with_the_blobs_shared_between_models(self):
+        # huggingface_hub 1 and later: models--x/blobs/<sha256> is itself a link into hub/blobs/<xx>/<name>
+        blob = b'public' * 9
+        base = 'hub/models--org--net'
+        self.put('hub/blobs/ab/abcdef', blob)
+        for link, target in ((f'{base}/blobs/{sha256(blob)}', '../../blobs/ab/abcdef'),
+                             (f'{base}/snapshots/{"d" * 40}/m.bin', f'../../blobs/{sha256(blob)}')):
+            path = os.path.join(self.home, link)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            os.symlink(target, path)
+        web = Web({f'https://huggingface.co/api/models/org/net/tree/{"d" * 40}?recursive=true':
+                   [{'type': 'file', 'path': 'm.bin', 'lfs': {'oid': sha256(blob)}}]})
+        self.assertEqual(self.reasons(self.scan(web)), {'hub/blobs/ab/abcdef': 'loadable'})
 
     def test_a_changed_file_or_an_unreachable_source_means_back_up(self):
         blob = b'public' * 9

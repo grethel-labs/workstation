@@ -98,7 +98,12 @@ def huggingface(ctx: Context) -> dict[str, Claim]:
         repo_dir, kind, joined, revision, file = m.groups()
         blob = os.path.normpath(os.path.join(os.path.dirname(link), target))
         parts = joined.split('--')
-        if (blob not in ctx.files or os.path.dirname(blob) != f'{repo_dir}/blobs' or not HEX64.match(os.path.basename(blob))
+        content = blob
+        if content in ctx.links:  # huggingface_hub 1 and later: one store of contents for all models (hub/blobs)
+            content = os.path.normpath(os.path.join(os.path.dirname(content), ctx.links[content]))
+            if not content.startswith(f'{os.path.dirname(repo_dir)}/blobs/'):
+                continue
+        if (content not in ctx.files or os.path.dirname(blob) != f'{repo_dir}/blobs' or not HEX64.match(os.path.basename(blob))
                 or not 1 <= len(parts) <= 2 or not all(NAME.match(x) for x in parts)):
             continue
         repo = '/'.join(parts)
@@ -119,7 +124,7 @@ def huggingface(ctx: Context) -> dict[str, Claim]:
                     return None
                 url = nxt.group(1)
             return None
-        out[blob] = Claim('huggingface', repo, CHECKED, 'sha256', expected)
+        out[content] = Claim('huggingface', repo, CHECKED, 'sha256', expected)
     return out
 
 
