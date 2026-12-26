@@ -156,6 +156,18 @@ class Proofs(Tree):
         self.assertEqual(result['listed'][0]['name'], 'org/net')
         self.assertEqual(result['listed'][0]['evidence'], 'checked')
 
+    def test_a_failed_proof_means_back_up_also_in_a_cache(self):
+        # design 5.2: "a file whose proof fails ... is backed up", e.g. a small self-made file in ~/.cache
+        mine = b'self trained' * 9
+        base = '.cache/huggingface/hub/models--org--net'
+        self.put(f'{base}/blobs/{sha256(mine)}', mine)
+        link = os.path.join(self.home, f'{base}/snapshots/{"e" * 40}/mine.bin')
+        os.makedirs(os.path.dirname(link))
+        os.symlink(f'../../blobs/{sha256(mine)}', link)
+        web = Web({f'https://huggingface.co/api/models/org/net/tree/{"e" * 40}?recursive=true': []})
+        self.assertEqual(self.reasons(self.scan(web)), {})
+        self.assertEqual(self.reasons(self.scan(Web())), {})  # nor when the source cannot be asked
+
     def test_hugging_face_with_the_blobs_shared_between_models(self):
         # huggingface_hub 1 and later: models--x/blobs/<sha256> is itself a link into hub/blobs/<xx>/<name>
         blob = b'public' * 9

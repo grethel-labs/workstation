@@ -173,7 +173,7 @@ def scan(request: dict, fetch=proofs.web_fetch, rules: saves.Saves | None = None
             if proof and (claim.algo is None or hashes(path, claim.algo) == proof):
                 reason = 'loadable'
                 count(listed.setdefault((claim.kind, claim.name, claim.evidence), [0, 0]), size)
-            elif (CACHE_RE.search(rel) or _tagged(path, root['path'], tagged)) and size <= CACHE_PROOF_OVER:
+            elif claim is None and size <= CACHE_PROOF_OVER and (CACHE_RE.search(rel) or _tagged(path, root['path'], tagged)):
                 reason = 'cache'
             else:
                 folder = os.path.dirname(path)
