@@ -28,6 +28,23 @@ The members of the workspace group trust each other: a git hook or configuration
 runs with the rights of whoever uses git there, and `/workspace/*` is exempt from git's ownership check
 on purpose. Put people in the group who may edit each other's code.
 
+## Programs on the library volume
+
+With `volumes.library`, `apply` points these at `/library/<user>`, per person and only when the program's usual
+folder is missing or empty. Data that is there is never moved or hidden: the program stays where it is, and the
+result of `apply` says so (`library` in the JSON). What was pointed there once stays there.
+
+| Program | Setting | What stays in the home |
+| --- | --- | --- |
+| Hugging Face | `HF_HUB_CACHE` | `HF_HOME` with the access token |
+| Ollama (started by the person) | `OLLAMA_MODELS` | keys and history. A system-wide Ollama service is not changed |
+| Podman (rootless) | `graphroot` in `~/.config/containers/storage.conf` | named volumes (`volume_path`); own settings there are never changed |
+| Steam | none: add `/library/<user>` as a library folder in Steam under Settings, Storage | |
+
+The variables reach login shells and the desktop (`/etc/profile.d`), the person's user services and the browser
+sessions. A variable of one's own in `~/.profile` or `~/.bashrc` comes later and wins. Somebody who only set
+`HF_HOME` elsewhere finds the models under `HF_HUB_CACHE` instead; `unset HF_HUB_CACHE` brings them back.
+
 ## How the volumes survive
 
 | | |

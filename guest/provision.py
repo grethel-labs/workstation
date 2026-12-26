@@ -35,6 +35,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import apps as appslib  # noqa: E402
 import bundles  # noqa: E402
+import library as liblib  # noqa: E402
 import mood as moodlib  # noqa: E402
 import volumes as vollib  # noqa: E402
 import themes as themelib  # noqa: E402  (the package guest/themes)
@@ -920,6 +921,34 @@ def setup_volumes(doc: dict) -> dict:
     return out
 
 
+def point_at_library(doc: dict) -> dict:
+    """Point each person's programs at /library where nothing gets hidden by it; returns what was done."""
+    if 'library' not in (doc.get('volumes') or []):
+        return {}
+    write('/etc/profile.d/workstation-library.sh', liblib.PROFILE)
+    write('/etc/systemd/user-environment-generators/60-workstation-library', liblib.GENERATOR, 0o755)
+    out = {}
+    for u in doc['users']:
+        name, base = u['name'], home(u['name'])
+        conf = [read_owned(f'{base}/.config/containers/{f}', name) for f in liblib.PODMAN_FILES]
+        present = [c for c in conf if c is not None]
+        if present and all(c.startswith(liblib.MARK) for c in present):
+            podman = 'ours'
+        elif present:
+            podman = 'theirs'
+        else:
+            podman = 'data' if liblib.has_content(str(p(base)), liblib.PODMAN_STORAGE) else None
+        env_path = f'/etc/workstation/library/{name}.env'
+        before = liblib.parse_env(p(env_path).read_text() if p(env_path).exists() else None)
+        env, files, out[name] = liblib.settings(
+            name, hf=liblib.has_content(str(p(base)), liblib.ENV_PROGRAMS['huggingface'][0]),
+            ollama=liblib.has_content(str(p(base)), liblib.ENV_PROGRAMS['ollama'][0]), podman=podman, before=before)
+        write(env_path, ''.join(f'{k}={v}\n' for k, v in env.items()))
+        for filename, content in files.items():
+            _write_owned(f'{base}/.config/containers/{filename}', content, 0o644, name)
+    return out
+
+
 def workspace_gid() -> int:
     """The group id of an existing /workspace or /library/shared (a reattached volume), else the default."""
     for path in ('/workspace', '/library/shared'):
@@ -1499,7 +1528,7 @@ def install_lib() -> bool:
     """Copy the session programs the guest runs (launcher, mood, ambilight, CEC) to a root-owned place."""
     here = Path(__file__).resolve().parent
     changed = False
-    for name, mode in (('provision.py', 0o644), ('bundles.py', 0o644), ('apps.py', 0o644), ('volumes.py', 0o644),
+    for name, mode in (('provision.py', 0o644), ('bundles.py', 0o644), ('apps.py', 0o644), ('volumes.py', 0o644), ('library.py', 0o644),
                        ('console_watch.py', 0o755), ('desktop_watch.py', 0o755),
                        ('phone_format.py', 0o755), ('phone_watch.py', 0o644), ('tvhome.py', 0o755), ('mood.py', 0o644), ('moods.json', 0o644), ('ambilight.py', 0o755),
                        ('retro_desktop.py', 0o755), ('dock.py', 0o755), ('phone_home.py', 0o755), ('tvcec.py', 0o755), ('tvhome/index.html', 0o644)):
@@ -1906,7 +1935,11 @@ def setup_client_defaults(quality: str, phone: str = 'controls') -> bool:
 
 def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = False) -> list[dict]:
     """Set up a KasmVNC session per browser user; restart a session only when something it uses changed."""
-    shared = write('/etc/systemd/system/workstation-kasm@.service', KASM_UNIT) | tls_changed
+    unit = KASM_UNIT
+    if 'library' in (doc.get('volumes') or []):
+        unit = unit.replace('EnvironmentFile=/etc/workstation/kasm/%i.env\n',
+                            'EnvironmentFile=/etc/workstation/kasm/%i.env\nEnvironmentFile=-/etc/workstation/library/%i.env\n')
+    shared = write('/etc/systemd/system/workstation-kasm@.service', unit) | tls_changed
     # KasmVNC adds a screen for each extra browser window. Left alone, Xfce's display daemon
     # asks about each one and may save a profile that later switches the first screen off.
     shared |= write('/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/displays.xml', DISPLAYS_XML)
@@ -2032,6 +2065,7 @@ def apply(doc: dict) -> dict:
     create_users(users, console_holders(users, doc))
     workspace = setup_workspace(doc)
     setup_library(doc)
+    library = point_at_library(doc)
     sunshine_credentials(console, doc)
     set_passwords(users)
     cert, tls_changed = setup_tls(doc)
@@ -2051,6 +2085,7 @@ def apply(doc: dict) -> dict:
     return {'kasm': [{'user': s['user'], 'port': s['port'], 'fingerprint': fp, **({'mirror': True} if s.get('mirror') else {})}
                      for s in sessions],
             'sunshine': sunshine, **({'volumes': volumes} if volumes else {}),
+            **({'library': library} if library else {}),
             **({'workspace': workspace} if doc.get('workspace') else {}), **gpu_report()}
 
 
