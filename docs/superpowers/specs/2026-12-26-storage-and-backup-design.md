@@ -142,6 +142,11 @@ Build folders such as `node_modules` count as unknown and are backed up: they ca
 5. **Delete the Proxmox snapshot**, also after a failure. One left behind by a crash is removed by the next
    run, and `health` reports it.
 
+Before step 1 every run checks for the leftover of a run that was killed during step 2 and recovers it (9.1):
+a locked VM in `save-vm` is unlocked, resumed and thawed, and the half-made snapshot is deleted with `--force`.
+Unlocking needs `root`, so the root helper gets this as a fixed, checked operation. Before step 2 the guest lowers
+`vm.dirty_bytes` and runs `sync`, and restores the values afterwards.
+
 If the freeze fails, the point is still made but marked "not frozen". A stopped VM needs no freeze.
 
 **Who reads the disks.** The host's kernel never mounts a guest's file system: whoever is root in the guest
@@ -255,9 +260,76 @@ After phase 2 the data is safe, without waiting for OpsTend.
 **Left to the builder:** names of files and functions, format of `point.json`, time of the nightly run (outside
 OpsTend's own backups), limits for disk and network load, wording.
 
-## 9. Not yet known
+## 9. Measured (phase 0, 2026-12-26)
 
-- How long the freeze takes with a desktop that is in use. Above two seconds phase 0 looks for another way.
-- Whether Steam's records are enough to find files changed by hand. If not, games with mods are backed up whole.
+On a throwaway virtual machine with 8 GB of memory, a signed-in Xfce session and three data disks on LVM-thin,
+Proxmox VE 9. Numbers come from a synthetic load on one host; they are not a promise for other hardware.
+
+### 9.1 How long the desktop halts
+
+A program in the guest wrote one line with `fsync` every 20 ms and noted the longest gap during
+`qm snapshot` (without memory). A second program that wrote nothing showed that the machine itself is not paused.
+
+| Load while the snapshot is taken | Runs | Median stall | Worst |
+| --- | --- | --- | --- |
+| desktop use: small saves, a database, a 20 MB/s download | 10 | 0.3 s | 0.7 s |
+| writing as fast as possible, defaults | 12 | 3.3 s | 18.5 s |
+| the same, `vm.dirty_bytes` 256 MB, `sync` first | 10 | 2.4 s | 4.7 s |
+| the same, `vm.dirty_bytes` 64 MB, `sync` first | 10 | 0.9 s | 2.1 s |
+
+The stall is the time the guest needs to write out what it still holds in memory. So before a snapshot the guest
+lowers `vm.dirty_bytes` to 64 MB (background 16 MB), runs `sync`, and puts the old values back afterwards. With
+that the two second limit of this design holds for desktop use and was missed once, by 0.1 s, in the worst case.
+The session stayed signed in through all runs and the guest thawed after every one.
+
+**A call that dies in the middle leaves the guest halted.** When the process that takes the snapshot was killed
+while the file systems were frozen, the virtual machine stayed paused (`save-vm`) and locked, and nothing thawed
+it by itself. The way back, without a restart and without signing anybody out: `qm unlock`, `qm resume`,
+`qm guest cmd <id> fsfreeze-thaw`, `qm delsnapshot <id> <name> --force`. The first snapshot after it may fail
+once ("snapshot already started"); its clean-up removes the leftover and the next one works. Unlocking needs
+`root`, so the root helper needs this as a fixed operation, and every run has to check for it first. This was
+tested by killing `qm`; stopping a running API task was not tested.
+
+### 9.2 Reading the snapshot
+
+100 000 small files, a 3 GB file, access control lists, extended attributes, a hard link, a symbolic link and a
+2 GB file with holes; the reader is a virtual machine with 2 GB of memory and `restic`.
+
+| | own reader that mounts the disks read-only | `libguestfs` (`guestmount`) |
+| --- | --- | --- |
+| mount | 0.3 s | 15 to 18 s |
+| first run, 5.7 GB | 26 s | 107 s |
+| next run | 2 s, on a newer snapshot too (only the changed files are read) | 134 s without `--ignore-inode` (every file read again), 20 s with it |
+| memory in the reader at the peak | 0.3 GB | 1.5 GB |
+| needs nested virtualisation | no | for usable speed |
+| owners, ACLs, attributes, hard links, holes | kept, checked after a restore with `--sparse` | visible through the mount; restore not compared |
+| robustness | no failure | twice a disk could not be mounted again ("Broken pipe") |
+
+**Recommendation: a small reader of our own** that mounts the disks with `ro,nosuid,nodev`. It is faster, needs
+less memory and no nested virtualisation, and is still a virtual machine, so the host never mounts a guest's file
+system. Attaching a snapshot disk read-only to a running virtual machine worked without a restart. It needs
+activating the snapshot volume and passing its path, which only `root` may do: a further fixed operation of the
+root helper. A snapshot that was not frozen still has an open journal; reading such a disk read-only is not tested.
+
+### 9.3 Steam
+
+`appmanifest_<id>.acf` holds the state ("fully installed"), the build number, the size on disk and per depot the
+manifest number. It holds no checksum of any file. Steam keeps the depot manifests in `depotcache`, and they do.
+
+Measured with SteamCMD and an anonymous sign-in (a free redistributable, 111 MB, 4 files): the manifest
+`depotcache/<depot>_<manifest>.manifest` is readable without Steam (a short header per section, then Protocol
+Buffers), lists every file with its size and SHA-1, names were not encrypted, and all four checksums matched the
+files. So a proof **per file** is possible: a file whose checksum equals Steam's record is left out, a changed or
+added file (a mod) is backed up. The record is a file in the guest, so the list says "according to Steam", not
+"checked".
+
+Not checked: the desktop client with a bought game (no account was used); it may write names encrypted
+(`filenames_encrypted` in the manifest). If a game has no readable manifest, the fallback is: left out only when
+Steam records it as fully installed **and** nothing points to a change (no file newer than Steam's last update,
+the total size fits, no known mod folder); otherwise the whole game is backed up. Saved games, `compatdata` and
+`userdata` are always backed up, also when the game is left out.
+
+### 9.4 Still open
+
 - Whether each location's speed is enough for the first run of a large `library`; it may take several nights
   and must be able to continue.

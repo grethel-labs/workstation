@@ -13,6 +13,18 @@
     "workstations"
   ],
   "$defs": {
+    "volume": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["size_gib"],
+      "properties": {
+        "size_gib": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 65536
+        }
+      }
+    },
     "secret": {
       "type": "object",
       "additionalProperties": false,
@@ -722,6 +734,51 @@
             "type": "boolean",
             "default": false,
             "description": "One desktop per holder: the browser shows the console (not a second desktop); signing in to the browser takes the console over; a running Moonlight stream is not interrupted unless forced"
+          },
+          "volumes": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "data disks that survive a rebuild of the VM (docs/volumes.md); library is for large data: models, games, container images",
+            "properties": {
+              "home": {
+                "$ref": "#/$defs/volume"
+              },
+              "workspace": {
+                "$ref": "#/$defs/volume"
+              },
+              "library": {
+                "$ref": "#/$defs/volume"
+              }
+            }
+          },
+          "workspace": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "group": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,30}$",
+                "default": "workspace"
+              },
+              "projects": {
+                "type": "array",
+                "maxItems": 128,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["url", "path"],
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "pattern": "^https://"
+                    },
+                    "path": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           },
           "cec": {
             "type": "object",

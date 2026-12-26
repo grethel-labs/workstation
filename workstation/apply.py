@@ -126,7 +126,8 @@ def _run_step(cfg: Config, step: Step, pve, host, guest_factory, results: dict, 
         results[ws.name] = {'browser': browser_entries(ws, r.get('kasm', [])), 'sunshine': r.get('sunshine'),
                             'renderer': r.get('renderer'), 'vulkan': r.get('vulkan'),
                             **({'volumes': r['volumes']} if r.get('volumes') else {}),
-                            **({'workspace': r['workspace']} if r.get('workspace') else {})}
+                            **({'workspace': r['workspace']} if r.get('workspace') else {}),
+                            **{k: r[k] for k in ('library', 'library_note') if r.get(k)}}
         results[ws.name]['bookmarks'] = refresh_bookmarks(cfg, ws, guest)
     elif step.kind == 'kiosk_pair':
         ws = cfg.workstation(d['workstation'])

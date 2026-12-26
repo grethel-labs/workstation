@@ -1,16 +1,21 @@
-# Data volumes: persistent /home and a shared /workspace
+# Data volumes: persistent /home, a shared /workspace and a /library for large data
 
 A workstation can keep its users' files and its projects on **their own Proxmox disks**, apart from the
 system disk. They survive `bin/service destroy` and a rebuild of the VM.
 
 ```json
-"volumes":   {"home": {"size_gib": 200}, "workspace": {"size_gib": 100}},
+"volumes":   {"home": {"size_gib": 200}, "workspace": {"size_gib": 100}, "library": {"size_gib": 500}},
 "workspace": {"group": "workspace",
               "projects": [{"url": "https://github.com/grethel-labs/workstation", "path": "workstation"}]}
 ```
 
-- `volumes.home` mounts on `/home`, `volumes.workspace` on `/workspace`. Either may be left out
-  (then that directory stays on the system disk). Sizes are in GiB, at least 2.
+- `volumes.home` mounts on `/home`, `volumes.workspace` on `/workspace`, `volumes.library` on `/library`.
+  Each may be left out (then `/home` and `/workspace` stay on the system disk and there is no `/library`;
+  a workstation without it is not changed at all). Sizes are in GiB, at least 2.
+- `/library` holds large data that can often be loaded again: games, language models, container images.
+  `/library/<user>` belongs to that person, `/library/shared` to the workspace group (no user may be named
+  `shared`). Where a program has a setting for it, the service points it there (below). The disk is a
+  convenience: it does not decide what is backed up.
 - `workspace.group` (default `workspace`): every configured user and `wsadmin` is a member.
   `/workspace` is setgid and has default ACLs, so whatever one person creates, the others in the group
   can change. Git repositories get `core.sharedRepository=group`; `/workspace/*` is a system-wide
@@ -23,18 +28,41 @@ The members of the workspace group trust each other: a git hook or configuration
 runs with the rights of whoever uses git there, and `/workspace/*` is exempt from git's ownership check
 on purpose. Put people in the group who may edit each other's code.
 
+**Taking `library` out of the configuration** changes nothing while the disk is attached: it stays mounted and in
+use, and the result of `apply` says so (`library_note`). A plan never detaches a disk. To stop using it: move what
+you need out of `/library`, remove the `scsi3` disk in Proxmox, delete in the guest the `/library` line in
+`/etc/fstab`, `/etc/workstation/volumes/library`, `/etc/workstation/library/` and each person's
+`~/.config/containers/storage.conf` and `containers.conf` (marked as written by this service), and apply again.
+
+## Programs on the library volume
+
+With `volumes.library`, `apply` points these at `/library/<user>`, per person and only when the program's usual
+folder is missing or empty. Data that is there is never moved or hidden: the program stays where it is, and the
+result of `apply` says so (`library` in the JSON). What was pointed there once stays there.
+
+| Program | Setting | What stays in the home |
+| --- | --- | --- |
+| Hugging Face | `HF_HUB_CACHE` | `HF_HOME` with the access token |
+| Ollama (started by the person) | `OLLAMA_MODELS` | keys and history. A system-wide Ollama service is not changed |
+| Podman (rootless) | `graphroot` in `~/.config/containers/storage.conf` | named volumes (`volume_path`); own settings there are never changed |
+| Steam | none: add `/library/<user>` as a library folder in Steam under Settings, Storage | |
+
+The variables reach login shells and the desktop (`/etc/profile.d`), the person's user services and the browser
+sessions. A variable of one's own in `~/.profile` or `~/.bashrc` comes later and wins. Somebody who only set
+`HF_HOME` elsewhere finds the models under `HF_HUB_CACHE` instead; `unset HF_HUB_CACHE` brings them back.
+
 ## How the volumes survive
 
 | | |
 |---|---|
-| disks | `scsi1` (home) and `scsi2` (workspace), found in the guest by their disk serial (`WSHOME`, `WSWORKSPACE`), not by device name |
-| file system | ext4 with the labels `ws-home` / `ws-workspace`, mounted through `/etc/fstab` with `nofail` |
+| disks | `scsi1` (home), `scsi2` (workspace) and `scsi3` (library), found in the guest by their disk serial (`WSHOME`, `WSWORKSPACE`, `WSLIBRARY`), not by device name |
+| file system | ext4 with the labels `ws-home` / `ws-workspace` / `ws-library`, mounted through `/etc/fstab` with `nofail`. The `/library` mount point is immutable, so without its disk nothing is written there by mistake; `health` says it is not mounted |
 | formatting | only a disk with no file system at all; a disk with anything else is refused, never touched |
 | `destroy --yes` | stops the VM, hands the disks to a config-only **holder VM** (`vmid + 100000`, tag `workstation-data`, named `<name>-data`; it has no CPU or RAM use and is never started), then destroys the VM. A rename of the volumes, no copy |
 | `destroy --yes --delete-volumes` | the only way the service deletes volumes: the VM and the holder with its disks |
 | `apply` of a missing VM | creates the VM, takes the volumes back from the holder (`kept from before` in the plan), starts it |
 | growing | raise `size_gib`; the plan shows `grow the home volume`, the disk is enlarged online and the file system with it. Volumes are never shrunk (the plan reports it) |
-| users | a user whose home already exists on the volume gets that home's uid and gid again, whatever the order of `users` |
+| users | a user whose home already exists on the volume (or, without a home volume, whose `/library/<user>` does) gets that uid and gid again, whatever the order of `users` |
 | SSH | the service user's home (`wsadmin`) is copied onto a reattached volume, so the service keeps its access |
 
 A holder VM that does not carry the tag, or a holder that already holds a disk in the slot, stops the plan
