@@ -195,6 +195,58 @@ class RecordingPve:
         del self.vms[vmid]
 
 
+LIB_DISK = 'local-lvm:vm-9480-disk-3,serial=WSLIBRARY,size=500G'
+
+
+class LibraryVolume(unittest.TestCase):
+    def cfg(self, **volumes):
+        data = with_volumes()
+        data['workstations'][0]['volumes'].update(volumes)
+        return load_dict(data)
+
+    def test_library_loads_and_gets_its_own_slot(self):
+        cfg = self.cfg(library={'size_gib': 500})
+        self.assertEqual(cfg.workstations[0].volumes['library'], 500)
+        plan = make_plan(cfg, FakePve(), FakeHost())
+        attach = [s.detail for s in plan.steps if s.kind == 'attach_volume']
+        self.assertEqual([(d['volume'], d['slot'], d['serial']) for d in attach][-1], ('library', 'scsi3', 'WSLIBRARY'))
+
+    def test_without_library_an_existing_workstation_has_nothing_to_do(self):
+        vms = ready_vms()
+        vms[9480]['config'].update(scsi1=HOME_DISK, scsi2=WORK_DISK)
+        plan = make_plan(self.cfg(), FakePve(vms), FakeHost(kiosk=KIOSK_OK))
+        self.assertEqual([s.kind for s in plan.steps if s.target == 'ws-games'], ['provision'])
+        os.environ.setdefault('WS_PW_ANNA', 'x'), os.environ.setdefault('WS_PW_BEN', 'y')
+        cfg = self.cfg()
+        self.assertEqual(guest_document(cfg.workstations[0], cfg.provisioning)['volumes'], ['home', 'workspace'])
+
+    def test_destroy_keeps_the_library_with_the_holder(self):
+        pve = RecordingPve({9480: {'status': 'running', 'config': {'tags': 'workstation', 'scsi3': LIB_DISK}}})
+        ops.destroy(self.cfg(library={'size_gib': 500}), pve, None, False)
+        self.assertIn(('move', 9480, 'scsi3', 109480, 'scsi3'), pve.calls)
+
+    def test_no_user_is_called_shared_beside_the_shared_library_folder(self):
+        data = with_volumes()
+        data['workstations'][0]['volumes']['library'] = {'size_gib': 500}
+        data['workstations'][0]['users'][1]['name'] = 'shared'
+        with self.assertRaises(ConfigError):
+            load_dict(data)
+
+    def test_library_alone_keeps_the_workspace_group_name_free(self):
+        data = copy.deepcopy(EXAMPLE)
+        data['workstations'][0]['volumes'] = {'library': {'size_gib': 500}}
+        data['workstations'][0]['users'][1]['name'] = 'workspace'
+        with self.assertRaises(ConfigError):
+            load_dict(data)
+
+
+class VolumeSchema(unittest.TestCase):
+    def test_the_schema_describes_every_volume_and_the_workspace(self):
+        props = json.loads((ROOT / 'config/schema.json').read_text())['properties']['workstations']['items']['properties']
+        self.assertEqual(set(props['volumes']['properties']), set(VOLUMES))
+        self.assertEqual(set(props['workspace']['properties']), {'group', 'projects'})
+
+
 class VolumeApply(unittest.TestCase):
     def setUp(self):
         self.cfg = load_dict(with_volumes())
@@ -327,6 +379,40 @@ class GuestVolumes(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         want = str(gid if gid >= 1000 else 2500)
         self.assertIn(['groupadd', '-f', '-g', want, 'workspace'], self.argvs())
+
+    def test_library_mount_point_is_not_writable_without_its_disk(self):
+        p = self.provision(document(volumes=['library']))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        cmds = self.argvs()
+        self.assertIn(['chattr', '+i', '/library'], cmds)
+        self.assertLess(cmds.index(['chattr', '+i', '/library']), cmds.index(['mount', '/library']))
+        self.assertIn('LABEL=ws-library /library ext4 defaults,nofail', (self.root / 'etc/fstab').read_text())
+
+    def test_library_folders_belong_to_the_person_and_the_group(self):
+        p = self.provision(document(volumes=['library']))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        cmds = self.argvs()
+        for name in ('anna', 'ben', 'carl'):
+            self.assertIn(['install', '-d', '-o', name, '-g', name, '-m', '0750', f'/library/{name}'], cmds)
+            self.assertIn(['usermod', '-aG', 'workspace', name], cmds)
+        self.assertIn(['install', '-d', '-g', 'workspace', '-m', '2775', '/library/shared'], cmds)
+        self.assertTrue(any(c[:2] == ['setfacl', '-m'] and c[-1] == '/library/shared' for c in cmds))
+        self.assertLess(cmds.index(['mount', '/library']), cmds.index(['install', '-d', '-g', 'workspace', '-m', '2775', '/library/shared']))
+
+    def test_users_keep_the_ids_that_own_their_library(self):
+        folder = self.root / 'library/anna'
+        folder.mkdir(parents=True)
+        p = self.provision(document(volumes=['library']))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        add = [c for c in self.argvs() if c[0] == 'useradd' and c[-1] == 'anna'][0]
+        uid = os.stat(folder).st_uid
+        if uid >= 1000:
+            self.assertEqual(add[add.index('-u') + 1], str(uid))
+
+    def test_without_library_nothing_touches_it(self):
+        p = self.provision(document(volumes=['home']))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertFalse(any('/library' in ' '.join(c) for c in self.argvs()))
 
     def test_no_volumes_changes_nothing(self):
         p = self.provision(document())

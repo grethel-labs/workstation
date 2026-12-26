@@ -907,6 +907,9 @@ def setup_volumes(doc: dict) -> dict:
         if not mounted:
             p(mount).mkdir(parents=True, exist_ok=True)
             info.update(prepare_volume(dev, mount))
+            if name == 'library':
+                # without its disk (nofail) nobody, root included, may fill the system disk under /library
+                run(['chattr', '+i', mount])
         fstab = p('/etc/fstab')
         write('/etc/fstab', vollib.merge_fstab(fstab.read_text() if fstab.exists() else '', [name]))
         if not mounted:
@@ -918,12 +921,29 @@ def setup_volumes(doc: dict) -> dict:
 
 
 def workspace_gid() -> int:
-    """The group id of an existing /workspace (a reattached volume), else the default."""
-    try:
-        gid = os.stat(p('/workspace')).st_gid
-    except OSError:
-        return WORKSPACE_GID
-    return gid if 1000 <= gid < 60000 else WORKSPACE_GID
+    """The group id of an existing /workspace or /library/shared (a reattached volume), else the default."""
+    for path in ('/workspace', '/library/shared'):
+        try:
+            gid = os.stat(p(path)).st_gid
+        except OSError:
+            continue
+        if 1000 <= gid < 60000:
+            return gid
+    return WORKSPACE_GID
+
+
+def setup_library(doc: dict) -> None:
+    """/library/<user> belongs to the person, /library/shared to the workspace group (see docs/volumes.md)."""
+    if 'library' not in (doc.get('volumes') or []):
+        return
+    group, shared = (doc.get('workspace') or {}).get('group', 'workspace'), '/library/shared'
+    run(['groupadd', '-f', '-g', str(workspace_gid()), group])
+    for u in [*(x['name'] for x in doc['users']), 'wsadmin']:
+        run(['usermod', '-aG', group, u])
+    for u in doc['users']:
+        run(['install', '-d', '-o', u['name'], '-g', u['name'], '-m', '0750', f'/library/{u["name"]}'])
+    run(['install', '-d', '-g', group, '-m', '2775', shared])
+    run(['setfacl', '-m', f'g:{group}:rwx,d:u::rwx,d:g::rwx,d:g:{group}:rwx,d:o::r-x', shared])
 
 
 def setup_workspace(doc: dict) -> dict:
@@ -972,10 +992,14 @@ def setup_workspace(doc: dict) -> dict:
 
 def kept_ids(name: str) -> list[str]:
     """useradd options that give a user the uid and gid that own an existing home directory (a reattached volume),
-    so the files stay theirs; nothing when there is no such directory or the ids are taken."""
-    try:
-        st = os.stat(p(home(name)))
-    except OSError:
+    so the files stay theirs (/library/<user> if there is no home); nothing when there is no such directory or the ids are taken."""
+    for path in (home(name), f'/library/{name}'):
+        try:
+            st = os.stat(p(path))
+            break
+        except OSError:
+            continue
+    else:
         return []
     if st.st_uid < 1000 or st.st_gid < 1000 or st.st_uid >= 60000 or st.st_gid >= 60000:
         return []
@@ -2007,6 +2031,7 @@ def apply(doc: dict) -> dict:
     volumes = setup_volumes(doc)
     create_users(users, console_holders(users, doc))
     workspace = setup_workspace(doc)
+    setup_library(doc)
     sunshine_credentials(console, doc)
     set_passwords(users)
     cert, tls_changed = setup_tls(doc)

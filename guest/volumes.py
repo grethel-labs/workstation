@@ -1,10 +1,11 @@
-"""Data volumes (a persistent /home, a shared /workspace) and the workspace projects: pure rules, no side effects."""
+"""Data volumes (a persistent /home, a shared /workspace, a /library for large data) and the workspace projects: pure rules, no side effects."""
 from __future__ import annotations
 
 import re
 
 # name -> (disk serial set by the host, file system label, mount point). Must match workstation/config.py VOLUMES.
-VOLUMES = {'home': ('WSHOME', 'ws-home', '/home'), 'workspace': ('WSWORKSPACE', 'ws-workspace', '/workspace')}
+VOLUMES = {'home': ('WSHOME', 'ws-home', '/home'), 'workspace': ('WSWORKSPACE', 'ws-workspace', '/workspace'),
+           'library': ('WSLIBRARY', 'ws-library', '/library')}
 GROUP_RE = re.compile(r'^[a-z][a-z0-9_-]{0,30}$')
 URL_RE = re.compile(r'^https://[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~%+-]+){1,8}/?$')
 PATH_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._-]{0,63}){0,3}$')

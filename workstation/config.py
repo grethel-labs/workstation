@@ -38,7 +38,8 @@ BUNDLES = ('dev', 'creative', 'gaming', 'tv')
 TV_APPS = ('jellyfin', 'youtube', 'netflix', 'prime-video', 'crunchyroll', 'spotify', 'dolphin')
 # Data volumes: name -> (disk slot, serial the guest finds the disk by, mount point). The slots are fixed so a
 # recreated VM gets each volume back in the same place.
-VOLUMES = {'home': ('scsi1', 'WSHOME', '/home'), 'workspace': ('scsi2', 'WSWORKSPACE', '/workspace')}
+VOLUMES = {'home': ('scsi1', 'WSHOME', '/home'), 'workspace': ('scsi2', 'WSWORKSPACE', '/workspace'),
+           'library': ('scsi3', 'WSLIBRARY', '/library')}
 WORKSPACE_GROUP_RE = re.compile(r'^[a-z][a-z0-9_-]{0,30}$')
 PROJECT_URL_RE = re.compile(r'^https://[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~%+-]+){1,8}/?$')
 PROJECT_PATH_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._-]{0,63}){0,3}$')
@@ -701,8 +702,11 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
     workspace = _workspace(d['workspace'], f'{w}.workspace') if 'workspace' in d else None
     if workspace is None and 'workspace' in volumes:
         workspace = Workspace()
-    if workspace is not None and workspace.group in {u.name for u in users} | {'root', 'wsadmin'}:
+    group = workspace.group if workspace is not None else Workspace().group if 'library' in volumes else None
+    if group is not None and group in {u.name for u in users} | {'root', 'wsadmin'}:
         raise ConfigError(f'{w}.workspace.group: must not be the name of a user')
+    if 'library' in volumes and 'shared' in {u.name for u in users}:
+        raise ConfigError(f'{w}.users: the name shared is the shared folder of the library volume')
     apps = [_app_secrets(a, f'{w}.apps') for a in apps]
     return Workstation(
         name=_str(d['name'], f'{w}.name', NAME_RE),
