@@ -7,6 +7,7 @@ import os
 import struct
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -330,6 +331,22 @@ class Report(Tree):
         self.assertEqual(self.reasons(self.scan(web, cache=cache)), {})  # the kept value is used
         os.utime(path, ns=(1, 1))
         self.assertEqual(len(self.reasons(self.scan(web, cache=cache))), 1)  # computed again
+
+
+class Careful(unittest.TestCase):
+    def test_programs_get_a_cache_folder_of_their_own_that_is_removed(self):
+        out = stocktake.run_program(['sh', '-c', 'echo x > "$XDG_CACHE_HOME/f" && echo "$XDG_CACHE_HOME"']).strip()
+        self.assertTrue(out.startswith(tempfile.gettempdir()))
+        self.assertFalse(os.path.exists(out))
+
+    def test_a_caller_that_goes_away_stops_the_run(self):
+        read, write = os.pipe()
+        stopped = threading.Event()
+        stocktake.watch_caller(write, stopped.set)
+        self.assertFalse(stopped.wait(0.2))
+        os.close(read)
+        self.assertTrue(stopped.wait(3))
+        os.close(write)
 
 
 class Collect(unittest.TestCase):

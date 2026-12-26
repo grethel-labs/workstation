@@ -19,9 +19,13 @@ import json
 import os
 import pwd
 import re
+import select
+import signal
 import stat
 import subprocess
 import sys
+import tempfile
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -119,7 +123,9 @@ class Hashes:
 
 def run_program(argv: list[str]) -> str | None:
     try:
-        done = subprocess.run(argv, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        with tempfile.TemporaryDirectory() as cache:  # a program may write a cache: not into the person's folders
+            done = subprocess.run(argv, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+                                  env={**os.environ, 'XDG_CACHE_HOME': cache})
     except (OSError, subprocess.SubprocessError, UnicodeError):
         return None
     return done.stdout[:1 << 20] if done.returncode == 0 else None
@@ -251,6 +257,29 @@ def _fail():
     raise ValueError('unexpected value')
 
 
+def watch_caller(fd: int, stop) -> None:
+    """Call stop when nobody reads fd any more: the service was interrupted, so the scan ends too."""
+    def wait() -> None:
+        poller = select.poll()
+        poller.register(fd, 0)  # errors are always reported: the other end of the pipe was closed
+        while not any(event & (select.POLLERR | select.POLLHUP) for _, event in poller.poll()):
+            pass
+        stop()
+    threading.Thread(target=wait, daemon=True).start()
+
+
+_running: list[subprocess.Popen] = []
+
+
+def stop_run() -> None:
+    for worker in _running:
+        try:
+            os.killpg(worker.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    os._exit(1)
+
+
 def spawn_as(who: dict, request: dict) -> dict:
     """The scan in a process with that person's rights, behind everything else the desktop does."""
     groups = ['--init-groups'] if who.get('login') else [f'--groups={",".join(map(str, who["groups"]))}'
@@ -258,10 +287,19 @@ def spawn_as(who: dict, request: dict) -> dict:
     argv = ['setpriv', f'--reuid={who["uid"]}', f'--regid={who["gid"]}', *groups, 'env', '-i',
             f'HOME={who["home"]}', 'PATH=/usr/bin:/bin', 'LANG=C.UTF-8',
             'nice', '-n', '19', 'ionice', '-c', '3', sys.executable, '-I', '-B', str(Path(__file__).resolve()), 'scan']
-    done = subprocess.run(argv, input=json.dumps(request), capture_output=True, text=True, timeout=WORKER_SECONDS)
-    if done.returncode != 0 or len(done.stdout) > MAX_ANSWER:
-        raise ValueError(f'the scan ended with {done.returncode}: {done.stderr[-200:]}')
-    return json.loads(done.stdout)
+    worker = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                              start_new_session=True)
+    _running.append(worker)
+    try:
+        out, err = worker.communicate(json.dumps(request), timeout=WORKER_SECONDS)
+    except subprocess.TimeoutExpired:
+        os.killpg(worker.pid, signal.SIGKILL)
+        raise
+    finally:
+        _running.remove(worker)
+    if worker.returncode != 0 or len(out) > MAX_ANSWER:
+        raise ValueError(f'the scan ended with {worker.returncode}: {err[-200:]}')
+    return json.loads(out)
 
 
 def _person(name: str, path: str) -> dict:
@@ -327,6 +365,8 @@ def main(argv: list[str]) -> int:
     if argv == ['scan']:
         json.dump(scan(request), sys.stdout)
     elif argv == ['collect']:
+        if stat.S_ISFIFO(os.fstat(1).st_mode) or stat.S_ISSOCK(os.fstat(1).st_mode):
+            watch_caller(1, stop_run)
         out = collect(request)
         del out['excluded']  # the list of single files is for the backup itself (design 5.3)
         print(json.dumps(out))
