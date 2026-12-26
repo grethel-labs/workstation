@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -263,6 +264,18 @@ class VolumeApply(unittest.TestCase):
                          [('set_config', 9480, {'scsi1': 'local-lvm:200,serial=WSHOME'})])
         self.assertEqual(self.run_step('attach_volume', source='holder', **d), [('move', 109480, 'scsi1', 9480, 'scsi1')])
         self.assertEqual(self.run_step('resize_volume', vmid=9480, slot='scsi1', size_gib=300), [('resize', 9480, 'scsi1', 300)])
+
+    def test_the_apply_result_says_where_programs_keep_their_data(self):
+        class Guest:
+            def wait_ready(self): pass
+
+            def provision(self, *a, **k):
+                return {'library': {'anna': {'ollama': 'library: x'}}, 'library_note': 'still attached'}
+        results = {}
+        with mock.patch.object(ops, 'refresh_bookmarks', return_value={}), mock.patch.object(ops, 'host_timezone', return_value=None):
+            ops._run_step(self.cfg, ops.Step('provision', 'ws-games', {}), None, None, lambda ws: Guest(), results, 1)
+        self.assertEqual(results['ws-games']['library'], {'anna': {'ollama': 'library: x'}})
+        self.assertEqual(results['ws-games']['library_note'], 'still attached')
 
     def world(self):
         return RecordingPve({9480: {'status': 'running', 'config': {'tags': 'workstation', 'scsi0': 'x,size=64G',
