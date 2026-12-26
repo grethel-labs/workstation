@@ -13,7 +13,8 @@
 | `console` | `--set USER` gives the GPU console to USER now on every running workstation that lists them (`console_users`, or as console user); the current console session ends, browser sessions keep running; Sunshine's pairing stays (shared state), so Moonlight need not pair again. With `one_desktop` the switch is refused while the current holder streams with Moonlight (exit 1) unless `--force`; the old session gets 10 s to close its apps. `apply` keeps the person who holds the console. A user no workstation lists is refused before any connection | 0, 1, 2 |
 | `moonlight` | `--only NAME` plus one of `--list` (paired clients, console holder, whether the holder has a console session and Sunshine runs, the guest's addresses; answers while Sunshine is down), `--pair NAME` (accepts the pending Moonlight pairing as NAME; the four-digit PIN comes on stdin, never as an argument) or `--unpair NAME`. Plain errors: `Sunshine is not running: console has no session`, `no pending pairing: start pairing in Moonlight first`. `status` and `health` report `console: no session` and `sunshine: down` | 0, 1 failed, 2 bad arguments |
 | `destroy` | turns off a kiosk showing the VM, stops and deletes the VM with its disks; needs `--yes`; refuses a VM not tagged `workstation` | 0, 1, 2 without `--yes` |
-| `backup`, `restore`, `upgrade` | not implemented | 3 |
+| `backup --dry-run` | what a backup of the data disks would take and leave out, and why ([backup](backup.md)): sums per person, public names of what can be loaded again, chosen paths and unknown folders over 5 GiB. Reads only; needs the VM running. No backup is made | 0, 1 if a VM is not running |
+| `backup`, `restore`, `upgrade` | not implemented (`backup` without `--dry-run`) | 3 |
 
 Exit code 2 also means an invalid configuration or an unknown `--only` name; 4 is reserved
 for `unsupported`. `--only NAME` limits an operation to one workstation; the kiosk is in

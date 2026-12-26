@@ -69,7 +69,7 @@ def report_lines(report: dict) -> list[str]:
             size, files = r['totals'][reason]
             if files:
                 lines.append(f'  left out {_size(size)} in {files} files: {text}')
-        lines += [f'    {x["kind"]} {x["name"]}: {_size(x["bytes"])}, {x["evidence"]}'.replace('  :', ':') for x in r['listed']]
+        lines += [f'    {" ".join(filter(None, (x["kind"], x["name"])))}: {_size(x["bytes"])}, {x["evidence"]}' for x in r['listed']]
         lines += [f'    chosen: {x["path"]} ({_size(x["bytes"])})' for x in r['named']]
         lines += [f'  not recognised, over 5 GiB, backed up: {x["path"]} ({_size(x["bytes"])})' for x in r['large']]
         if r.get('unreadable'):
