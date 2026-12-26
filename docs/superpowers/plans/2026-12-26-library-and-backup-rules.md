@@ -15,7 +15,7 @@ Two pull requests: **PR 1** = A, B1, B2. **PR 2** = B3, B4, B5 (on top of PR 1).
 - Tests: `tests/test_volumes.py`; a configuration without `library` gives an empty plan and the same guest steps.
 
 ## B2: programs point there (new `guest/library.py`, pure rules + setup)
-- Per person, only with the disk and only when the program's default folder is missing or empty: Hugging Face (`HF_HOME`), Ollama (`OLLAMA_MODELS`), Podman (`storage.conf` graphroot). Otherwise it stays and the apply result says so.
+- Per person, only with the disk and only when the program's default folder is missing or empty: Hugging Face (`HF_HUB_CACHE`), Ollama (`OLLAMA_MODELS`), Podman (`storage.conf` graphroot). Otherwise it stays and the apply result says so.
 - Steam: create `/library/<user>/SteamLibrary`; register it only if `libraryfolders.vdf` can be changed safely (decided by A), else tell the person.
 
 ## B3: stock-take (`guest/stocktake.py` rules, `guest/proofs.py` evidence)

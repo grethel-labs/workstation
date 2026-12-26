@@ -142,6 +142,11 @@ Build folders such as `node_modules` count as unknown and are backed up: they ca
 5. **Delete the Proxmox snapshot**, also after a failure. One left behind by a crash is removed by the next
    run, and `health` reports it.
 
+Before step 1 every run checks for the leftover of a run that was killed during step 2 and recovers it (9.1):
+a locked VM in `save-vm` is unlocked, resumed and thawed, and the half-made snapshot is deleted with `--force`.
+Unlocking needs `root`, so the root helper gets this as a fixed, checked operation. Before step 2 the guest lowers
+`vm.dirty_bytes` and runs `sync`, and restores the values afterwards.
+
 If the freeze fails, the point is still made but marked "not frozen". A stopped VM needs no freeze.
 
 **Who reads the disks.** The host's kernel never mounts a guest's file system: whoever is root in the guest

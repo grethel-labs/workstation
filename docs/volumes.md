@@ -28,6 +28,12 @@ The members of the workspace group trust each other: a git hook or configuration
 runs with the rights of whoever uses git there, and `/workspace/*` is exempt from git's ownership check
 on purpose. Put people in the group who may edit each other's code.
 
+**Taking `library` out of the configuration** changes nothing while the disk is attached: it stays mounted and in
+use, and the result of `apply` says so (`library_note`). A plan never detaches a disk. To stop using it: move what
+you need out of `/library`, remove the `scsi3` disk in Proxmox, delete in the guest the `/library` line in
+`/etc/fstab`, `/etc/workstation/volumes/library`, `/etc/workstation/library/` and each person's
+`~/.config/containers/storage.conf` and `containers.conf` (marked as written by this service), and apply again.
+
 ## Programs on the library volume
 
 With `volumes.library`, `apply` points these at `/library/<user>`, per person and only when the program's usual

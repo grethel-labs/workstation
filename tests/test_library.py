@@ -86,6 +86,16 @@ class Guest(unittest.TestCase):
         self.apply(volumes=['library'])
         self.assertIn('HF_HUB_CACHE', self.file('etc/workstation/library/anna.env'))
 
+    def test_a_library_taken_out_of_the_configuration_keeps_working_while_its_disk_is_there(self):
+        self.apply(volumes=['library'])
+        # the disk is attached still (a plan never detaches); the dry run has no lsblk, the marker says it was set up
+        out = self.apply()
+        self.assertIn('library', out)
+        self.assertIn('still attached', out['library_note'])
+        self.assertIn('HF_HUB_CACHE', self.file('etc/workstation/library/anna.env'))
+        self.assertIn('EnvironmentFile=-/etc/workstation/library/%i.env',
+                      self.file('etc/systemd/system/workstation-kasm@.service'))
+
     def test_without_library_no_setting_is_written(self):
         out = self.apply()
         self.assertNotIn('library', out)

@@ -2056,11 +2056,25 @@ def gpu_report() -> dict:
             'vulkan': next((n.strip() for n in names if 'llvmpipe' not in n or 'Venus' in n), names[0].strip() if names else None)}
 
 
+def keep_library(doc: dict) -> bool:
+    """A library volume set up earlier and still attached stays in use when it is taken out of the configuration
+    (a plan never detaches a disk): otherwise programs would look elsewhere and its data would seem gone."""
+    if 'library' in (doc.get('volumes') or []) or not p('/etc/workstation/volumes/library').exists():
+        return False
+    try:
+        find_disk(vollib.VOLUMES['library'][0])
+    except RuntimeError:
+        return False
+    doc['volumes'] = [*(doc.get('volumes') or []), 'library']
+    return True
+
+
 def apply(doc: dict) -> dict:
     users = doc['users']
     console = current_console(users, doc)
     install_packages(doc)
     set_timezone(doc.get('timezone'))
+    kept = keep_library(doc)
     volumes = setup_volumes(doc)
     create_users(users, console_holders(users, doc))
     workspace = setup_workspace(doc)
@@ -2086,6 +2100,8 @@ def apply(doc: dict) -> dict:
                      for s in sessions],
             'sunshine': sunshine, **({'volumes': volumes} if volumes else {}),
             **({'library': library} if library else {}),
+            **({'library_note': 'the library volume is no longer configured but its disk is still attached: it stays '
+                                'in use as before (docs/volumes.md)'} if kept else {}),
             **({'workspace': workspace} if doc.get('workspace') else {}), **gpu_report()}
 
 
