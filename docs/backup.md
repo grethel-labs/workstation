@@ -189,7 +189,7 @@ bin/service restore --config PATH --only NAME --undo
 
 | `--what` | Puts back |
 | --- | --- |
-| `all` | every folder directly in `/home`, `/workspace` and `/library` of the point |
+| `all` | everything directly in `/home`, `/workspace` and `/library` of the point, except the copies earlier restores kept |
 | `user:NAME` | `/home/NAME` and `/library/NAME` |
 | `project:NAME` | `/workspace/NAME` |
 | `path:/home/NAME/...` | one file or folder below `/home/NAME`, `/workspace` or `/library/NAME` |
@@ -212,7 +212,11 @@ gives them to the accounts of the same name, and only then swaps the folders. Th
 password or the repository. The data is in the pool twice for that time; a restore the pool has no room for is
 refused. A restore that stops half-way is named by `health`; running it again, or `--undo`, finishes the swap first.
 
-**Limits.** Hard links between two separately restored folders become two files. What a point left out because it
+The copies earlier restores kept (`*.before-restore-*`, `*.restored-*`) directly in those folders are in the point,
+but `all` does not bring them back, or every restore would double them; `old_copies_not_restored` names them and
+`--what path:/...` restores one.
+
+**Limits.** A hard link between a restored file or folder and anything outside it becomes two files. What a point left out because it
 can be loaded again (models, games, images) does not come back with it; `not_in_point` in the answer names it.
 
 ## The snapshot a backup reads

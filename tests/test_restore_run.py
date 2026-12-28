@@ -204,6 +204,11 @@ class RunTest(unittest.TestCase):
         self.assertEqual((out['not_in_point']['files'], out['not_in_point']['paths']), (1, ['/home/anna/models/big']))
         self.assertEqual(json.loads((self.state / f'restore-{self.ws.name}.json').read_text())['result'], 'done')
 
+    def test_all_names_the_copies_of_earlier_restores_it_leaves_out(self):
+        out = self.run_restore(what='all', beside=True)
+        self.assertEqual(out['old_copies_not_restored'], ['/home/anna.before-restore-20261201-000000'])
+        self.assertNotIn('old_copies_not_restored', self.run_restore(what='user:anna', beside=True))
+
     def test_beside_needs_no_safety_point(self):
         self.run_restore(beside=True)
         self.assertNotIn('safety point', self.log)

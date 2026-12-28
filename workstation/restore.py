@@ -201,7 +201,10 @@ def undo(pve, ws: Workstation, guest) -> dict:
 def _restore(cfg, pve, ws, guest, session, password, found, what, spec, beside, stamp) -> dict:
     point = choose(found, spec)
     short = point['id']
-    items = items_for(what, _listing(ws, session, password, short))
+    listing = _listing(ws, session, password, short)
+    items = items_for(what, listing)
+    old = [f'/{d}/{n}' for d in DISKS for n in listing(f'/{d}')  # said, not restored: each restore would double them
+           if what == 'all' and KEPT_ASIDE.search(n) and not n.startswith('.ws-restore-')]
     wanted = [f'/ws{i}' for i in items]
     total = _restic(ws, session, password, ['ls', '--json', '--recursive', short, *wanted], sum=True, timeout=3600)
     document = json.loads(_restic(ws, session, password, ['dump', short, '/ws-meta/point.json'])['stdout'])
@@ -228,4 +231,5 @@ def _restore(cfg, pve, ws, guest, session, password, found, what, spec, beside, 
         with contextlib.suppress(PveError, RemoteError):
             _drop(pve, vmid)  # only when it did not get to the workstation
     return {'point': short, 'point_time': point['time'], 'what': what, **done, 'files': total['files'],
-            'bytes': total['bytes'], 'not_in_point': _missing(left_out, items)}
+            'bytes': total['bytes'], 'not_in_point': _missing(left_out, items),
+            **({'old_copies_not_restored': old} if old else {})}

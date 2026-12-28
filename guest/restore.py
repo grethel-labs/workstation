@@ -95,8 +95,12 @@ def _own(path: str, users: dict, groups: dict) -> None:
     everything = [path]
     for root, dirs, names in os.walk(path):
         everything += [os.path.join(root, n) for n in (*dirs, *names)]
+    seen = set()
     for one in everything:
         st = os.lstat(one)
+        if (st.st_dev, st.st_ino) in seen:
+            continue  # a second name of the same file: mapping it again would undo the first mapping
+        seen.add((st.st_dev, st.st_ino))
         uid, gid = users.get(st.st_uid, st.st_uid), groups.get(st.st_gid, st.st_gid)
         if (uid, gid) != (st.st_uid, st.st_gid):
             os.lchown(one, uid, gid)

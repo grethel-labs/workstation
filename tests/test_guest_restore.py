@@ -5,6 +5,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -153,6 +154,19 @@ class SwapTest(Tree):
     def test_undo_without_a_restore_says_so(self):
         with self.assertRaises(restore.RestoreError):
             restore.undo(str(self.journal))
+
+
+class HardLinkOwnerTest(Tree):
+    def test_a_file_with_two_names_is_given_to_its_owner_once(self):
+        # two accounts that swapped their numbers: mapping the same file twice would give it back to the wrong one
+        self.put(self.source, 'workspace/p/a', 'x')
+        os.link(self.source / 'workspace/p/a', self.source / 'workspace/p/b')
+        me = os.getuid()
+        calls = []
+        with mock.patch.object(restore.os, 'lchown', lambda path, uid, gid: calls.append(os.lstat(path).st_ino)), \
+                mock.patch.object(restore.os, 'chmod', lambda *a: None):
+            restore._own(str(self.source / 'workspace/p'), {me: me + 1, me + 1: me}, {})
+        self.assertEqual(len(calls), len(set(calls)))
 
 
 class OwnerTest(unittest.TestCase):
