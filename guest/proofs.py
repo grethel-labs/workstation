@@ -16,6 +16,7 @@ import re
 import struct
 import tomllib
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Callable
@@ -35,6 +36,7 @@ class Claim:
     evidence: str
     algo: str | None                # sha1 / sha256 of the file, or None: the proof covers a whole store
     expected: Callable[[], str | bool | None]   # asked only when needed; None or False: no proof
+    url: Callable[[], str | None] = lambda: None   # where to fetch it again, asked after the proof
 
 
 def web_fetch(url: str, headers: dict | None = None) -> tuple[int, bytes, dict]:
@@ -125,7 +127,9 @@ def huggingface(ctx: Context) -> dict[str, Claim]:
                     return None
                 url = nxt.group(1)
             return None
-        out[content] = Claim('huggingface', repo, CHECKED, 'sha256', expected)
+        prefix = '' if kind == 'models' else f'{kind}/'
+        url = f'https://huggingface.co/{prefix}{repo}/resolve/{revision}/{urllib.parse.quote(file)}'
+        out[content] = Claim('huggingface', repo, CHECKED, 'sha256', expected, lambda url=url: url)
     return out
 
 
@@ -146,7 +150,8 @@ def ollama(ctx: Context) -> dict[str, Claim]:
                                              {'Accept': 'application/vnd.docker.distribution.manifest.v2+json'})
                     return digest if digest in _layer_digests(published) else None
                 name = model if ns == 'library' else f'{ns}/{model}'
-                out[blob] = Claim('ollama', f'{name}:{tag}', CHECKED, 'sha256', expected)
+                url = f'https://registry.ollama.ai/v2/{ns}/{model}/blobs/sha256:{digest}'
+                out[blob] = Claim('ollama', f'{name}:{tag}', CHECKED, 'sha256', expected, lambda url=url: url)
     return out
 
 
@@ -192,25 +197,26 @@ def minecraft(ctx: Context) -> dict[str, Claim]:
 
 
 def _version_claims(ctx: Context, out: dict, root: str, vid: str, doc: dict) -> None:
-    def add(path, sha1):
+    def add(path, sha1, url):
         if path in ctx.files and HEX40.match(str(sha1)):
-            out[path] = Claim('minecraft', vid, CHECKED, 'sha1', lambda s=sha1: s)
+            out[path] = Claim('minecraft', vid, CHECKED, 'sha1', lambda s=sha1: s, lambda u=url: u)
 
-    client = doc['downloads']['client']['sha1']
-    add(f'{root}/libraries/com/mojang/minecraft/{vid}/minecraft-{vid}-client.jar', client)
-    add(f'{root}/versions/{vid}/{vid}.jar', client)
+    client = doc['downloads']['client']
+    add(f'{root}/libraries/com/mojang/minecraft/{vid}/minecraft-{vid}-client.jar', client['sha1'], client.get('url'))
+    add(f'{root}/versions/{vid}/{vid}.jar', client['sha1'], client.get('url'))
     for lib in doc.get('libraries', []):
         downloads = lib.get('downloads', {})
         for artifact in [downloads.get('artifact'), *downloads.get('classifiers', {}).values()]:
             if artifact:
-                add(os.path.normpath(f'{root}/libraries/{artifact["path"]}'), artifact['sha1'])
+                add(os.path.normpath(f'{root}/libraries/{artifact["path"]}'), artifact['sha1'], artifact.get('url'))
     assets = doc.get('assetIndex')
     if not assets or not str(assets.get('url', '')).startswith(MOJANG_HOSTS):
         return
     objects = ctx.get_json(assets['url'], sha1=assets.get('sha1'))
-    add(f'{root}/assets/indexes/{assets["id"]}.json', assets.get('sha1'))
+    add(f'{root}/assets/indexes/{assets["id"]}.json', assets.get('sha1'), assets['url'])
     for item in (objects or {}).get('objects', {}).values():
-        add(f'{root}/assets/objects/{str(item["hash"])[:2]}/{item["hash"]}', item['hash'])
+        name = f'{str(item["hash"])[:2]}/{item["hash"]}'
+        add(f'{root}/assets/objects/{name}', item['hash'], f'https://resources.download.minecraft.net/{name}')
 
 
 def mods(ctx: Context) -> dict[str, Claim]:
@@ -240,18 +246,23 @@ def mods(ctx: Context) -> dict[str, Claim]:
         if not record or '/' in str(file) or target not in ctx.files or target in out or not place.match(target):
             continue
 
+        published: dict = {}
+
         def expected(target=target, recorded=str(doc.get('download', {}).get('hash', '')).lower(),
-                     algo=str(doc.get('download', {}).get('hash-format', ''))):
+                     algo=str(doc.get('download', {}).get('hash-format', '')), published=published):
             # asked only when the file still is what Prism recorded
             if algo not in ('sha1', 'sha512') or ctx.hasher(target, algo) != recorded:
                 return None
             sha1 = ctx.hasher(target, 'sha1')
             found = ctx.get_json(f'https://api.modrinth.com/v2/version_file/{sha1}?algorithm=sha1')
             try:
-                return sha1 if any(f['hashes']['sha1'] == sha1 for f in found['files']) else None
-            except (TypeError, KeyError):
+                matching = [f for f in found['files'] if f['hashes']['sha1'] == sha1]
+                if matching:
+                    published['url'] = matching[0].get('url')
+                return sha1 if matching else None
+            except (TypeError, KeyError, AttributeError):
                 return None
-        out[target] = Claim('mod', '', CHECKED, 'sha1', expected)
+        out[target] = Claim('mod', '', CHECKED, 'sha1', expected, lambda published=published: published.get('url'))
     return out
 
 

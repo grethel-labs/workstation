@@ -219,8 +219,30 @@ The copies earlier restores kept (`*.before-restore-*`, `*.restored-*`) directly
 but `all` does not bring them back, or every restore would double them; `old_copies_not_restored` names them and
 `--what path:/...` restores one.
 
-**Limits.** A hard link between a restored file or folder and anything outside it becomes two files. What a point left out because it
-can be loaded again (models, games, images) does not come back with it; `not_in_point` in the answer names it.
+**Limits.** A hard link between a restored file or folder and anything outside it becomes two files.
+
+### What is loaded again
+
+A point also records, for a left out file, where it can be fetched: a fixed address and its checksum. After the
+swap the workstation fetches these files, each person's with that person's rights (`loaded` in the answer). This
+needs no repository and no password, and the reader VM is already gone.
+
+| Left out | After a restore |
+| --- | --- |
+| Hugging Face files, Ollama models, Minecraft client, libraries and assets, mods Prism recorded from Modrinth | fetched again |
+| mods from the configuration | `apply` installs them |
+| Steam games, Flatpak programs, Podman images | install again; `install_again` names them |
+| a path of `backup.exclude`, a cache | not in the point; named in `not_in_point` (caches are not) |
+
+- A file takes its place only when size and checksum are those of the point. It is written beside first.
+- Only HTTPS from the hosts of its kind is asked, also after a redirect (`guest/sources.py`). Nothing that needs a
+  sign-in is fetched, and a point holds no token.
+- What lies there is never overwritten, and no link is followed. When the folder kept beside still holds the same
+  file, it is linked instead of fetched.
+- A file that cannot be fetched is named with the reason in `loaded.failed`; the restore itself succeeded.
+  `restore --only NAME --point … --what … --reload-only` tries again. It replaces nothing and needs no `--yes`.
+- The downloads go out through the workstation's network. The sources see which public files it asks for.
+- A point made before this existed records no address: everything left out is only named.
 
 ## Which points stay
 

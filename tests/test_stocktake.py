@@ -62,7 +62,7 @@ class Tree(unittest.TestCase):
 
     def reasons(self, result):
         """{path below home: rule} of everything left out."""
-        return {os.path.relpath(p, self.home): reason for p, _, _, reason in result['excluded']}
+        return {os.path.relpath(p, self.home): reason for p, _, _, reason, *_ in result['excluded']}
 
 
 class Order(Tree):
@@ -159,6 +159,77 @@ class Caches(Tree):
         os.symlink(outside, os.path.join(self.home, '.cache/link'))
         result = self.scan()
         self.assertFalse(any('secret' in p for p, *_ in result['excluded']))
+
+
+class Sources(Tree):
+    """What a point needs to fetch a left out file again: kind, address, checksum."""
+
+    def sources(self, result):
+        return {path[len(self.home) + 1:]: rest[0] for path, _, _, _, *rest in result['excluded'] if rest}
+
+    def test_hugging_face(self):
+        blob, revision = b'public' * 9, 'b' * 40
+        base = 'hub/datasets--org--set'
+        self.put(f'{base}/blobs/{sha256(blob)}', blob)
+        link = os.path.join(self.home, f'{base}/snapshots/{revision}/a dir/m #1.bin')
+        os.makedirs(os.path.dirname(link))
+        os.symlink(f'../../../blobs/{sha256(blob)}', link)
+        web = Web({f'https://huggingface.co/api/datasets/org/set/tree/{revision}?recursive=true':
+                   [{'type': 'file', 'path': 'a dir/m #1.bin', 'lfs': {'oid': sha256(blob)}}]})
+        self.assertEqual(self.sources(self.scan(web)), {f'{base}/blobs/{sha256(blob)}': [
+            'huggingface', f'https://huggingface.co/datasets/org/set/resolve/{revision}/a%20dir/m%20%231.bin',
+            'sha256', sha256(blob)]})
+
+    def test_ollama(self):
+        blob = b'weights' * 9
+        self.put(f'.ollama/models/blobs/sha256-{sha256(blob)}', blob)
+        manifest = {'layers': [{'digest': 'sha256:' + sha256(blob)}]}
+        self.put('.ollama/models/manifests/registry.ollama.ai/library/tiny/latest', json.dumps(manifest).encode())
+        web = Web({'https://registry.ollama.ai/v2/library/tiny/manifests/latest': manifest})
+        self.assertEqual(self.sources(self.scan(web)), {f'.ollama/models/blobs/sha256-{sha256(blob)}': [
+            'ollama', f'https://registry.ollama.ai/v2/library/tiny/blobs/sha256:{sha256(blob)}', 'sha256', sha256(blob)]})
+
+    def test_minecraft_only_from_mojangs_own_hosts_and_without_a_query(self):
+        base = '.local/share/PrismLauncher'
+        jar, lib, odd, token, asset = b'client', b'library', b'elsewhere', b'token', b'asset'
+        index = json.dumps({'objects': {'a': {'hash': sha1(asset)}}}).encode()
+        artifact = lambda path, body, url: {'downloads': {'artifact': {'path': path, 'sha1': sha1(body), 'url': url}}}
+        version = json.dumps({
+            'downloads': {'client': {'sha1': sha1(jar), 'url': 'https://piston-data.mojang.com/c.jar'}},
+            'libraries': [artifact('a.jar', lib, 'https://libraries.minecraft.net/a.jar'),
+                          artifact('b.jar', odd, 'https://example.org/b.jar'),
+                          artifact('c.jar', token, 'https://libraries.minecraft.net/c.jar?key=secret')],
+            'assetIndex': {'id': '1', 'sha1': sha1(index), 'url': 'https://piston-meta.mojang.com/i.json'}}).encode()
+        self.put(f'{base}/instances/a/mmc-pack.json',
+                 json.dumps({'components': [{'uid': 'net.minecraft', 'version': '1.21'}]}).encode())
+        client = f'{base}/libraries/com/mojang/minecraft/1.21/minecraft-1.21-client.jar'
+        for rel, body in ((client, jar), (f'{base}/libraries/a.jar', lib), (f'{base}/libraries/b.jar', odd),
+                          (f'{base}/libraries/c.jar', token), (f'{base}/assets/objects/{sha1(asset)[:2]}/{sha1(asset)}', asset)):
+            self.put(rel, body)
+        web = Web({'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json':
+                   {'versions': [{'id': '1.21', 'url': 'https://piston-meta.mojang.com/v.json', 'sha1': sha1(version)}]},
+                   'https://piston-meta.mojang.com/v.json': version, 'https://piston-meta.mojang.com/i.json': index})
+        result = self.scan(web)
+        self.assertEqual({k: v[1] for k, v in self.sources(result).items()}, {
+            client: 'https://piston-data.mojang.com/c.jar',
+            f'{base}/libraries/a.jar': 'https://libraries.minecraft.net/a.jar',
+            f'{base}/assets/objects/{sha1(asset)[:2]}/{sha1(asset)}':
+                f'https://resources.download.minecraft.net/{sha1(asset)[:2]}/{sha1(asset)}'})
+        self.assertEqual(len(self.reasons(result)), 5)  # left out either way, the other two are only named
+
+    def test_mods_from_modrinth_but_none_from_the_configuration(self):
+        base = '.local/share/PrismLauncher/instances/a/minecraft/mods'
+        configured, modrinth = b'configured mod', b'modrinth mod'
+        self.put(f'{base}/c.jar', configured)
+        self.put(f'{base}/m.jar', modrinth)
+        self.put(f'{base}/.index/m.pw.toml',
+                 f'filename = "m.jar"\n[download]\nhash-format = "sha1"\nhash = "{sha1(modrinth)}"\n'
+                 f'[update.modrinth]\nmod-id = "abc"\n'.encode())
+        web = Web({f'https://api.modrinth.com/v2/version_file/{sha1(modrinth)}?algorithm=sha1':
+                   {'files': [{'hashes': {'sha1': sha1(modrinth)}, 'url': 'https://cdn.modrinth.com/data/a/m.jar'}]}})
+        result = self.scan(web, mods=[{'filename': 'c.jar', 'sha256': sha256(configured), 'url': 'https://cdn.modrinth.com/c.jar'}])
+        self.assertEqual(self.sources(result), {f'{base}/m.jar': [
+            'mod', 'https://cdn.modrinth.com/data/a/m.jar', 'sha1', sha1(modrinth)]})
 
 
 class Proofs(Tree):
@@ -487,6 +558,23 @@ class Collect(unittest.TestCase):
         out = self.collect(lambda who, request: stocktake.scan(request, fetch=Web(), rules=saves.Saves([], {})))
         self.assertEqual(out['not_looked_at'],
                          [f'{self.tmp.name}/home/notes', f'{self.tmp.name}/library/.workstation-volume-link'])
+
+    def test_a_source_is_taken_only_when_it_is_well_formed(self):
+        good = ['ollama', 'https://registry.ollama.ai/v2/library/t/blobs/sha256:' + 'a' * 64, 'sha256', 'a' * 64]
+        bad = [['ollama', 'https://example.org/x', 'sha256', 'a' * 64],
+               ['nothing', good[1], 'sha256', 'a' * 64],
+               [good[0], good[1], 'md5', 'a' * 32],
+               [good[0], good[1], 'sha256', 'a' * 40],
+               [good[0], good[1] + '?t=1', 'sha256', 'a' * 64]]
+        for source, taken in [(good, True), *[(x, False) for x in bad]]:
+            def spawn(who, request, source=source):
+                result = stocktake.scan(request, fetch=Web(), rules=saves.Saves([], {}))
+                if who['name'] == 'anna':
+                    result['excluded'] = [[f'{self.tmp.name}/home/anna/m', 1, 1, 'loadable', source]]
+                return result
+            out = self.collect(spawn)
+            self.assertEqual(out['excluded'] == [[f'{self.tmp.name}/home/anna/m', 1, 1, 'loadable', source]], taken, source)
+            self.assertEqual('error' in out['people']['anna'], not taken, source)
 
     def test_an_answer_nested_without_end_costs_only_that_person(self):
         def spawn(who, request):

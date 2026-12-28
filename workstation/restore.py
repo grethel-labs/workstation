@@ -153,9 +153,44 @@ def _accounts(point_json: dict) -> dict:
 
 def _missing(left_out: list, items: list[str]) -> dict:
     """What the point does not hold below the restored paths and can be wanted again (not the caches)."""
-    paths = [p for p, _, reason in left_out
-             if reason != 'cache' and any(p == i or p.startswith(i + '/') for i in items)]
+    paths = [p for p, _, reason, *source in left_out
+             if reason != 'cache' and not (source and reason == 'loadable') and _within(p, items)]
     return {'files': len(paths), 'paths': paths[:20]}
+
+
+def _within(path: str, items: list[str]) -> str | None:
+    return next((i for i in items if path == i or path.startswith(i + '/')), None)
+
+
+def _fetchable(left_out: list, items: list[str]) -> list:
+    """[path, size, source] of what below the restored paths the point says where to fetch again."""
+    return [[p, size, source[0]] for p, size, reason, *source in left_out
+            if source and reason == 'loadable' and _within(p, items)]
+
+
+def _install_again(document: dict, items: list[str]) -> dict:
+    """Left out programs, images and games a person has to install again, by name."""
+    stocktake = document.get('stocktake', {})
+    reports = [([f'/home/{n}', f'/library/{n}'], r) for n, r in stocktake.get('people', {}).items()]
+    reports.append((['/workspace', '/library/shared'], stocktake.get('shared') or {}))
+    out: dict[str, set] = {}
+    for folders, report in reports:
+        if any(_within(f, items) or _within(i, folders) for f in folders for i in items):
+            for x in report.get('listed', []):
+                if x['kind'] in ('steam', 'flatpak', 'image'):
+                    out.setdefault(x['kind'], set()).add(x['name'])
+    return {kind: sorted(names) for kind, names in out.items()}
+
+
+def _fetch_again(guest, files: list) -> dict:
+    """Fetch [[path, size, source, old copy or None]] in the workstation; what fails is said, not raised."""
+    if not files:
+        return {}
+    try:
+        return {'loaded': guest.reload({'files': files})}
+    except RemoteError as exc:
+        return {'loaded': {'error': f'nothing was fetched again ({str(exc)[:200]}); '
+                                    f'restore --reload-only tries once more'}}
 
 
 def _target(pve, ws: Workstation) -> None:
@@ -175,9 +210,12 @@ def _incomplete(point: dict, document: dict, last: dict) -> dict:
 
 
 def run(cfg: Config, pve, ws: Workstation, guest, state: Path, *, what: str, spec: str, safety,
-        beside: bool = False, without_safety_point: bool = False, open_session=None, stamp: str | None = None) -> dict:
+        beside: bool = False, without_safety_point: bool = False, open_session=None, stamp: str | None = None,
+        reload_only: bool = False) -> dict:
     from .backup import _keep, _load, _now, _open, points
     _target(pve, ws)
+    if reload_only:
+        return _reload_only(cfg, pve, ws, guest, state, what, spec, open_session or _open)
     kept = None
     if not beside:  # today's state first; the old folders stay beside as well
         try:
@@ -197,8 +235,30 @@ def run(cfg: Config, pve, ws: Workstation, guest, state: Path, *, what: str, spe
         except Exception as exc:
             _keep(record, {'result': 'failed', 'time': _now(), 'error': str(exc)[:500]})
             raise
+    # after the reader is gone: downloads can take long and need neither the repository nor its password
+    out.update(_fetch_again(guest, out.pop('fetch')))
     _keep(record, {'result': 'done', 'time': _now()})
     return {**out, 'safety_point': kept}
+
+
+def _reload_only(cfg, pve, ws, guest, state, what, spec, open_session) -> dict:
+    """Only fetch what a restored point left out and is still missing; nothing is replaced."""
+    from .backup import points
+    password = ws.repository.password.resolve()
+    with open_session(cfg, pve, ws, state, leftovers=lambda: clear(cfg, pve, ws, guest)) as session:
+        point = choose(points(ws, session), spec)
+        items = items_for(what, _listing(ws, session, password, point['id']))
+        document, left_out = _noted(ws, session, password, point['id'])
+    again = _install_again(document, items)
+    return {'point': point['id'], 'point_time': point['time'], 'what': what, 'not_in_point': _missing(left_out, items),
+            **({'install_again': again} if again else {}),
+            **_fetch_again(guest, [[*f, None] for f in _fetchable(left_out, items)])}
+
+
+def _noted(ws, session, password, short: str) -> tuple[dict, list]:
+    """What the point says about itself: point.json and left-out.json."""
+    document = json.loads(_restic(ws, session, password, ['dump', short, '/ws-meta/point.json'])['stdout'])
+    return document, json.loads(_restic(ws, session, password, ['dump', short, '/ws-meta/left-out.json'])['stdout'])
 
 
 def undo(pve, ws: Workstation, guest, state: Path) -> dict:
@@ -223,8 +283,7 @@ def _restore(cfg, pve, ws, guest, session, password, found, what, spec, beside, 
            if what == 'all' and KEPT_ASIDE.search(n) and not n.startswith('.ws-restore-')]
     wanted = [f'/ws{i}' for i in items]
     total = _restic(ws, session, password, ['ls', '--json', '--recursive', short, *wanted], sum=True, timeout=3600)
-    document = json.loads(_restic(ws, session, password, ['dump', short, '/ws-meta/point.json'])['stdout'])
-    left_out = json.loads(_restic(ws, session, password, ['dump', short, '/ws-meta/left-out.json'])['stdout'])
+    document, left_out = _noted(ws, session, password, short)
     size_gib = math.ceil(total['bytes'] * 1.1 / GIB) + 1
     _check_pool(cfg, pve, size_gib)
     vmid = cfg.backup_reader.vmid
@@ -246,7 +305,15 @@ def _restore(cfg, pve, ws, guest, session, password, found, what, spec, beside, 
     finally:
         with contextlib.suppress(PveError, RemoteError):
             _drop(pve, vmid)  # only when it did not get to the workstation
-    return {'point': short, 'point_time': point['time'], 'what': what, **done, 'files': total['files'],
+    fetch = []
+    for path, size, source in _fetchable(left_out, items):
+        item = _within(path, items)
+        rest = path[len(item):]
+        kept = f'{item}.restored-{stamp}{rest}' if beside else f'{item}.before-restore-{stamp}{rest}'
+        fetch.append([kept, size, source, path] if beside else [path, size, source, kept])
+    again = _install_again(document, items)
+    return {'fetch': fetch, **({'install_again': again} if again else {}),
+            'point': short, 'point_time': point['time'], 'what': what, **done, 'files': total['files'],
             'bytes': total['bytes'], 'not_in_point': _missing(left_out, items),
             **({'old_copies_not_restored': old} if old else {}),
             **({} if point['complete'] else {'incomplete_point': _incomplete(point, document, last)})}

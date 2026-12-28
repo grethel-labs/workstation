@@ -111,7 +111,7 @@ class Pve:
 
 class Session:
     def __init__(self, log, restic_code=0):
-        self.log, self.code, self.included = log, restic_code, None
+        self.log, self.code, self.included, self.more = log, restic_code, None, []
 
     def restic(self, args, password, timeout=0, **kw):
         if args[0] == 'snapshots':
@@ -126,10 +126,14 @@ class Session:
             return {'code': 0, 'stderr': '', 'stdout': '\n'.join(map(json.dumps, nodes))}
         if args[0] == 'dump':
             if args[-1].endswith('left-out.json'):
-                out = [['/home/anna/models/big', 7, 'loadable'], ['/home/ben/c', 1, 'cache']]
+                out = [['/home/anna/models/big', 7, 'loadable'], ['/home/ben/c', 1, 'cache'], *self.more]
             else:
                 out = {'owners': {'home/anna': [1001, 1001]},
-                       'stocktake': {'accounts': {'users': {'anna': 1001}, 'groups': {'projects': 2000}}}}
+                       'stocktake': {'people': {'anna': {'listed': [
+                           {'kind': 'steam', 'name': 'Portal', 'bytes': 1, 'files': 1},
+                           {'kind': 'huggingface', 'name': 'org/net', 'bytes': 7, 'files': 1}]},
+                           'ben': {'listed': [{'kind': 'steam', 'name': 'Other', 'bytes': 1, 'files': 1}]}},
+                           'accounts': {'users': {'anna': 1001}, 'groups': {'projects': 2000}}}}
             return {'code': 0, 'stderr': '', 'stdout': json.dumps(out)}
         self.log.append(f'restic {args[0]}')
         return {'code': self.code, 'stderr': 'broken', 'stdout': ''}
@@ -145,6 +149,7 @@ class Session:
 class Guest:
     def __init__(self, log, fail=False, mounted=False):
         self.log, self.fail, self.mounted, self.requests = log, fail, mounted, []
+        self.fail_reload = False
 
     def restore(self, action, request):
         self.requests.append((action, request))
@@ -155,6 +160,13 @@ class Guest:
 
     def transfer_mounted(self):
         return self.mounted
+
+    def reload(self, request):
+        self.requests.append(('reload', request))
+        self.log.append('guest reload')
+        if self.fail_reload:
+            raise RemoteError('ssh broke')
+        return {'loaded': len(request['files']), 'bytes': 9, 'already_there': 0, 'failed': {'count': 0, 'files': []}}
 
 
 class RunTest(unittest.TestCase):
@@ -203,6 +215,47 @@ class RunTest(unittest.TestCase):
         self.assertEqual((out['point'], out['safety_point'], out['replaced']), ('bbbb2222', 'eeee5555', ['/old']))
         self.assertEqual((out['not_in_point']['files'], out['not_in_point']['paths']), (1, ['/home/anna/models/big']))
         self.assertEqual(json.loads((self.state / f'restore-{self.ws.name}.json').read_text())['result'], 'done')
+
+    SOURCE = ['huggingface', 'https://huggingface.co/o/n/resolve/r/f', 'sha256', 'a' * 64]
+
+    def with_sources(self):
+        session = Session(self.log)
+        session.more = [['/home/anna/hub/m', 7, 'loadable', self.SOURCE], ['/home/ben/hub/m', 7, 'loadable', self.SOURCE]]
+        return session
+
+    def reloaded(self, guest):
+        return [r for action, r in guest.requests if action == 'reload']
+
+    def test_what_can_be_loaded_again_is_fetched_after_the_swap_and_after_the_reader_is_done(self):
+        guest = Guest(self.log)
+        out = self.run_restore(guest=guest, session=self.with_sources(), stamp='20261228-100000')
+        self.assertEqual(self.log[-1], 'guest reload')
+        self.assertLess(self.log.index('unplug 9480'), self.log.index('guest reload'))
+        self.assertEqual(self.reloaded(guest), [{'files': [
+            ['/home/anna/hub/m', 7, self.SOURCE, '/home/anna.before-restore-20261228-100000/hub/m']]}])
+        self.assertEqual(out['loaded']['loaded'], 1)
+        self.assertEqual(out['not_in_point']['paths'], ['/home/anna/models/big'])  # no source: only named
+        self.assertEqual(out['install_again'], {'steam': ['Portal']})
+
+    def test_beside_fetches_into_the_copy_beside(self):
+        guest = Guest(self.log)
+        self.run_restore(guest=guest, session=self.with_sources(), beside=True, stamp='20261228-100000')
+        self.assertEqual(self.reloaded(guest)[0]['files'], [
+            ['/home/anna.restored-20261228-100000/hub/m', 7, self.SOURCE, '/home/anna/hub/m']])
+
+    def test_fetching_that_fails_does_not_fail_the_restore(self):
+        guest = Guest(self.log)
+        guest.fail_reload = True
+        out = self.run_restore(guest=guest, session=self.with_sources())
+        self.assertIn('ssh broke', out['loaded']['error'])
+        self.assertEqual(json.loads((self.state / f'restore-{self.ws.name}.json').read_text())['result'], 'done')
+
+    def test_reload_only_changes_nothing_and_fetches_what_is_missing(self):
+        guest = Guest(self.log)
+        out = self.run_restore(guest=guest, session=self.with_sources(), reload_only=True)
+        self.assertEqual(self.log, ['reader', 'guest reload'])
+        self.assertEqual(self.reloaded(guest)[0]['files'], [['/home/anna/hub/m', 7, self.SOURCE, None]])
+        self.assertEqual((out['point'], out['what']), ('bbbb2222', 'user:anna'))
 
     def test_all_names_the_copies_of_earlier_restores_it_leaves_out(self):
         out = self.run_restore(what='all', beside=True)

@@ -162,6 +162,8 @@ def main(argv: list[str] | None = None, factories=None) -> int:
     parser.add_argument('--what', help='restore: all, user:NAME, project:NAME or path:/home/...')
     parser.add_argument('--beside', action='store_true', help="restore: put it beside today's version, change nothing")
     parser.add_argument('--undo', action='store_true', help='restore: swap the last restore back')
+    parser.add_argument('--reload-only', action='store_true',
+                        help='restore: only fetch again what the point left out and is missing; replaces nothing')
     parser.add_argument('--scheduled', action='store_true',
                         help='backup: this point comes from a schedule, so retention may remove it later')
     parser.add_argument('--restore-test', action='store_true',
@@ -211,12 +213,15 @@ def main(argv: list[str] | None = None, factories=None) -> int:
     if args.due and (not make or args.scheduled):
         emit({**base, 'result': 'invalid_config', 'error': '--due goes with backup alone'}, args.format)
         return INVALID
+    if args.reload_only and (args.operation != 'restore' or args.undo or args.beside):
+        emit({**base, 'result': 'invalid_config', 'error': '--reload-only goes with restore --what alone'}, args.format)
+        return INVALID
     if args.operation == 'restore':
         missing = ('--only NAME' if not args.only else
                    '' if args.undo else
                    '--what all|user:NAME|project:NAME|path:/...' if not args.what else
                    '--yes (it replaces what is there; the old folders stay beside). --beside changes nothing' if not (
-                       args.yes or args.beside) else '')
+                       args.yes or args.beside or args.reload_only) else '')
         if missing:
             emit({**base, 'result': 'invalid_config', 'error': f'restore needs {missing}'}, args.format)
             return INVALID
@@ -327,7 +332,8 @@ def main(argv: list[str] | None = None, factories=None) -> int:
                         raise backups.BackupError('the point of today is incomplete')
                     return made
                 done = restores.run(cfg, pve, ws, guest(ws), state_dir(cfg), what=args.what, spec=args.point, safety=safety,
-                                    beside=args.beside, without_safety_point=args.without_safety_point)
+                                    beside=args.beside, without_safety_point=args.without_safety_point,
+                                    reload_only=args.reload_only)
             emit({**base, 'result': 'restored', 'workstation': ws.name, **done}, args.format)
             return OK
         if make:
