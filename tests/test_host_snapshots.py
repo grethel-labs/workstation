@@ -56,6 +56,9 @@ class Env(HostEnv):
             p = self.bin / name
             p.write_text('#!/bin/sh\nprintf \'%s\\n\' "lvchange $*" >> "$WS_STUB_LOG"\n')
             p.chmod(p.stat().st_mode | stat.S_IEXEC)
+        lvs = self.bin / 'lvs'
+        lvs.write_text('#!/bin/sh\nprintf \'%s\\n\' "lvs $*" >> "$WS_STUB_LOG"\ncat "$WS_HOST_ROOT/volumes" 2>/dev/null || true\n')
+        lvs.chmod(lvs.stat().st_mode | stat.S_IEXEC)
         pvesh = self.bin / 'pvesh'
         pvesh.write_text('#!/bin/sh\nprintf \'%s\\n\' "pvesh $*" >> "$WS_STUB_LOG"\ncat "$WS_HOST_ROOT/tasks" 2>/dev/null || echo "[]"\n')
         (self.root / 'etc/pve/storage.cfg').write_text(
@@ -190,11 +193,23 @@ class RecoverTest(Base):
         (self.h.root / 'delete-fails-once').write_text('')
         code, out = self.h.run('snap-recover', '9490')
         self.assertEqual((code, out['recovered'], out['resumed'], out['thawed']), (0, True, True, True))
-        did = [x for x in self.h.calls() if not x.startswith('pvesh')]
+        did = [x for x in self.h.calls() if not x.startswith(('pvesh', 'lvs'))]
         self.assertEqual(did, ['qm unlock 9490', 'qm status 9490 --verbose', 'qm resume 9490',
                                'qm guest cmd 9490 fsfreeze-status', 'qm guest cmd 9490 fsfreeze-thaw',
                                f'qm delsnapshot 9490 {SNAP} --force', f'qm delsnapshot 9490 {SNAP} --force'])
         self.assertEqual(self.h.run('snap-recover', '9490')[1]['recovered'], False)
+
+    def test_volumes_the_forced_removal_left_behind_are_named(self):
+        self.halted()
+        (self.h.root / 'volumes').write_text(
+            f'  vm-9490-disk-1\n  snap_vm-9490-disk-1_{SNAP}\n  snap_vm-9999-disk-1_{SNAP}\n  snap_vm-9490-disk-1_other\n')
+        code, out = self.h.run('snap-recover', '9490')
+        self.assertEqual((code, out['left_volumes']), (0, [f'pve/snap_vm-9490-disk-1_{SNAP}']))
+        self.assertIn('lvs --noheadings -o lv_name pve', self.h.calls(('lvs ',)))
+
+    def test_nothing_left_is_an_empty_list(self):
+        self.halted()
+        self.assertEqual(self.h.run('snap-recover', '9490')[1]['left_volumes'], [])
 
     def test_a_running_task_is_left_alone(self):
         self.halted()

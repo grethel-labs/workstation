@@ -177,6 +177,15 @@ class SnapshotTest(unittest.TestCase):
         snapshot.clear(self.cfg, pve, Host(self.log, pve), self.ws)
         self.assertEqual(self.log.done, ['recover', 'detach'])
 
+    def test_volumes_left_behind_are_reported(self):
+        pve = Pve(self.log)
+        pve.lock = 'snapshot'
+        host = Host(self.log, pve)
+        host.snap_recover = lambda vmid: {'recovered': True, 'left_volumes': ['pve/snap_x']}
+        warnings = []
+        snapshot.clear(self.cfg, pve, host, self.ws, warn=warnings.append)
+        self.assertIn('pve/snap_x', warnings[0])
+
     def test_clearing_waits_for_no_running_task(self):
         pve = Pve(self.log)
         pve.lock = 'snapshot'

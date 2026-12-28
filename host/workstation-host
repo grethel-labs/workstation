@@ -32,7 +32,7 @@ import tempfile
 import urllib.parse
 from pathlib import Path
 
-VERSION = '0.4.0'
+VERSION = '0.4.1'
 PREPARED_VERSION = '0.3.2'  # the last version that changed what `prepare` installs
 ROOT = os.environ.get('WS_HOST_ROOT', '')
 HERE = Path(__file__).resolve().parent
@@ -321,6 +321,25 @@ def qm_status(vmid: int) -> dict[str, str]:
     return dict(x.split(': ', 1) for x in out.splitlines() if ': ' in x and not x.startswith(' '))
 
 
+def snapshot_volumes(vmid: int, name: str) -> list[tuple[str, str]]:
+    """(volume group, logical volume) that the snapshot of the VM's disks has on LVM-thin."""
+    out = []
+    for key, value in vm_snapshots(vmid).get(name, {}).items():
+        storage, _, disk = value.split(',')[0].partition(':')
+        if DRIVE_RE.fullmatch(key) and re.fullmatch(r'vm-[0-9]+-disk-[0-9]+', disk):
+            try:
+                out.append((volume_group(storage), f'snap_{disk}_{name}'))
+            except Refused:  # another kind of storage holds no such volume
+                pass
+    return out
+
+
+def left_volumes(wanted: list[tuple[str, str]]) -> list[str]:
+    """Those of the volumes that still exist: a forced removal drops the snapshot's entry even if one stays."""
+    present = {vg: set(run(['lvs', '--noheadings', '-o', 'lv_name', vg]).stdout.split()) for vg, _ in wanted}
+    return sorted(f'{vg}/{lv}' for vg, lv in wanted if lv in present[vg])
+
+
 def do_snap_recover(vmid: int) -> dict:
     """Release a workstation that a backup snapshot left locked, halted or frozen, once its task is gone."""
     conf = tagged(vmid)
@@ -335,6 +354,7 @@ def do_snap_recover(vmid: int) -> dict:
     if any(t.get('type') in ('qmsnapshot', 'qmdelsnapshot') for t in tasks):
         return {'vmid': vmid, 'recovered': False, 'reason': 'a task is still running'}
     out = {'vmid': vmid, 'recovered': True, 'snapshot': name, 'resumed': False, 'thawed': False}
+    volumes = snapshot_volumes(vmid, name)  # read before the entry goes
     run(['qm', 'unlock', str(vmid)])
     status = qm_status(vmid)
     if status.get('status') != 'stopped':
@@ -351,6 +371,9 @@ def do_snap_recover(vmid: int) -> dict:
         run(['qm', 'delsnapshot', str(vmid), name, '--force'])
     except Failed:  # seen once after a killed snapshot: the clean-up of the first try makes the second work
         run(['qm', 'delsnapshot', str(vmid), name, '--force'])
+    out['left_volumes'] = left_volumes(volumes)
+    if out['left_volumes']:
+        log(f'volumes left by the removal of {name}: {", ".join(out["left_volumes"])}')
     return out
 
 

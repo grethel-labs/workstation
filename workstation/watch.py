@@ -34,6 +34,8 @@ def follow(stdin, recover, sleep=time.sleep) -> None:
         else:
             if answer.get('recovered'):
                 syslog.syslog(f'workstation: released VM {answer.get("vmid")} after a run ended during its snapshot')
+                if answer.get('left_volumes'):
+                    syslog.syslog(f'workstation: volumes left behind: {", ".join(answer["left_volumes"])}')
                 return
             if answer.get('reason') != 'a task is still running':
                 looks += 1

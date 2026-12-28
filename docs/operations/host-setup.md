@@ -45,7 +45,7 @@ For backups (helper 0.4.0) it has three more verbs; they take numbers and a snap
 | --- | --- |
 | `snap-attach VMID READER SNAPSHOT` | activates the data disks (serial `ws-home`, `ws-workspace`, `ws-library`) of the snapshot and attaches them read-only to the reader VM. Only for a VM tagged `workstation` (not `ws-restoring`), a reader tagged `ws-reader` that holds no other disk, a finished snapshot `ws-backup-…` made by the run that made that reader, on LVM-thin |
 | `snap-detach READER` | takes every snapshot disk from the reader and deactivates it |
-| `snap-recover VMID` | releases a workstation that a backup snapshot left locked: unlock, resume, thaw, remove the half-made snapshot. Only for its own snapshot names and only when no snapshot task runs |
+| `snap-recover VMID` | releases a workstation that a backup snapshot left locked: unlock, resume, thaw, remove the half-made snapshot. Only for its own snapshot names and only when no snapshot task runs. It names volumes the removal left behind |
 
 Updating from 0.3.x only replaces the helper's file; `prepare` is not run again for it.
 

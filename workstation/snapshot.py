@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import re
+import sys
 
 from . import watch
 from .config import Config, Workstation
@@ -30,10 +31,22 @@ def _locked(pve, vmid: int) -> bool:
     return str(pve.vm_config(vmid).get('lock', '')).startswith('snapshot')
 
 
-def clear(cfg: Config, pve, host, ws: Workstation) -> None:
+def _say(message: str) -> None:
+    print(message, file=sys.stderr, flush=True)
+
+
+def _release(host, ws: Workstation, warn) -> dict:
+    answer = host.snap_recover(ws.vmid)
+    if answer.get('left_volumes'):
+        warn(f'{ws.name}: the removed snapshot left volumes behind, remove them on the host: '
+             f'{", ".join(answer["left_volumes"])}')
+    return answer
+
+
+def clear(cfg: Config, pve, host, ws: Workstation, warn=_say) -> None:
     """Remove what an earlier run left: a halted VM, disks on the reader, snapshots. Call before the reader starts."""
     if _locked(pve, ws.vmid):
-        answer = host.snap_recover(ws.vmid)
+        answer = _release(host, ws, warn)
         if not answer.get('recovered'):
             raise SnapshotError(f'{ws.name}: the VM is locked and was not released: {answer.get("reason")}')
     host.snap_detach(cfg.backup_reader.vmid)
@@ -50,7 +63,7 @@ def _take(pve, host, ws: Workstation, name: str) -> bool:
         if pve.task_running(upid):
             raise SnapshotError(f'{ws.name}: the snapshot task still runs and is left to finish: {exc}') from None
         if _locked(pve, ws.vmid):
-            host.snap_recover(ws.vmid)
+            _release(host, ws, _say)
         raise SnapshotError(f'{ws.name}: the snapshot failed: {exc}') from None
     return not FREEZE_FAILED.search(pve.task_log(upid))
 
