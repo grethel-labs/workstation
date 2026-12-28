@@ -197,7 +197,9 @@ def finish(journal: str, rename=os.rename, held: _Pins | None = None, sign_out=N
         return False
     whole = [e['target'] for e in doc['entries'] if e['aside']]
     if whole:
-        (sign_out or _sign_out)(whole)  # now, not before the copy: they would be back and writing by then
+        stopped = (sign_out or _sign_out)(whole)  # now, not before the copy: they would be back and writing by then
+        doc['stopped'] = sorted({*doc.get('stopped', []), *(stopped or [])})
+        _write(journal, doc)  # an interrupted swap still knows what to start again
     beside = []
     with contextlib.nullcontext(held) if held else _Pins() as pins:
         for e in doc['entries']:
@@ -224,6 +226,7 @@ def finish(journal: str, rename=os.rename, held: _Pins | None = None, sign_out=N
             with contextlib.suppress(OSError, RestoreError):
                 os.rmdir(f'{pins.folder(os.path.dirname(box))}/{os.path.basename(box)}')
         _measure(journal, pins, beside)
+    _start(doc.get('stopped', []))
     return True
 
 
@@ -354,7 +357,7 @@ def undo(journal: str = JOURNAL, rename=os.rename, sign_out=None) -> dict:
     doc = _read(journal)
     if doc.get('state') != 'swapped' or doc.get('beside'):
         raise RestoreError('there is no restore to undo here (a restore beside today\'s version changes nothing)')
-    (sign_out or _sign_out)([e['target'] for e in doc['entries']])
+    stopped = (sign_out or _sign_out)([e['target'] for e in doc['entries']])
     back = []
     with _Pins() as pins:
         for n, e in enumerate(doc['entries']):
@@ -378,6 +381,7 @@ def undo(journal: str = JOURNAL, rename=os.rename, sign_out=None) -> dict:
             back.append(e['target'])
         _measure(journal, pins, [f'{os.path.dirname(e["target"])}/{os.path.basename(e["aside"])}' for e in doc['entries']])
     os.sync()
+    _start(stopped or [])
     return {'undone': back}
 
 
@@ -391,12 +395,53 @@ def _device() -> str:
     raise RestoreError('the transfer disk did not appear')
 
 
-def _sign_out(items: list[str]) -> None:
-    """Who gets the whole home back is signed out first: running programs would write into the old one."""
-    for item in items:
-        parts = item.split('/')
-        if len(parts) == 3 and parts[1] == 'home':
-            subprocess.run(['loginctl', 'terminate-user', parts[2]], capture_output=True)
+def _services(name: str, proc: str = '/proc') -> list[str]:
+    """System services that have a process of this person."""
+    uid, found = pwd.getpwnam(name).pw_uid, set()
+    for pid in filter(str.isdigit, os.listdir(proc)):
+        try:
+            if os.stat(f'{proc}/{pid}').st_uid != uid:
+                continue
+            with open(f'{proc}/{pid}/cgroup') as f:
+                group = f.read().strip()
+        except OSError:
+            continue
+        if '/system.slice/' in group and group.endswith('.service'):
+            found.add(group.rsplit('/', 1)[1])
+    return sorted(found)
+
+
+def _sign_out(paths: list[str]) -> list[str]:
+    """End everything that runs as the people whose whole home is swapped, or it would go on writing into the old
+    one. Returns their system services (a browser session is one), to be started again."""
+    stopped = []
+    for path in paths:
+        parts = path.split('/')
+        if len(parts) != 3 or parts[1] != 'home':
+            continue
+        name = parts[2]
+        try:
+            units = _services(name)
+        except KeyError:
+            continue  # no such account here: nothing runs as it
+        for unit in units:
+            # only units that are this person's own: never the login manager, which others need too
+            user = subprocess.run(['systemctl', 'show', '-p', 'User', '--value', unit], capture_output=True, text=True)
+            if user.stdout.strip() == name:
+                subprocess.run(['systemctl', 'stop', unit], capture_output=True)
+                stopped.append(unit)
+        subprocess.run(['loginctl', 'terminate-user', name], capture_output=True)
+        for _ in range(20):
+            if subprocess.run(['pgrep', '-u', name], capture_output=True).returncode != 0:
+                break
+            time.sleep(0.5)
+        subprocess.run(['pkill', '-KILL', '-u', name], capture_output=True)
+    return stopped
+
+
+def _start(units: list[str]) -> None:
+    for unit in units:
+        subprocess.run(['systemctl', 'start', '--no-block', unit], capture_output=True)
 
 
 def main(argv: list[str]) -> int:

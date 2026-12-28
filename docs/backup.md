@@ -206,7 +206,8 @@ swaps the last restore back; run it again to redo it.
 
 Before anything is replaced, a point of today's state is made (tag `before-restore`; `latest` and a day never pick
 it). Without it nothing is restored, unless `--without-safety-point` is given. A person whose whole home is swapped
-is signed out after the copy is there, right before the swap.
+is signed out after the copy is there, right before the swap: every program of theirs is ended, and their
+browser session starts again afterwards.
 
 **The way of the data.** The reader restores the wanted paths onto a new disk in the host's thin pool; that disk is
 then handed to the workstation, which copies from it, checks the number and size of the files against the point,

@@ -6,6 +6,7 @@ import io
 import os
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -285,6 +286,49 @@ class SignOutAndKeptTest(Tree):
         self.assertLess(restore.kept(str(self.journal))[0]['bytes'], 100_000)
         shutil.rmtree(aside)
         self.assertEqual(restore.kept(str(self.journal)), [])
+
+
+class BackgroundProgramsTest(Tree):
+    """A browser session is a system service that runs as the person: signing out does not end it."""
+
+    def test_their_services_start_again_after_the_swap(self):
+        self.put(self.base, 'workspace/a/f', 'today')
+        self.put(self.source, 'workspace/a/f', 'then')
+        seen = []
+        with mock.patch.object(restore, '_start', lambda units: seen.append((units, self.read('workspace/a/f')))):
+            restore.apply({'items': ['/workspace/a'], 'stamp': STAMP}, str(self.source), str(self.journal),
+                          base=str(self.base), sign_out=lambda paths: ['x@anna.service'])
+        self.assertEqual(seen, [(['x@anna.service'], 'then')])
+
+    def test_signing_out_stops_their_services_first_and_ends_what_is_left(self):
+        done = []
+
+        def run(argv, **kw):
+            done.append(' '.join(argv))
+            out = 'anna\n' if argv[1:3] == ['show', '-p'] and argv[-1] == 'kasm@anna.service' else 'root\n'
+            code = 0 if argv[0] == 'pgrep' else 0
+            return subprocess.CompletedProcess(argv, code, out, '')
+        with mock.patch.object(restore.subprocess, 'run', run), mock.patch.object(restore.time, 'sleep', lambda s: None), \
+                mock.patch.object(restore, '_services', lambda name: ['kasm@anna.service', 'lightdm.service']):
+            units = restore._sign_out(['/home/anna', '/workspace/a', '/home/anna/docs'])
+        self.assertEqual(units, ['kasm@anna.service'])
+        self.assertEqual([d for d in done if not d.startswith(('systemctl show', 'pgrep'))],
+                         ['systemctl stop kasm@anna.service', 'loginctl terminate-user anna', 'pkill -KILL -u anna'])
+
+    def test_which_services_run_as_a_person(self):
+        groups = {'10': '0::/system.slice/system-workstation\\x2dkasm.slice/workstation-kasm@anna.service',
+                  '11': '0::/user.slice/user-1001.slice/session-3.scope', '12': '0::/system.slice/lightdm.service',
+                  '13': '0::/system.slice/other.service'}
+        with tempfile.TemporaryDirectory() as proc:
+            for pid, group in groups.items():
+                Path(proc, pid).mkdir()
+                Path(proc, pid, 'cgroup').write_text(group + '\n')
+            owner = os.getuid()
+            with mock.patch.object(restore.pwd, 'getpwnam', lambda n: mock.Mock(pw_uid=owner)):
+                self.assertEqual(restore._services('anna', proc),
+                                 ['lightdm.service', 'other.service', 'workstation-kasm@anna.service'])
+            with mock.patch.object(restore.pwd, 'getpwnam', lambda n: mock.Mock(pw_uid=owner + 1)):
+                self.assertEqual(restore._services('anna', proc), [])
 
 
 class OneAtATimeTest(unittest.TestCase):
