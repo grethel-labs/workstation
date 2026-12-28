@@ -815,16 +815,17 @@ def _retention(value: Any, where: str) -> dict:
 
 
 def _schedule(value: Any, where: str, has_repository: bool) -> dict:
-    d = _obj(value, f'{where}.schedule', set(), {'at', 'max_age_days', 'retention', 'webhook'})
+    d = _obj(value, f'{where}.schedule', set(), {'at', 'max_age_days', 'retention', 'restore_test', 'webhook'})
     if not has_repository:
         raise ConfigError(f'{where}.schedule: needs {where}.repository')
-    out = {'at': '03:00', 'max_age_days': 3, 'retention': False, **d}
+    out = {'at': '03:00', 'max_age_days': 3, 'retention': False, 'restore_test': True, **d}
     if not isinstance(out['at'], str) or not re.fullmatch(r'([01][0-9]|2[0-3]):[0-5][0-9]', out['at']):
         raise ConfigError(f'{where}.schedule.at: a time of day as HH:MM')
     if type(out['max_age_days']) is not int or not 1 <= out['max_age_days'] <= 365:
         raise ConfigError(f'{where}.schedule.max_age_days: a whole number from 1 to 365')
-    if type(out['retention']) is not bool:
-        raise ConfigError(f'{where}.schedule.retention: true or false')
+    for key in ('retention', 'restore_test'):
+        if type(out[key]) is not bool:
+            raise ConfigError(f'{where}.schedule.{key}: true or false')
     if 'webhook' in out:
         out['webhook'] = _secret(out['webhook'], f'{where}.schedule.webhook')
     return out

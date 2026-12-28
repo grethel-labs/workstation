@@ -254,7 +254,7 @@ workstations with `backup.schedule`:
 
 ```json
 "backup": {"repository": {"url": "..."},
-           "schedule": {"at": "03:00", "max_age_days": 3, "retention": false,
+           "schedule": {"at": "03:00", "max_age_days": 3, "retention": false, "restore_test": true,
                         "webhook": {"ref": "file:/etc/workstation-backup/webhook"}}}
 ```
 
@@ -267,6 +267,7 @@ workstations with `backup.schedule`:
 | not noticed | games played on a screen attached to the host, without a stream |
 | retention | only with `retention: true`: once a week, from 7 complete scheduled points on. **It removes without asking** |
 | check | once a month, from 3 complete scheduled points on |
+| restore test | once a week, unless `restore_test: false`; never in the run that removes points ([below](#the-restore-test)) |
 
 `health` says when no complete point was made for more than `max_age_days`, when the timer never ran or has not
 run for a day, and, with retention off, when 14 or more points are over the rules or the repository has doubled.
@@ -276,6 +277,28 @@ while overdue and once when it is good again: `{"service": "workstation", "works
 "overdue", "days": 4}` or `"state": "ok"`. No path, file name or address is in it.
 
 **Limit:** if the machine with the timer is off or broken, nothing is sent. Only something outside it can notice.
+
+## The restore test
+
+`check --restore-test [--point WHICH]` restores the newest complete point to a throwaway disk in the sealed reader
+VM and looks at what comes back. The workstation is not touched.
+
+| Checked | How |
+| --- | --- |
+| up to 20 files chosen at random when the point was made | their SHA-256 |
+| every SQLite database | `PRAGMA integrity_check` (a journal is replayed first; a table that needs its program's own functions is not judged) |
+| every git repository | `git fsck` |
+| every Minecraft `level.dat` | it unpacks to its end |
+
+The checks run without root, after the last call that needs the repository's password, and the reader's system disk
+is deleted afterwards. When the thin pool has no room for all of it, only the sample files are restored, and the
+result says `sample_only`. `points` shows `tested` for a point that passed; this is kept in the state directory of
+the caller. `health` names a test that failed, and says when none passed for 14 days.
+
+A point that holds files passes only if at least one file of its sample was checked; otherwise the test fails. A
+point without any file is answered with `empty` and is not marked as tested.
+
+A failed test can also mean that a file was already damaged in the workstation when the point was made.
 
 ## The check of the repository
 
