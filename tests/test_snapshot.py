@@ -207,14 +207,36 @@ class SnapshotTest(unittest.TestCase):
 
     def test_clearing_first_releases_then_detaches_then_deletes(self):
         pve = Pve(self.log)
-        pve.names = [NAME, 'before-upgrade']
+        pve.names = [NAME, 'before-upgrade', 'ws-backup-vor-update']
         snapshot.clear(self.cfg, pve, Host(self.log, pve), self.ws)
         self.assertEqual(self.log.done, ['detach', f'delete {NAME}'])
-        self.assertEqual(pve.names, ['before-upgrade'])
+        self.assertEqual(pve.names, ['before-upgrade', 'ws-backup-vor-update'])
         self.log.done.clear()
         pve.lock, pve.names = 'snapshot', [NAME]
         snapshot.clear(self.cfg, pve, Host(self.log, pve), self.ws)
         self.assertEqual(self.log.done, ['recover', 'detach'])
+
+    def test_only_our_own_form_of_name_and_description_is_ours(self):
+        ours, listed = NAME, [
+            {'name': NAME, 'description': snapshot.DESCRIPTION + '\n'},
+            {'name': 'ws-backup-' + 'c' * 16},  # no description in the answer
+            {'name': 'ws-backup-vor-update'}, {'name': 'ws-backup-' + 'a' * 15}, {'name': 'ws-backup-' + 'a' * 17},
+            {'name': 'ws-backup-' + 'A' * 16}, {'name': NAME[:-1] + 'e', 'description': 'keep me\n'},
+            {'name': 'current', 'description': 'You are here!'}]
+        pve = Pve(self.log)
+        pve.snapshots = lambda vmid: listed
+        self.assertEqual(snapshot.names(pve, 9490), [ours, 'ws-backup-' + 'c' * 16])
+
+    def test_health_does_not_claim_a_hand_made_snapshot(self):
+        pve = Pve(self.log)
+        pve.vm = lambda vmid: {'status': 'stopped', 'lock': 'snapshot'}
+        pve.snapshots = lambda vmid: [{'name': 'ws-backup-vor-update'}]
+        cfg, _ = ops.scoped(self.cfg, 'ws-games')
+        entry = ops.status(cfg, pve, None, None, False)['workstations']['ws-games']
+        self.assertNotIn('backup_snapshot', entry)
+        pve.snapshots = lambda vmid: [{'name': NAME, 'description': snapshot.DESCRIPTION}]
+        entry = ops.status(cfg, pve, None, None, False)['workstations']['ws-games']
+        self.assertEqual(entry['backup_snapshot'], {'lock': 'snapshot', 'left': [NAME]})
 
     def test_volumes_left_behind_are_reported(self):
         pve = Pve(self.log)

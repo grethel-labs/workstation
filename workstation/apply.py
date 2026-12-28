@@ -6,6 +6,7 @@ import time
 from dataclasses import replace
 
 from .config import TIMEZONE_RE, VOLUMES, Config, ConfigError, Workstation
+from . import snapshot
 from .proxmox import PveError
 from .ssh import RemoteError
 from .plan import Plan, Step, make_plan, virgl_vga, _tags, unused_disks
@@ -162,10 +163,9 @@ def status(cfg: Config, pve, host, guest_factory, kiosk_in_scope: bool) -> dict:
         st = pve.vm(ws.vmid)
         entry = {'vm': st.get('status') if st else 'missing', 'profile': ws.gpu.profile, 'address': ws.address}
         if st and ws.repository:
-            left = [s['name'] for s in pve.snapshots(ws.vmid) if s['name'].startswith('ws-backup-')]
-            lock = st.get('lock')
-            if left or str(lock).startswith('snapshot'):
-                entry['backup_snapshot'] = {'lock': lock, 'left': left}
+            left = snapshot.names(pve, ws.vmid)  # an unfinished one is listed too
+            if left:
+                entry['backup_snapshot'] = {'lock': st.get('lock'), 'left': left}
         if st and st.get('status') == 'running':
             try:
                 h = guest_factory(ws).health()

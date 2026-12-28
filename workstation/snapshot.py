@@ -13,7 +13,7 @@ from .config import Config, Workstation
 from .proxmox import PveError
 from .ssh import RemoteError
 
-PREFIX = 'ws-backup-'
+NAME_RE = re.compile(r'ws-backup-[0-9a-f]{16}')  # the helper's form; anything else is somebody's own
 DESCRIPTION = 'workstation backup; removed by the run that made it'
 TAKE_TIMEOUT = 6 * 3600
 FREEZE_FAILED = re.compile(r'fsfreeze-freeze.*(fail|problem|error|timeout)|guest agent is not running', re.I)
@@ -24,7 +24,9 @@ class SnapshotError(RuntimeError):
 
 
 def names(pve, vmid: int) -> list[str]:
-    return [s['name'] for s in pve.snapshots(vmid) if s['name'].startswith(PREFIX)]
+    """The snapshots this service made: its form of name and, when Proxmox returns one, its description."""
+    return [s['name'] for s in pve.snapshots(vmid) if NAME_RE.fullmatch(s['name'])
+            and str(s.get('description', DESCRIPTION)).strip() == DESCRIPTION]
 
 
 def _locked(pve, vmid: int) -> bool:
