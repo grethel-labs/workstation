@@ -141,7 +141,7 @@ write a configuration like [examples/config.json](examples/config.json) (secrets
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/service-contract-dark.svg">
-  <img src="docs/diagrams/service-contract-light.svg" alt="validate checks without a connection; plan changes nothing; apply runs the plan and is safe to repeat; status and health report VMs, GPU, sessions and kiosk; destroy needs --yes; backup, restore and upgrade answer not_implemented with exit code 3; an invalid configuration gives exit code 2.">
+  <img src="docs/diagrams/service-contract-light.svg" alt="validate checks without a connection; plan changes nothing; apply runs the plan and is safe to repeat; status and health report VMs, GPU, sessions and kiosk; destroy needs --yes; backup makes a point in the repository, points lists them and restore puts one back, keeping what is there; upgrade answers not_implemented with exit code 3; an invalid configuration gives exit code 2.">
 </picture>
 
 Every operation and exit code: [service contract](docs/contract.md).
