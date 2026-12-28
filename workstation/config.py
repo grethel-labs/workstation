@@ -268,6 +268,7 @@ class Workstation:
     workspace: Workspace | None = None
     repository: 'Repository | None' = None  # where backups of this workstation go
     backup_retention: dict = field(default_factory=lambda: {'daily': 7, 'weekly': 4, 'monthly': 6})
+    backup_schedule: dict | None = None  # what `backup --due` does; None: no schedule
 
     @property
     def holder_vmid(self) -> int:
@@ -742,7 +743,7 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
     if 'library' in volumes and 'shared' in {u.name for u in users}:
         raise ConfigError(f'{w}.users: the name shared is the shared folder of the library volume')
     apps = [_app_secrets(a, f'{w}.apps') for a in apps]
-    backup = _obj(d.get('backup', {}), f'{w}.backup', set(), {'exclude', 'always', 'repository', 'retention'})
+    backup = _obj(d.get('backup', {}), f'{w}.backup', set(), {'exclude', 'always', 'repository', 'retention', 'schedule'})
     return Workstation(
         name=_str(d['name'], f'{w}.name', NAME_RE),
         vmid=_int(d['vmid'], f'{w}.vmid', 100, 999999999 - HOLDER_OFFSET),
@@ -775,6 +776,8 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
         backup_always=_data_paths(backup.get('always', []), f'{w}.backup.always'),
         repository=_repository(backup['repository'], f'{w}.backup.repository', d['name']) if 'repository' in backup else None,
         backup_retention=_retention(backup.get('retention', {}), f'{w}.backup.retention'),
+        backup_schedule=_schedule(backup['schedule'], f'{w}.backup', 'repository' in backup)
+        if 'schedule' in backup else None,
     )
 
 
@@ -808,6 +811,22 @@ def _retention(value: Any, where: str) -> dict:
     out = {'daily': 7, 'weekly': 4, 'monthly': 6, **keep}
     if not all(type(n) is int and 0 <= n <= 1000 for n in out.values()):
         raise ConfigError(f'{where}: daily, weekly and monthly are whole numbers from 0 to 1000')
+    return out
+
+
+def _schedule(value: Any, where: str, has_repository: bool) -> dict:
+    d = _obj(value, f'{where}.schedule', set(), {'at', 'max_age_days', 'retention', 'webhook'})
+    if not has_repository:
+        raise ConfigError(f'{where}.schedule: needs {where}.repository')
+    out = {'at': '03:00', 'max_age_days': 3, 'retention': False, **d}
+    if not isinstance(out['at'], str) or not re.fullmatch(r'([01][0-9]|2[0-3]):[0-5][0-9]', out['at']):
+        raise ConfigError(f'{where}.schedule.at: a time of day as HH:MM')
+    if type(out['max_age_days']) is not int or not 1 <= out['max_age_days'] <= 365:
+        raise ConfigError(f'{where}.schedule.max_age_days: a whole number from 1 to 365')
+    if type(out['retention']) is not bool:
+        raise ConfigError(f'{where}.schedule.retention: true or false')
+    if 'webhook' in out:
+        out['webhook'] = _secret(out['webhook'], f'{where}.schedule.webhook')
     return out
 
 

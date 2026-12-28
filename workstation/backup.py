@@ -228,15 +228,31 @@ def _restic_backup(cfg: Config, ws: Workstation, session, password: str, report:
     tagged = session.restic(['tag', '--add', tag, '--remove', 'pending', summary['snapshot_id']], password)
     if tagged['code'] != 0:
         raise _failed(ws, 'marking the point', tagged, password)
-    listed = session.restic(['snapshots', '--json', '--host', ws.name, '--latest', '1'], password)
-    point = max(json.loads(listed['stdout'] or '[]'), key=lambda s: s['time'], default={}).get('short_id')
-    return {'result': tag, 'point': point, 'frozen': taken['frozen'], 'files': facts['files'], 'bytes': facts['bytes'],
+    listed = session.restic(['snapshots', '--json', '--host', ws.name], password)
+    found = json.loads(listed['stdout'] or '[]')
+    point = max(found, key=lambda s: s['time'], default={}).get('short_id')
+    return {'result': tag, 'point': point, **(_growth(ws, session, password, found) if 'scheduled' in tags else {}), 'frozen': taken['frozen'], 'files': facts['files'], 'bytes': facts['bytes'],
             'added_bytes': summary.get('data_added'), 'left_out': facts['left_out'],
             'backed_up_after_all': facts['backed_up_after_all'],
             'unreadable': [x.removeprefix('/ws') for x in answer.get('unreadable', [])],
             'unreadable_count': answer.get('unreadable_count', 0),
             **({'error': f'restic read {count} files, the snapshot holds {expected}'}
                if answer['code'] == 0 and not complete else {})}
+
+
+def _growth(ws: Workstation, session, password: str, found: list[dict]) -> dict:
+    """How many points the schedule keeps and how large the repository is, for health. Never fails a backup."""
+    from .retention import decide
+    out = {}
+    with contextlib.suppress(Exception):
+        points = [{'id': s['short_id'], 'time': s['time'], 'tags': s.get('tags') or [],
+                   'complete': 'complete' in (s.get('tags') or [])} for s in found]
+        out['scheduled_points'] = sum(p['complete'] and 'scheduled' in p['tags'] for p in points)
+        out['over_rules'] = sum(not d['keep'] for d in decide(points, datetime.now(timezone.utc), ws.backup_retention))
+    with contextlib.suppress(Exception):
+        answer = session.restic(['stats', '--mode', 'raw-data', '--json'], password)
+        out['repository_bytes'] = int(json.loads(answer['stdout'])['total_size'])
+    return out
 
 
 def run(cfg: Config, pve, host, ws: Workstation, guest, state: Path, open_session=None, disks=snapshot.disks,

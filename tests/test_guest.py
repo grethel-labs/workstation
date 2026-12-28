@@ -1096,6 +1096,18 @@ class OneDesktopModuleTest(unittest.TestCase):
         with mock.patch.object(self.mod.urllib.request, 'urlopen', side_effect=OSError('refused')):
             self.assertFalse(self.mod.sunshine_busy())  # Sunshine down: nobody is streaming
 
+    def test_who_is_busy_moonlight_and_open_browser_desktops(self):
+        sessions = {'kasm': {'anna': {'port': 8444}, 'ben': {'port': 8444, 'local_port': 8446}}}
+        asked = []
+
+        def run(argv, **kw):
+            asked.append(argv[-1])
+            return 'ESTAB 0 0 10.0.0.2:8446 10.0.0.9:50000' if '8446' in argv[-1] else ''
+        with mock.patch.object(self.mod, 'kasm_sessions', lambda: sessions['kasm']), \
+                mock.patch.object(self.mod, 'run', run), mock.patch.object(self.mod, 'sunshine_busy', lambda: False):
+            self.assertEqual(self.mod.busy(), {'moonlight': False, 'browser': ['ben']})
+        self.assertEqual(asked, ['( sport = :8444 )', '( sport = :8446 )'])
+
     SEAT = 'c3 1002 tgrethel seat0 tty7\n'
     PANEL = '0x00e00003 -1 host xfce4-panel\n'
     PAD = '0x01600003  0 host *Untitled 1 - Mousepad\n'

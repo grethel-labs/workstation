@@ -2,6 +2,7 @@ import copy
 import json
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +28,32 @@ def config(repository=None, reader=READER, bao=False):
 
 def repo(url='rest:https://backup.example/ws', **more):
     return {'url': url, 'password': {'ref': 'env:WS_REPO_PW'}, **more}
+
+
+class ScheduleConfigTest(unittest.TestCase):
+    def parsed(self, schedule, repository=True):
+        data = config(repo() if repository else None)
+        data['workstations'][0].setdefault('backup', {})['schedule'] = schedule
+        with mock.patch.dict('os.environ', {'WS_REPO_PW': 'pw'}):
+            return parse_config(data).workstations[0].backup_schedule
+
+    def test_the_defaults(self):
+        self.assertEqual(self.parsed({}), {'at': '03:00', 'max_age_days': 3, 'retention': False})
+        with mock.patch.dict('os.environ', {'WS_REPO_PW': 'pw'}):
+            self.assertIsNone(parse_config(config(repo())).workstations[0].backup_schedule)
+
+    def test_values_and_the_webhook_as_a_reference(self):
+        got = self.parsed({'at': '23:30', 'max_age_days': 1, 'retention': True, 'webhook': {'ref': 'env:HOOK'}})
+        self.assertEqual((got['at'], got['max_age_days'], got['retention'], got['webhook'].value),
+                         ('23:30', 1, True, 'HOOK'))
+
+    def test_what_is_refused(self):
+        for bad in ({'at': '24:00'}, {'at': '3:00'}, {'max_age_days': 0}, {'retention': 'yes'},
+                    {'webhook': 'https://hook.example/x'}, {'every': 1}):
+            with self.assertRaises(ConfigError, msg=bad):
+                self.parsed(bad)
+        with self.assertRaises(ConfigError):
+            self.parsed({}, repository=False)
 
 
 class RepositoryConfigTest(unittest.TestCase):

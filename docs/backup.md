@@ -247,6 +247,36 @@ this machine and of the reader VM differ by more than an hour, a point lies in t
 since the last run, or the last check found the repository damaged. `--yes` removes exactly the points the same
 call lists, then runs `restic prune`; a `prune` that was cut off is finished by the next call.
 
+## Scheduled backups
+
+`backup --due` is what a timer runs, usually once an hour ([setting it up](../deploy/backup.md)). It acts only on
+workstations with `backup.schedule`:
+
+```json
+"backup": {"repository": {"url": "..."},
+           "schedule": {"at": "03:00", "max_age_days": 3, "retention": false,
+                        "webhook": {"ref": "file:/etc/workstation-backup/webhook"}}}
+```
+
+| What | Rule |
+| --- | --- |
+| due | no complete point since the last `at` (local time of the machine with the timer); a missed time is caught up at the next run |
+| stopped VM | is backed up as it is |
+| after a failure | the next try is 4 hours later |
+| someone streams | waits while a Moonlight stream runs or a browser desktop is open (a forgotten tab counts too; the desktop the host's kiosk shows does not). After 36 hours without a complete point it backs up anyway and says `while_in_use`. If the guest cannot be asked, it backs up |
+| not noticed | games played on a screen attached to the host, without a stream |
+| retention | only with `retention: true`: once a week, from 7 complete scheduled points on. **It removes without asking** |
+| check | once a month, from 3 complete scheduled points on |
+
+`health` says when no complete point was made for more than `max_age_days`, when the timer never ran or has not
+run for a day, and, with retention off, when 14 or more points are over the rules or the repository has doubled.
+
+The **webhook** (optional, `https` only, the address is a secret reference) gets a `POST` with JSON once a day
+while overdue and once when it is good again: `{"service": "workstation", "workstation": NAME, "state":
+"overdue", "days": 4}` or `"state": "ok"`. No path, file name or address is in it.
+
+**Limit:** if the machine with the timer is off or broken, nothing is sent. Only something outside it can notice.
+
 ## The check of the repository
 
 ```text

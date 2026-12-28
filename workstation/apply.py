@@ -6,7 +6,7 @@ import time
 from dataclasses import replace
 
 from .config import TIMEZONE_RE, VOLUMES, Config, ConfigError, Workstation
-from . import backup, retention, snapshot
+from . import backup, retention, schedule, snapshot
 from .proxmox import PveError
 from .ssh import RemoteError
 from .plan import Plan, Step, make_plan, virgl_vga, _tags, unused_disks
@@ -170,6 +170,8 @@ def status(cfg: Config, pve, host, guest_factory, kiosk_in_scope: bool, state=No
             entry['last_backup'] = last
         if ws.repository and state is not None and (last := backup.last_run(state, ws.name, 'restore')):
             entry['last_restore'] = last
+        if ws.backup_schedule and state is not None and (noted := schedule.problems(ws, state)):
+            entry['schedule_problems'] = noted
         if ws.repository and state is not None and (last := retention.last_check(state, ws)):
             entry['last_check'] = {k: v for k, v in last.items() if k != 'parts'}
         if st and st.get('status') == 'running':
@@ -199,6 +201,7 @@ def health_problems(cfg: Config, st: dict) -> list[str]:
     problems = []
     for ws in cfg.workstations:
         e = st['workstations'][ws.name]
+        problems += e.get('schedule_problems', [])
         last = e.get('last_backup') or {}
         since = f'; the last complete one is from {last["last_complete"]}' if last.get('last_complete') else ''
         if last.get('result') == 'failed':
