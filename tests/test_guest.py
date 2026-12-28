@@ -223,6 +223,23 @@ class ProvisionDryRun(unittest.TestCase):
         self.run_provision({}, 'keep-host-keys')
         self.assertIn('ssh_deletekeys: false\n', self.read(self.KEEP))
 
+    DUMPS = '/etc/sysctl.d/60-workstation-no-dumps.conf'
+
+    def test_crash_dumps_are_off(self):
+        self.run_provision(document())
+        self.assertIn('kernel.core_pattern=|/bin/false\n', self.read(self.DUMPS))
+        cmds = [c['argv'] for c in self.commands()]
+        self.assertIn(['systemctl', 'mask', '--now', 'apport.service'], cmds)
+        self.assertIn(['sysctl', '-q', '-p', self.DUMPS], cmds)
+
+    def test_crash_dumps_come_back_when_asked_for(self):
+        self.run_provision(document())
+        self.run_provision(document(crash_dumps=True))
+        self.assertFalse(self.exists(self.DUMPS))
+        cmds = [c['argv'] for c in self.commands()]
+        self.assertIn(['systemctl', 'unmask', 'apport.service'], cmds)
+        self.assertIn(['systemctl', 'enable', '--now', 'apport.service'], cmds)
+
     def test_console_user(self):
         self.run_provision(document())
         conf = self.read('/etc/lightdm/lightdm.conf.d/50-workstation.conf')

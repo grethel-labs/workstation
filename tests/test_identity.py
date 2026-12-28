@@ -1,11 +1,14 @@
 """A network change makes cloud-init treat the VM as new: its SSH host keys stay and it upgrades nothing then."""
+import json
 import unittest
 from dataclasses import replace
 
 from test_cli import ROOT, World
+from test_config import EXAMPLE, load_dict
 from test_network import env, ready, two_nic_config
 from workstation.apply import apply
-from workstation.config import load_config
+from workstation.config import ConfigError, load_config
+from workstation.guest import guest_document
 from workstation.plan import describe, make_plan
 
 
@@ -73,6 +76,18 @@ class Identity(unittest.TestCase):
         plan = make_plan(cfg, w.pve, w.host)
         kinds = [s.kind for s in plan.steps if s.target == 'ws-games']
         self.assertGreater(kinds.index('keep_identity'), kinds.index('provision'))
+
+class CrashDumps(unittest.TestCase):
+    def test_the_setting_is_off_unless_set_and_reaches_the_guest(self):
+        env()
+        data = json.loads(json.dumps(EXAMPLE))
+        ws = load_dict(data).workstations[0]
+        self.assertFalse(guest_document(ws, load_dict(data).provisioning)['crash_dumps'])
+        data['workstations'][0]['crash_dumps'] = True
+        cfg = load_dict(data)
+        self.assertTrue(guest_document(cfg.workstations[0], cfg.provisioning)['crash_dumps'])
+        data['workstations'][0]['crash_dumps'] = 'yes'
+        self.assertRaises(ConfigError, load_dict, data)
 
 
 if __name__ == '__main__':

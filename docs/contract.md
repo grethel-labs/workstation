@@ -39,6 +39,20 @@ connection trusts on first use, as after `create_vm`. A stopped VM is changed wi
 restart and then started by `start_vm`. Nothing else is changed by this step, and like every
 step it touches only VMs tagged `workstation` with the configuration's own VMIDs.
 
+## Crash dumps
+
+The guest collects none (`crash_dumps: false`, the default): a dump of a process with the GPU memory window
+mapped once ran a guest out of memory. After a crash there is then no report in `/var/crash` and no core file,
+so the crash cannot be analysed afterwards; the journal still says which program ended by which signal.
+`crash_dumps: true` turns the guest's crash collector (apport) on again.
+
+## Network changes
+
+A changed `interfaces` list makes cloud-init take the VM for new. The guest keeps its SSH host keys then and
+the VM has `ciupgrade` off, so nothing is upgraded at that start; `plan` shows this as a step of its own for a
+VM set up before, and applying it restarts nothing. If a key is ever not the trusted one, the service says so
+and takes over nothing.
+
 ## Updates
 
 The guest installs security updates by itself. An update does not restart a browser desktop, the

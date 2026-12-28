@@ -40,6 +40,7 @@ def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str 
                   for u in ws.users],
         'screens': ws.screens,
         'restart_force_days': ws.restart_force_days,
+        'crash_dumps': ws.crash_dumps,
         'egress': {'blocked': ws.egress_blocked, 'users': [u.name for u in ws.users if not u.full_egress]}
                   if ws.egress_blocked else {},
         'browser': {'enabled': ws.browser.enabled, 'allowed_networks': ws.browser.allowed_networks,
