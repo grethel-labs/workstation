@@ -192,10 +192,17 @@ def run(cfg: Config, pve, ws: Workstation, guest, state: Path, *, what: str, spe
     return {**out, 'safety_point': kept}
 
 
-def undo(pve, ws: Workstation, guest) -> dict:
+def undo(pve, ws: Workstation, guest, state: Path) -> dict:
     """Swap the last restore of this workstation back; needs neither the reader nor the repository."""
+    from .backup import _keep, _now
     _target(pve, ws)
-    return guest.restore('undo', {})
+    try:
+        with reader.lock(state):
+            done = guest.restore('undo', {})
+            _keep(state / f'restore-{ws.name}.json', {'result': 'done', 'time': _now()})
+    except BlockingIOError:
+        raise RestoreError('another run of this service is working; undo when it ended') from None
+    return done
 
 
 def _restore(cfg, pve, ws, guest, session, password, found, what, spec, beside, stamp) -> dict:

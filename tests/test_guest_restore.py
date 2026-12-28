@@ -1,5 +1,8 @@
 """The guest's side of a restore: copy beside, check, swap by renaming, never lose what was there."""
 import json
+import contextlib
+import fcntl
+import io
 import os
 import struct
 import sys
@@ -167,6 +170,17 @@ class HardLinkOwnerTest(Tree):
                 mock.patch.object(restore.os, 'chmod', lambda *a: None):
             restore._own(str(self.source / 'workspace/p'), {me: me + 1, me + 1: me}, {})
         self.assertEqual(len(calls), len(set(calls)))
+
+
+class OneAtATimeTest(unittest.TestCase):
+    def test_a_second_call_in_the_workstation_is_refused_while_one_runs(self):
+        with tempfile.TemporaryDirectory() as tmp, open(f'{tmp}/lock', 'w') as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            out = io.StringIO()
+            with mock.patch.object(restore, 'LOCK', f'{tmp}/lock'), mock.patch.object(restore.sys, 'stdin', io.StringIO('{}')), \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(restore.main(['undo']), 1)
+            self.assertIn('still running', json.loads(out.getvalue())['error'])
 
 
 class OwnerTest(unittest.TestCase):

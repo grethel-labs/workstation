@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
 
 from test_backup_repo import config, repo  # noqa: E402
-from workstation import restore  # noqa: E402
+from workstation import reader, restore  # noqa: E402
 from workstation.config import parse_config  # noqa: E402
 from workstation.ssh import RemoteError  # noqa: E402
 
@@ -259,8 +259,18 @@ class RunTest(unittest.TestCase):
         with self.assertRaisesRegex(restore.RestoreError, 'tagged'):
             self.run_restore(pve=pve, guest=guest)
         with self.assertRaisesRegex(restore.RestoreError, 'tagged'):
-            restore.undo(pve, self.ws, guest)
+            restore.undo(pve, self.ws, guest, self.state)
         self.assertEqual((self.log, guest.requests), ([], []))
+
+    def test_undo_settles_the_record_and_waits_its_turn(self):
+        record = self.state / f'restore-{self.ws.name}.json'
+        record.write_text(json.dumps({'result': 'running', 'time': 't'}))
+        guest = Guest(self.log)
+        with reader.lock(self.state), self.assertRaisesRegex(restore.RestoreError, 'another run'):
+            restore.undo(Pve(self.log), self.ws, guest, self.state)
+        self.assertEqual(guest.requests, [])
+        restore.undo(Pve(self.log), self.ws, guest, self.state)
+        self.assertEqual(json.loads(record.read_text())['result'], 'done')
 
     def test_a_stopped_vm_cannot_be_restored_into(self):
         pve = Pve(self.log)

@@ -10,6 +10,7 @@ written down first (the journal), so an interrupted one is finished by the next 
 """
 from __future__ import annotations
 
+import fcntl
 import grp
 import json
 import os
@@ -26,6 +27,7 @@ SERVICE_ACCOUNT = 'wsadmin'  # its home holds the service's own key; apply makes
 TRANSFER_SERIAL = 'ws-restore'
 MOUNT = '/run/ws-restore'
 JOURNAL = '/var/lib/workstation/restore/journal.json'
+LOCK = '/run/ws-restore.lock'  # a copy goes on here even when its caller is gone
 ACL_NAMES = ('system.posix_acl_access', 'system.posix_acl_default')
 
 
@@ -275,25 +277,35 @@ def _sign_out(items: list[str]) -> None:
 def main(argv: list[str]) -> int:
     request = json.load(sys.stdin)
     try:
-        if argv == ['apply']:
-            device = _device()
-            os.makedirs(MOUNT, mode=0o700, exist_ok=True)
-            subprocess.run(['mount', '-o', 'ro,nosuid,nodev,noexec', device, MOUNT], check=True)
+        with open(LOCK, 'w') as held:
             try:
-                if not request.get('beside'):
-                    _sign_out(request['items'])
-                out = apply(request, f'{MOUNT}/ws')
-            finally:
-                subprocess.run(['umount', MOUNT], check=True)  # the service takes the disk away only when this works
-        elif argv == ['undo']:
-            out = undo()
-        else:
-            return 2
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RestoreError('a restore is still running in the workstation; try again when it ended') from None
+            out = _act(argv, request)
     except RestoreError as exc:
         print(json.dumps({'error': str(exc)}))
         return 1
+    if out is None:
+        return 2
     print(json.dumps(out))
     return 0
+
+
+def _act(argv: list[str], request: dict) -> dict | None:
+    if argv == ['undo']:
+        return undo()
+    if argv != ['apply']:
+        return None
+    device = _device()
+    os.makedirs(MOUNT, mode=0o700, exist_ok=True)
+    subprocess.run(['mount', '-o', 'ro,nosuid,nodev,noexec', device, MOUNT], check=True)
+    try:
+        if not request.get('beside'):
+            _sign_out(request['items'])
+        return apply(request, f'{MOUNT}/ws')
+    finally:
+        subprocess.run(['umount', MOUNT], check=True)  # the service takes the disk away only when this works
 
 
 if __name__ == '__main__':

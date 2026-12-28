@@ -259,7 +259,7 @@ def main(argv: list[str] | None = None, factories=None) -> int:
         if args.operation == 'restore':
             ws = cfg.workstations[0]
             if args.undo:
-                done = restores.undo(pve, ws, guest(ws))
+                done = restores.undo(pve, ws, guest(ws), state_dir(cfg))
             else:
                 def safety() -> dict:
                     if host is None:
