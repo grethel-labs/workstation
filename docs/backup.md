@@ -231,7 +231,8 @@ needs no repository and no password, and the reader VM is already gone.
 | --- | --- |
 | Hugging Face files, Ollama models, Minecraft client, libraries and assets, mods Prism recorded from Modrinth | fetched again |
 | mods from the configuration | `apply` installs them |
-| Steam games, Flatpak programs, Podman images | install again; `install_again` names them |
+| Flatpak programs a person installed for themselves | installed again ([below](#flatpak-programs-of-a-person)) |
+| Steam games, Podman images | install again; `install_again` names them |
 | a path of `backup.exclude`, a cache | not in the point; named in `not_in_point` (caches are not) |
 
 - A file takes its place only when size and checksum are those of the point. It is written beside first.
@@ -246,6 +247,24 @@ needs no repository and no password, and the reader VM is already gone.
   `restore --only NAME --point … --what … --reload-only` tries again. It replaces nothing and needs no `--yes`.
 - The downloads go out through the workstation's network. The sources see which public files it asks for.
 - A point made before this existed records no address: everything left out is only named.
+
+#### Flatpak programs of a person
+
+The programs of `apply` are installed for the whole system and come back with it. This is about
+`flatpak install --user` in `~/.local/share/flatpak`.
+
+- The remote settings (`repo/config`) and signing keys stay in the backup only when every entry in them is on the
+  list of harmless ones (`guest/flatpaks.py`). An address with a user, password or query, a proxy, header,
+  authenticator, client certificate or unknown entry keeps them out; the programs are then only named. The dry run
+  and the result of `backup` say so, without the value. When the store cannot be left out at all (a source is not
+  reachable), everything is backed up and the message says that the settings are in the backup.
+- After a restore of the home, each program is installed again as that person, from a remote that checks
+  signatures, in the recorded version. When the source no longer has that version, the newest one stays and
+  `loaded.programs.newer` names it. Runtimes and extensions come along by themselves.
+- The restored store holds only folders and links, which Flatpak takes for installed programs. When not one
+  program file is there, everything but settings and keys is removed first. `~/.var/app` is never touched, and a
+  working installation is neither removed nor changed.
+- With `--beside` nothing is installed; `install_again` names the programs.
 
 ## Which points stay
 

@@ -21,6 +21,8 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Callable
 
+import flatpaks
+
 CHECKED, PROGRAM, STEAM, CONFIGURED = 'checked', 'according to the program', 'according to Steam', 'checked (configuration)'
 HEX40, HEX64 = re.compile(r'^[0-9a-f]{40}$'), re.compile(r'^[0-9a-f]{64}$')
 NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$')
@@ -56,6 +58,8 @@ class Context:
     def __init__(self, files: dict, links: dict, fetch, run, mods: list[dict], hasher) -> None:
         self.files, self.links, self.run, self.mods, self.hasher = files, links, run, mods, hasher
         self._fetch, self._answers = fetch, {}
+        self.programs: list = []           # Flatpak programs a restore can install again
+        self.unsafe: dict[str, str] = {}   # Flatpak settings file: why it is not kept on purpose
 
     def fetch(self, url: str, headers: dict | None = None) -> tuple[int, bytes, dict]:
         key = (url, json.dumps(headers, sort_keys=True))
@@ -392,20 +396,48 @@ def flatpak(ctx: Context, home: str) -> dict[str, Claim]:
         return {}
 
     def every_ref_published() -> bool:
-        listed = ctx.run(['flatpak', 'list', '--user', '--columns=ref,origin,active'])
+        listed = ctx.run(['flatpak', 'list', '--user', '--columns=ref,origin'])
         rows = [line.split('\t') for line in (listed or '').splitlines() if line.strip()]
-        return bool(rows) and all(
-            len(r) == 3 and not r[0].startswith('-') and NAME.match(r[1]) and r[2] and re.fullmatch(r'[0-9a-f]{12,64}', r[2])
-            and ctx.run(['flatpak', 'remote-info', '--user', f'--commit={r[2]}', r[1], r[0]]) is not None for r in rows)
 
+        def published(ref: str, origin: str) -> bool:
+            # the column of commits is cut short, and a source answers only to the whole one
+            commit = (ctx.run(['flatpak', 'info', '--user', '--show-commit', ref]) or '').strip()
+            return bool(HEX64.match(commit)) and ctx.run(
+                ['flatpak', 'remote-info', '--user', f'--commit={commit}', origin, ref]) is not None
+        return bool(rows) and all(
+            len(r) == 2 and not r[0].startswith('-') and NAME.match(r[1]) and published(r[0], r[1]) for r in rows)
+
+    config = store + 'repo/config'
+    text = (ctx.read(config, flatpaks.CONFIG_LENGTH) or b'').decode('utf-8', 'replace') if config in ctx.files else None
+    reason = None if text is None else flatpaks.unsafe(text)
+    if reason:
+        ctx.unsafe[config] = reason
     result: list[bool] = []
 
     def expected():
         if not result:
             result.append(every_ref_published())
+            if result[0] and text is not None and not reason:
+                ctx.programs += _programs(ctx, flatpaks.verified(text))
         return result[0]
     claim = Claim('flatpak', 'programs installed for one person', PROGRAM, None, expected)
+    if text is not None and not reason:  # the remote and its key come back with the files
+        inside = [p for p in inside if p != config and not (p.startswith(store + 'repo/') and p.endswith('.trustedkeys.gpg'))]
     return {p: claim for p in inside}
+
+
+def _programs(ctx: Context, remotes: set) -> list[dict]:
+    """Programs only: the runtimes and extensions they need come with them."""
+    out = []
+    for line in (ctx.run(['flatpak', 'list', '--user', '--app', '--columns=ref,origin']) or '').splitlines():
+        ref, _, rest = line.partition('\t')
+        remote, ref = rest.split('\t')[0].strip(), f'app/{ref.strip()}'
+        if remote not in remotes or not flatpaks.APP_RE.fullmatch(ref):
+            continue
+        commit = (ctx.run(['flatpak', 'info', '--user', '--show-commit', ref]) or '').strip()
+        if flatpaks.COMMIT_RE.fullmatch(commit):
+            out.append({'ref': ref, 'remote': remote, 'commit': commit})
+    return out
 
 
 REGISTRIES = {'docker.io': ('registry-1.docker.io', 'https://auth.docker.io/token?service=registry.docker.io&scope=repository:{}:pull'),
