@@ -14,4 +14,18 @@ jobs:
         with:
           python-version: '3.12'
       - run: python3 -m py_compile workstation/*.py guest/provision.py host/workstation-host host/workstation-gpu-guard
+      - name: Fetch the pinned KasmVNC package
+        run: |
+          python3 - <<'EOF'
+          import hashlib, os, sys, urllib.request
+          sys.path.insert(0, 'guest')
+          import provision
+          pin = provision.PINS['kasmvnc']
+          path = os.path.join(os.environ['RUNNER_TEMP'], 'kasmvnc.deb')
+          urllib.request.urlretrieve(pin['url'], path)
+          if hashlib.sha256(open(path, 'rb').read()).hexdigest() != pin['sha256']:
+              sys.exit('wrong checksum')
+          with open(os.environ['GITHUB_ENV'], 'a') as env:
+              env.write(f'WS_KASM_DEB={path}\n')
+          EOF
       - run: python3 -m unittest discover -s tests
