@@ -43,6 +43,10 @@ class Stop(unittest.TestCase):
         unit = (ROOT / 'deploy' / 'ws-backup.service').read_text()
         self.assertIn('TimeoutStopSec=10min\n', unit)
 
+    def test_a_wanted_stop_is_no_failure(self):
+        unit = (ROOT / 'deploy' / 'ws-backup.service').read_text()
+        self.assertIn('SuccessExitStatus=143\n', unit)
+
 
 if __name__ == '__main__':
     unittest.main()
