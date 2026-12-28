@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT))
 from workstation import cli  # noqa: E402
 from workstation.network import network_options  # noqa: E402
 from workstation.proxmox import PveError  # noqa: E402
+from workstation.ssh import RemoteError  # noqa: E402
 
 VENUS_ARGS = ('-display egl-headless,gl=core -device virtio-vga-gl,id=vga,bus=pcie.0,addr=0x1,'
               'blob=on,hostmem=4096M,venus=on')
@@ -102,6 +103,8 @@ class World:
                     conf.pop('args', None)
 
             def kiosk_status(self):
+                if isinstance(world.kiosk, Exception):
+                    raise world.kiosk
                 return dict(world.kiosk)
 
             def kiosk_set(self, address, connectors, resolution, fps):
@@ -278,6 +281,14 @@ class CliTest(unittest.TestCase):
         code, out = run_cli(w, 'health')
         self.assertEqual(code, 1)
         self.assertIn('Venus', ' '.join(out['problems']))
+
+    def test_health_with_a_host_key_that_may_not_ask_about_the_kiosk(self):
+        w = World()
+        run_cli(w, 'apply')
+        w.kiosk = RemoteError('this key may not run that')
+        code, out = run_cli(w, 'health')
+        self.assertEqual(out['kiosk'], {'error': 'this key may not run that'})
+        self.assertEqual(code, 1, 'a configured kiosk that cannot be asked about is not healthy')
 
     def test_health_stopped_vm(self):
         w = World()

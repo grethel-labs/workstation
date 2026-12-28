@@ -95,6 +95,15 @@ class HostEnv:
         e['SSH_ORIGINAL_COMMAND'] = command
         return subprocess.run([sys.executable, str(HELPER)], capture_output=True, text=True, env=e)
 
+    def limited(self, only, command):
+        """As sshd runs a forced command `workstation-host --only VERBS`."""
+        e = self.env()
+        if command is None:
+            e.pop('SSH_ORIGINAL_COMMAND', None)
+        else:
+            e['SSH_ORIGINAL_COMMAND'] = command
+        return subprocess.run([sys.executable, str(HELPER), '--only', only], capture_output=True, text=True, env=e)
+
     def guard(self, vmid, phase):
         return subprocess.run([sys.executable, str(GUARD), str(vmid), phase], capture_output=True, text=True,
                               env=self.env())
@@ -112,6 +121,20 @@ class HelperTest(unittest.TestCase):
 
     def tearDown(self):
         self.h.close()
+
+    def test_a_key_limited_to_some_verbs_runs_only_those(self):
+        only = 'facts,snap-attach,snap-detach,snap-recover'
+        self.assertEqual(self.h.limited(only, 'facts').returncode, 0)
+        for command in ('prepare', 'gpu 9480 venus 4096 1', 'kiosk status', 'usb 9480 046d:c52b', '--only prepare'):
+            p = self.h.limited(only, command)
+            self.assertEqual(p.returncode, 2, command)
+            self.assertIn('may not', json.loads(p.stdout)['error'])
+        self.assertFalse([c for c in self.h.calls() if c.startswith(('qm set', 'apt-get', 'systemd-run'))])
+
+    def test_a_limited_key_without_a_command_or_with_an_unknown_list_does_nothing(self):
+        for only, command in (('facts', None), ('', 'facts'), ('fact', 'facts')):
+            p = self.h.limited(only, command)
+            self.assertEqual(p.returncode, 2, (only, command))
 
     def test_gpu_venus(self):
         p = self.h.helper('gpu 9480 venus 4096 1')

@@ -32,7 +32,7 @@ import tempfile
 import urllib.parse
 from pathlib import Path
 
-VERSION = '0.4.3'
+VERSION = '0.5.0'
 PREPARED_VERSION = '0.3.2'  # the last version that changed what `prepare` installs
 ROOT = os.environ.get('WS_HOST_ROOT', '')
 HERE = Path(__file__).resolve().parent
@@ -668,17 +668,28 @@ def dispatch(argv: list[str]) -> dict:
     raise Refused('unknown command')
 
 
+# What a key can be limited to: `command="/usr/local/sbin/workstation-host --only facts,snap-attach",restrict`
+LIMITABLE = ('facts', 'prepare', 'gpu', 'usb', 'kiosk', 'snap-attach', 'snap-detach', 'snap-recover')
+
+
 def main() -> int:
-    command = os.environ.get('SSH_ORIGINAL_COMMAND')
-    if command is None:
+    only, command = None, os.environ.get('SSH_ORIGINAL_COMMAND')
+    if sys.argv[1:2] == ['--only']:  # from the forced command in authorized_keys, never from the caller
+        only, command = sys.argv[2].split(',') if len(sys.argv) == 3 else [], command or ''
+    elif command is None:
         command = shlex.join(sys.argv[1:])
     try:
+        if only is not None and not set(only) <= set(LIMITABLE):
+            log('refused: --only names an unknown verb')
+            raise Refused('--only names an unknown verb')
         try:
             argv = shlex.split(command)
         except ValueError:
             raise Refused('cannot parse command') from None
         if len(command) > 512 or any(ch in command for ch in '\n\r\0;&|`$<>'):
             raise Refused('command contains characters that are not allowed')
+        if only is not None and (not argv or argv[0] not in only):
+            raise Refused('this key may not run that')
         log(f'call: {command[:200]}')
         result = dispatch(argv)
     except Refused as exc:
