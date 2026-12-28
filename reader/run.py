@@ -49,6 +49,16 @@ def unreadable(stderr: str) -> list[str]:
     return found
 
 
+def sums(listing: str) -> dict:
+    """Regular files and their bytes in restic's --json listing."""
+    files = size = 0
+    for line in listing.splitlines():
+        node = json.loads(line)
+        if node.get('type') == 'file':
+            files, size = files + 1, size + node.get('size', 0)
+    return {'stdout': '', 'files': files, 'bytes': size}
+
+
 def run(request: dict, base: str = '/run/ws-backup', call=subprocess.run) -> dict:
     os.makedirs(base, mode=0o700, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=base) as folder:
@@ -66,7 +76,7 @@ def run(request: dict, base: str = '/run/ws-backup', call=subprocess.run) -> dic
     for value in secrets_of(request):  # blanked first: cutting could leave half of one
         stderr = stderr.replace(value, '***')
     failed = unreadable(stderr)
-    return {'code': p.returncode, 'stdout': p.stdout, 'stderr': stderr[-2000:],
+    return {'code': p.returncode, 'stdout': p.stdout, 'stderr': stderr[-2000:], **(sums(p.stdout) if request.get('sum') else {}),
             **({'unreadable': failed[:20], 'unreadable_count': len(failed)} if failed else {})}
 
 

@@ -61,6 +61,16 @@ def _sha256(path: str) -> str | None:
     return digest.hexdigest()
 
 
+def include(paths: list[str], meta: str = '/ws-meta') -> None:
+    """The include file of a restore: exactly these paths, whatever their names."""
+    lines = [pattern(p) for p in paths]
+    if None in lines:
+        raise ValueError('a name with a line break cannot be named')
+    os.makedirs(meta, mode=0o700, exist_ok=True)
+    with open(f'{meta}/include.txt', 'wb') as f:
+        f.write(b''.join(os.fsencode(x) + b'\n' for x in lines))
+
+
 def prepare(request: dict, ws: str = '/ws', meta: str = '/ws-meta') -> dict:
     disks = request['disks']
     lines, left_out, skip, back = [], [], set(), 0
@@ -107,4 +117,5 @@ def prepare(request: dict, ws: str = '/ws', meta: str = '/ws-meta') -> dict:
 
 
 if __name__ == '__main__':
-    print(json.dumps(prepare(json.load(sys.stdin))))
+    asked = json.load(sys.stdin)
+    print(json.dumps(include(asked['include']) if 'include' in asked else prepare(asked)))

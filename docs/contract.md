@@ -1,6 +1,7 @@
 # Service contract
 
 `./bin/service OPERATION --config PATH [--format human|json] [--only NAME] [--yes] [--set MOOD]`
+(`restore` also takes `--point`, `--what`, `--beside`, `--undo`, `--without-safety-point`)
 
 | Operation | What it does | Exit code |
 | --- | --- | --- |
@@ -17,7 +18,8 @@
 | `backup --create-repository` | makes the restic repository of `backup.repository`, and its password in OpenBao when none is kept ([backup](backup.md)); never overwrites either | 0, 1 failed, 2 none configured |
 | `backup` | makes a backup point of every workstation with a repository ([backup](backup.md)); per workstation `result` `complete` or `incomplete`, the point, files, bytes, unreadable files | 0 all complete, 1 failed or incomplete, 2 none configured |
 | `points` | the backup points in the repository, per workstation, each with `complete`; the workstation VM may be off or gone | 0, 1 failed, 2 none configured |
-| `restore`, `upgrade` | not implemented | 3 |
+| `restore` | `--only NAME --what all\|user:NAME\|project:NAME\|path:/...` puts it back from a backup point (`--point latest\|YYYY-MM-DD\|ID`) into the running VM ([backup](backup.md)); what is there now is renamed, never overwritten. Needs `--yes`, except with `--beside`, which only adds a copy beside today's version. `--only NAME --undo` swaps the last restore back | 0, 1 failed, 2 bad arguments |
+| `upgrade` | not implemented | 3 |
 
 Exit code 2 also means an invalid configuration or an unknown `--only` name; 4 is reserved
 for `unsupported`. `--only NAME` limits an operation to one workstation; the kiosk is in

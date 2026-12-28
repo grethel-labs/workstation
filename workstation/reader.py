@@ -84,26 +84,37 @@ class Session:
 
     def mount_snapshots(self, names: list[str], tries: int = 30) -> list[str]:
         """Mount the attached snapshot disks read-only as /ws/<name>."""
-        for attempt in range(tries):
-            disks = json.loads(self.runner.run(['lsblk', '-J', '-d', '-o', 'PATH,SERIAL']) or '{}')
-            found = {d.get('serial'): d['path'] for d in disks.get('blockdevices', [])}
-            if all(f'ws-snap-{n}' in found for n in names):
-                break
-            if attempt == tries - 1:
-                raise ReaderError('the snapshot disks did not appear in the reader')
-            time.sleep(1)
+        found = self._disks([f'ws-snap-{n}' for n in names], tries)
         for name in names:
             device, target = found[f'ws-snap-{name}'], f'/ws/{name}'
             try:
                 self.runner.run(['sudo', 'mount', '-m', '-o', 'ro,nosuid,nodev,noexec', device, target])
             except RemoteError:  # a snapshot without freeze has an open journal, which a read-only disk cannot replay
                 self.runner.run(['sudo', 'mount', '-m', '-o', 'ro,noload,nosuid,nodev,noexec', device, target])
-            self._mounted.append(name)
+            self._mounted.append(target)
         return names
+
+    def _disks(self, serials: list[str], tries: int = 30) -> dict[str, str]:
+        for attempt in range(tries):
+            disks = json.loads(self.runner.run(['lsblk', '-J', '-d', '-o', 'PATH,SERIAL']) or '{}')
+            found = {d.get('serial'): d['path'] for d in disks.get('blockdevices', [])}
+            if all(s in found for s in serials):
+                return found
+            if attempt < tries - 1:
+                time.sleep(1)
+        raise ReaderError(f'the disks did not appear in the reader: {", ".join(serials)}')
+
+    def transfer(self, includes: list[str]) -> None:
+        """Make and mount the transfer disk of a restore as /transfer and write the list of wanted paths."""
+        device = self._disks(['ws-restore'])['ws-restore']
+        self.runner.run(['sudo', 'mkfs.ext4', '-q', '-F', device], timeout=600)
+        self.runner.run(['sudo', 'mount', '-m', '-o', 'nosuid,nodev,noexec', device, '/transfer'])
+        self._mounted.append('/transfer')
+        self.runner.run(['sudo', 'python3', '-B', POINT], stdin=json.dumps({'include': includes}))
 
     def unmount(self) -> None:
         while self._mounted:
-            self.runner.run(['sudo', 'umount', f'/ws/{self._mounted[-1]}'])
+            self.runner.run(['sudo', 'umount', self._mounted[-1]], timeout=3600)  # writes out what is still in memory
             self._mounted.pop()
 
     def prepare_point(self, request: dict) -> dict:
@@ -114,7 +125,7 @@ class Session:
         except (ValueError, IndexError):
             raise RemoteError('reader: the answer is not JSON') from None
 
-    def restic(self, args: list[str], password: str, timeout: float = 1800) -> dict:
+    def restic(self, args: list[str], password: str, timeout: float = 1800, sum: bool = False) -> dict:
         """One restic call: {'code', 'stdout', 'stderr'}. Everything secret goes on stdin."""
         r = self.repository
         env = {'RESTIC_REPOSITORY': r.url, 'RESTIC_PASSWORD': password, 'RESTIC_CACHE_DIR': '/cache',
@@ -134,7 +145,8 @@ class Session:
             else:
                 options = ['--cacert', '{dir}/ca.pem']
         out = self.runner.run(['sudo', 'python3', '-B', INSTALL],
-                              stdin=json.dumps({'env': env, 'files': files, 'args': [*options, *args]}), timeout=timeout)
+                              stdin=json.dumps({'env': env, 'files': files, 'args': [*options, *args],
+                                                **({'sum': True} if sum else {})}), timeout=timeout)
         try:
             return json.loads(out.strip().splitlines()[-1])
         except (ValueError, IndexError):

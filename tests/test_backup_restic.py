@@ -32,9 +32,10 @@ class LocalReader:
                 return str(self.base) + value
         return value
 
-    def restic(self, args, password, timeout=0):
+    def restic(self, args, password, timeout=0, sum=False):
         request = {'env': {'RESTIC_REPOSITORY': str(self.base / 'repo'), 'RESTIC_PASSWORD': password,
-                           'RESTIC_CACHE_DIR': str(self.base / 'cache')}, 'files': {}, 'args': [self.here(a) for a in args]}
+                           'RESTIC_CACHE_DIR': str(self.base / 'cache')}, 'files': {}, 'args': [self.here(a) for a in args],
+                   **({'sum': True} if sum else {})}
         with mock.patch.object(runscript, 'RESTIC', RESTIC):
             return runscript.run(request, base=str(self.base / 'run'))
 

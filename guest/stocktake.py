@@ -14,6 +14,7 @@ writes them can at most misjudge their own data.
 """
 from __future__ import annotations
 
+import grp
 import hashlib
 import json
 import os
@@ -441,7 +442,10 @@ def collect(doc: dict, spawn=spawn_as, base: str = '', state: str = '/var/lib/wo
             shared = report
         else:
             people[name] = report
-    return {'people': people, **({'shared': shared} if shared else {}), 'not_looked_at': skipped, 'excluded': excluded}
+    accounts = {'users': {u.pw_name: u.pw_uid for u in pwd.getpwall() if u.pw_uid >= 1000},
+                'groups': {g.gr_name: g.gr_gid for g in grp.getgrall() if g.gr_gid >= 1000}}  # a restore needs them
+    return {'people': people, **({'shared': shared} if shared else {}), 'not_looked_at': skipped, 'excluded': excluded,
+            'accounts': accounts}
 
 
 def main(argv: list[str]) -> int:
