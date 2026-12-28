@@ -18,6 +18,7 @@ import json
 import os
 import pwd
 import stat
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -26,6 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import flatpaks  # noqa: E402
+import podman  # noqa: E402
 import sources  # noqa: E402
 import stocktake  # noqa: E402
 
@@ -36,7 +38,7 @@ NO_ROOM = 'no room on the disk'
 IN_THE_WAY = 'something else lies there'
 REFUSED = 'not an allowed address or place'
 BROKE = 'the run that fetches for this person failed'
-WHY = (GONE, UNREACHABLE, DIFFERENT, NO_ROOM, IN_THE_WAY, REFUSED, BROKE, *flatpaks.WHY)
+WHY = (GONE, UNREACHABLE, DIFFERENT, NO_ROOM, IN_THE_WAY, REFUSED, BROKE, *flatpaks.WHY, *podman.WHY)
 NAMED = 50
 SECONDS = 24 * 3600
 AT_ONCE = 6
@@ -165,6 +167,8 @@ def fetch(request: dict, get=web_get) -> dict:
                 out['failed'].append([path, what])
     if request.get('programs'):
         out['programs'] = flatpaks.reinstall(request['home'], request['programs'])
+    if request.get('images'):
+        out['images'] = podman.pull(request['images'], alone=bool(request.get('alone')))
     return out
 
 
@@ -198,7 +202,29 @@ def _programs_answer(answer: dict, wanted: list) -> dict:
             'failed': answer['failed']}
 
 
-def collect(request: dict, spawn=spawn, base: str = '') -> dict:
+@contextlib.contextmanager
+def runtime_dir(uid: int, run=subprocess.run, base: str = '/run/user'):
+    """Podman keeps its running state in the person's runtime directory, which is only there while they are signed
+    in. Made for them when it is not; says whether it was, and takes it away unless they came meanwhile."""
+    if os.path.isdir(f'{base}/{uid}'):
+        yield False
+        return
+    run(['systemctl', 'start', f'user-runtime-dir@{uid}.service'], check=False)
+    try:
+        yield True
+    finally:
+        if run(['systemctl', 'is-active', '--quiet', f'user@{uid}.service'], check=False).returncode != 0:
+            run(['systemctl', 'stop', f'user-runtime-dir@{uid}.service'], check=False)
+
+
+def _images_answer(answer: dict, wanted: list) -> dict:
+    names = {podman.label(*x[1:]) for x in wanted}
+    if not {*answer['pulled'], *[n for n, _ in answer['failed']]} <= names or any(why not in WHY for _, why in answer['failed']):
+        raise ValueError('unexpected answer')
+    return {'pulled': answer['pulled'], 'there': int(answer['there']), 'failed': answer['failed']}
+
+
+def collect(request: dict, spawn=spawn, base: str = '', runtime=runtime_dir) -> dict:
     people, _ = stocktake._people(base)
     failed, asked = [], {}
     programs = {'installed': [], 'there': 0, 'newer': [], 'failed': []}
@@ -209,7 +235,17 @@ def collect(request: dict, spawn=spawn, base: str = '') -> dict:
             programs['failed'] += [[f'{name}: {p[0]}', REFUSED] for p in wanted]
             continue
         who, roots, home = homes[name]
-        asked[(who['uid'], *roots)] = (who, roots, [], home, wanted)
+        asked[(who['uid'], *roots)] = (who, roots, [], home, wanted, [])
+    images = {'pulled': [], 'there': 0, 'failed': []}
+    by_name = {who['name']: (who, [r['path'] for r in roots]) for who, roots in people}
+    for name, wanted in request.get('images', {}).items():
+        who, roots = by_name.get(name, (None, []))
+        usable = bool(who) and who['uid'] != 0
+        inside = [x for x in wanted if usable and os.path.normpath(x[0]) == x[0]
+                  and any(x[0].startswith(r + '/') for r in roots)]
+        images['failed'] += [[f'{name}: {podman.label(*x[1:])}', REFUSED] for x in wanted if x not in inside]
+        if inside:
+            asked.setdefault((who['uid'], *roots), (who, roots, [], None, [], []))[5].extend(inside)
     for item in request['files']:
         path = item[0]
         found = next(((who, [r['path'] for r in roots]) for who, roots in people
@@ -218,21 +254,30 @@ def collect(request: dict, spawn=spawn, base: str = '') -> dict:
         if not who or who['uid'] == 0 or os.path.normpath(path) != path:
             failed.append([path, REFUSED])
             continue
-        asked.setdefault((who['uid'], *found[1]), (who, found[1], [], None, []))[2].append(item)
+        asked.setdefault((who['uid'], *found[1]), (who, found[1], [], None, [], []))[2].append(item)
     out = {'loaded': 0, 'bytes': 0, 'already_there': 0}
-    for who, roots, files, home, wanted in asked.values():
+    for who, roots, files, home, wanted, pull in asked.values():
         try:
-            answer = spawn(who, {'roots': roots, 'files': files, **({'home': home, 'programs': wanted} if wanted else {})})
+            with runtime(who['uid']) if pull else contextlib.nullcontext(False) as alone:
+                answer = spawn(who, {'roots': roots, 'files': files,
+                                     **({'home': home, 'programs': wanted} if wanted else {}),
+                                     **({'images': pull} if pull else {}), **({'alone': True} if alone else {})})
             own = {item[0] for item in files}
             bad = [[p, why] for p, why in answer['failed'] if p in own and why in WHY]
             if len(bad) != len(answer['failed']):
                 raise ValueError('unexpected answer')
             counts = {k: int(answer[k]) for k in out}
             done = _programs_answer(answer['programs'], wanted) if wanted else None
+            pulled = _images_answer(answer['images'], pull) if pull else None
         except Exception:  # noqa: BLE001 - whatever one person's answer does, the others are reported
             failed += [[item[0], BROKE] for item in files]
             programs['failed'] += [[f'{who["name"]}: {p[0]}', BROKE] for p in wanted]
+            images['failed'] += [[f'{who["name"]}: {podman.label(*x[1:])}', BROKE] for x in pull]
             continue
+        if pulled:
+            images['pulled'] += [f'{who["name"]}: {n}' for n in pulled['pulled']]
+            images['failed'] += [[f'{who["name"]}: {n}', why] for n, why in pulled['failed']]
+            images['there'] += pulled['there']
         if done:
             programs['installed'] += [f'{who["name"]}: {r}' for r in done['installed']]
             programs['newer'] += [f'{who["name"]}: {r}' for r in done['newer']]
@@ -241,7 +286,8 @@ def collect(request: dict, spawn=spawn, base: str = '') -> dict:
         failed += bad
         out = {k: v + counts[k] for k, v in out.items()}
     return {**out, 'failed': {'count': len(failed), 'files': failed[:NAMED]},
-            **({'programs': programs} if request.get('programs') else {})}
+            **({'programs': programs} if request.get('programs') else {}),
+            **({'images': images} if request.get('images') else {})}
 
 
 def main(argv: list[str]) -> int:

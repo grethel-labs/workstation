@@ -238,7 +238,8 @@ needs no repository and no password, and the reader VM is already gone.
 | Hugging Face files, Ollama models, Minecraft client, libraries and assets, mods Prism recorded from Modrinth | fetched again |
 | mods from the configuration | `apply` installs them |
 | Flatpak programs a person installed for themselves | installed again ([below](#flatpak-programs-of-a-person)) |
-| Steam games, Podman images | install again; `install_again` names them |
+| Podman images from Docker Hub, GitHub or Quay | pulled again ([below](#podman-images-of-a-person)) |
+| Steam games | install again; `install_again` names them |
 | a path of `backup.exclude`, a cache | not in the point; named in `not_in_point` (caches are not) |
 
 - A file takes its place only when size and checksum are those of the point. It is written beside first.
@@ -271,6 +272,17 @@ The programs of `apply` are installed for the whole system and come back with it
   program file is there, everything but settings and keys is removed first. `~/.var/app` is never touched, and a
   working installation is neither removed nor changed.
 - With `--beside` nothing is installed; `install_again` names the programs.
+
+#### Podman images of a person
+
+A store is left out only without any container and when a public registry has every image; otherwise it is in the
+backup as it is, locally built and private images with it.
+
+- After a restore of the store's folder each image is pulled again as that person, by its digest and without any
+  sign-in, and gets its tag back. `loaded.images` names what was pulled and what could not be.
+- An image that is there already is not touched, also when its tag points to a newer one.
+- What is left of the store beside the images (folders, links, Podman's database) stays as it is.
+- `--beside` pulls nothing; `install_again` names the images.
 
 ## Which points stay
 

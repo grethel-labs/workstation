@@ -32,7 +32,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import flatpaks  # noqa: E402
+import flatpaks
+import podman  # noqa: E402
 import proofs  # noqa: E402
 import saves  # noqa: E402
 import sources  # noqa: E402
@@ -203,7 +204,7 @@ def scan(request: dict, fetch=proofs.web_fetch, rules: saves.Saves | None = None
 
     out_paths = {e[0] for e in excluded}
     notes = sorted({_note(reason, config in out_paths) for config, reason in ctx.unsafe.items()})
-    return {'programs': ctx.programs, 'notes': notes, 'excluded': excluded, 'totals': totals, 'large': _large(folders, [r['path'] for r in roots]),
+    return {'programs': ctx.programs, 'images': ctx.images, 'notes': notes, 'excluded': excluded, 'totals': totals, 'large': _large(folders, [r['path'] for r in roots]),
             'listed': [{'kind': k, 'name': n, 'evidence': e, 'bytes': b, 'files': f}
                        for (k, n, e), (b, f) in sorted(listed.items())],
             'named': [{'path': k, 'bytes': b, 'files': f} for k, (b, f) in sorted(named.items())],
@@ -278,6 +279,7 @@ def check(result: dict, roots: list[str]) -> dict:
                      for x in result['named']],
            'unreadable': _number(result['unreadable']), 'truncated': result['truncated'] is True}
     out['programs'] = [_program(x) for x in result.get('programs', [])]
+    out['images'] = [_image(x, own) for x in result.get('images', [])]
     out['notes'] = [x if x in FLATPAK_NOTES else _fail() for x in result.get('notes', [])]
     cache = {}
     for path, (size, mtime, ctime, sums) in result['cache'].items():
@@ -293,6 +295,14 @@ def _program(x: dict) -> dict:
     if not (flatpaks.APP_RE.fullmatch(ref) and flatpaks.REMOTE_RE.fullmatch(remote) and flatpaks.COMMIT_RE.fullmatch(commit)):
         _fail()
     return {'ref': ref, 'remote': remote, 'commit': commit}
+
+
+def _image(x: dict, own) -> dict:
+    store, name, tag, digest = own(x['store']), _text(x['name']), _text(x['tag']), _text(x['digest'])
+    if not (podman.REPO_RE.fullmatch(name) and podman.DIGEST_RE.fullmatch(digest)
+            and (not tag or podman.TAG_RE.fullmatch(tag))):
+        _fail()
+    return {'store': store, 'name': name, 'tag': tag, 'digest': digest}
 
 
 def _source(rest: list) -> list:

@@ -434,7 +434,10 @@ class Proofs(Tree):
         left = self.reasons(self.scan(web))
         self.assertIn(f'{base}/overlay/l1/diff/f', left)
         self.assertNotIn(f'{base}/volumes/v/_data/f', left)
+        self.assertEqual(self.scan(web)['images'], [{'store': os.path.join(self.home, base), 'name': 'docker.io/library/alpine',
+                                                     'tag': 'latest', 'digest': 'sha256:' + 'e' * 64}])
         self.put(f'{base}/overlay-containers/containers.json', b'[{"id": "c"}]')
+        self.assertEqual(self.scan(web)['images'], [])
         self.assertEqual(self.reasons(self.scan(web)), {})
 
 

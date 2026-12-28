@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 import flatpaks
+import podman
 
 CHECKED, PROGRAM, STEAM, CONFIGURED = 'checked', 'according to the program', 'according to Steam', 'checked (configuration)'
 HEX40, HEX64 = re.compile(r'^[0-9a-f]{40}$'), re.compile(r'^[0-9a-f]{64}$')
@@ -59,6 +60,7 @@ class Context:
         self.files, self.links, self.run, self.mods, self.hasher = files, links, run, mods, hasher
         self._fetch, self._answers = fetch, {}
         self.programs: list = []           # Flatpak programs a restore can install again
+        self.images: list = []             # Podman images a restore can pull again
         self.unsafe: dict[str, str] = {}   # Flatpak settings file: why it is not kept on purpose
 
     def fetch(self, url: str, headers: dict | None = None) -> tuple[int, bytes, dict]:
@@ -475,13 +477,26 @@ def images(ctx: Context) -> dict[str, Claim]:
         inside = [p for p in ctx.files if p.startswith((store + 'overlay/', store + 'overlay-images/', store + 'overlay-layers/'))]
         result: list[bool] = []
 
-        def expected(listed=listed, result=result):
+        def expected(listed=listed, result=result, store=store.removesuffix('/')):
             if not result:
                 result.append(all(_published_image(ctx, i) for i in listed))
+                if result[0]:
+                    ctx.images += _references(store, listed)
             return result[0]
         names = ', '.join(sorted(str((i.get('names') or ['?'])[0]) for i in listed))[:200]
         out.update({p: Claim('image', names, CHECKED, None, expected) for p in inside})
     return out
+
+
+def _references(store: str, listed: list) -> list[dict]:
+    """Each name of each image in the store, as a pull by digest needs it."""
+    out = {}
+    for image in listed:
+        digest = str(image.get('digest', ''))
+        for name in image.get('names') or []:
+            if found := podman.parse(str(name)):
+                out[(*found, digest)] = {'store': store, 'name': found[0], 'tag': found[1], 'digest': digest}
+    return list(out.values())
 
 
 def claims(ctx: Context, homes: list[str]) -> dict[str, Claim]:
