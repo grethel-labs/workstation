@@ -213,6 +213,33 @@ class ProvisionDryRun(unittest.TestCase):
         self.assertIn(['gpasswd', '-d', 'carl', 'input'], cmds)  # was a member before (see /etc/group)
         self.assertFalse([a for a in cmds if a[:1] == ['gpasswd'] and a[2] in ('anna', 'ben')])
 
+    KEEP = '/etc/cloud/cloud.cfg.d/99-workstation.cfg'
+
+    def test_cloud_init_keeps_the_host_keys(self):
+        self.run_provision(document())
+        self.assertIn('ssh_deletekeys: false\n', self.read(self.KEEP))
+
+    def test_keeping_the_host_keys_can_be_done_on_its_own(self):
+        self.run_provision({}, 'keep-host-keys')
+        self.assertIn('ssh_deletekeys: false\n', self.read(self.KEEP))
+
+    DUMPS = '/etc/sysctl.d/60-workstation-no-dumps.conf'
+
+    def test_crash_dumps_are_off(self):
+        self.run_provision(document())
+        self.assertIn('kernel.core_pattern=|/bin/false\n', self.read(self.DUMPS))
+        cmds = [c['argv'] for c in self.commands()]
+        self.assertIn(['systemctl', 'mask', '--now', 'apport.service'], cmds)
+        self.assertIn(['sysctl', '-q', '-p', self.DUMPS], cmds)
+
+    def test_crash_dumps_come_back_when_asked_for(self):
+        self.run_provision(document())
+        self.run_provision(document(crash_dumps=True))
+        self.assertFalse(self.exists(self.DUMPS))
+        cmds = [c['argv'] for c in self.commands()]
+        self.assertIn(['systemctl', 'unmask', 'apport.service'], cmds)
+        self.assertIn(['systemctl', 'enable', '--now', 'apport.service'], cmds)
+
     def test_console_user(self):
         self.run_provision(document())
         conf = self.read('/etc/lightdm/lightdm.conf.d/50-workstation.conf')

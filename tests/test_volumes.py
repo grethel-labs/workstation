@@ -108,7 +108,7 @@ class VolumePlan(unittest.TestCase):
 
     def test_new_vm_gets_new_volumes_before_it_starts(self):
         plan = make_plan(self.cfg, FakePve(), FakeHost())
-        self.assertEqual(self.kinds(plan), ['create_vm', 'set_gpu', 'attach_volume', 'attach_volume', 'start_vm', 'provision'])
+        self.assertEqual(self.kinds(plan), ['create_vm', 'set_gpu', 'attach_volume', 'attach_volume', 'start_vm', 'provision', 'keep_identity'])
         first = plan.steps[2].detail
         self.assertEqual((first['slot'], first['serial'], first['size_gib'], first['source']), ('scsi1', 'WSHOME', 200, 'new'))
         self.assertIn('attach the home volume (200 GiB, scsi1) as a new disk', render(plan, 'human'))
@@ -222,7 +222,7 @@ class LibraryVolume(unittest.TestCase):
         self.assertEqual(guest_document(cfg.workstations[0], cfg.provisioning)['volumes'], ['home', 'workspace'])
 
     def test_destroy_keeps_the_library_with_the_holder(self):
-        pve = RecordingPve({9480: {'status': 'running', 'config': {'tags': 'workstation', 'scsi3': LIB_DISK}}})
+        pve = RecordingPve({9480: {'status': 'running', 'config': {'tags': 'workstation', 'ciupgrade': 0, 'scsi3': LIB_DISK}}})
         ops.destroy(self.cfg(library={'size_gib': 500}), pve, None, False)
         self.assertIn(('move', 9480, 'scsi3', 109480, 'scsi3'), pve.calls)
 
@@ -275,7 +275,7 @@ class DetachedDisks(unittest.TestCase):
         self.assertEqual([s.detail['volume'] for s in plan.steps if s.kind == 'attach_volume'], ['home'])
 
     def world(self, **conf):
-        return RecordingPve({9480: {'status': 'running', 'config': {'tags': 'workstation', 'scsi1': HOME_DISK, **conf}}})
+        return RecordingPve({9480: {'status': 'running', 'config': {'tags': 'workstation', 'ciupgrade': 0, 'scsi1': HOME_DISK, **conf}}})
 
     def test_destroy_refuses_before_anything_is_touched(self):
         pve = self.world(unused0=UNUSED)
@@ -327,7 +327,7 @@ class VolumeApply(unittest.TestCase):
         self.assertEqual(results['ws-games']['library_note'], 'still attached')
 
     def world(self):
-        return RecordingPve({9480: {'status': 'running', 'config': {'tags': 'workstation', 'scsi0': 'x,size=64G',
+        return RecordingPve({9480: {'status': 'running', 'config': {'tags': 'workstation', 'ciupgrade': 0, 'scsi0': 'x,size=64G',
                                                                     'scsi1': HOME_DISK, 'scsi2': WORK_DISK}}})
 
     def test_destroy_keeps_the_volumes_with_a_holder(self):

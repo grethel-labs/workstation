@@ -125,10 +125,10 @@ def ready(config_extra):
         9480: {'status': 'running', 'config': {'tags': 'workstation', 'vga': 'none', 'hookscript': 'local:snippets/workstation-gpu-guard',
                                                'args': ('-display egl-headless,gl=core -device virtio-vga-gl,id=vga,bus=pcie.0,'
                                                         'addr=0x1,blob=on,hostmem=4096M,venus=on'),
-                                               'cores': 8, 'memory': '8192', **LEGACY_GAMES, **config_extra}},
+                                               'cores': 8, 'memory': '8192', 'ciupgrade': 0, **LEGACY_GAMES, **config_extra}},
         9481: {'status': 'running', 'config': {'tags': 'workstation', 'vga': 'virtio-gl,memory=256',
                                                'hookscript': 'local:snippets/workstation-gpu-guard',
-                                               'cores': 4, 'memory': '6144', **LEGACY_OFFICE}},
+                                               'cores': 4, 'memory': '6144', 'ciupgrade': 0, **LEGACY_OFFICE}},
     }
     return vms
 
@@ -161,7 +161,8 @@ class PlanApplyTest(unittest.TestCase):
                                          '(the VM is restarted)')
         apply(cfg, plan, w.pve, w.host, w.guest)
         kinds = [c[0] for c in w.calls]
-        self.assertEqual(kinds[:4], ['shutdown', 'set_config', 'start', 'forget_host_key'])
+        self.assertEqual(kinds[:3], ['shutdown', 'set_config', 'start'])
+        self.assertNotIn('forget_host_key', kinds)  # the host keys stay, so the trusted one does too
         self.assertEqual(w.calls[1], ('set_config', 9480, {'net1': 'virtio,bridge=vmbr7', 'ipconfig1': 'ip=dhcp'}))
         self.assertNotIn('ws-office', [c[1] for c in w.calls if c[0] in ('set_config', 'shutdown', 'start')])
         again = make_plan(cfg, w.pve, w.host)

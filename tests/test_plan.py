@@ -51,9 +51,9 @@ class FakeHost:
 
 def ready_vms():
     return {
-        9480: {'status': 'running', 'config': {'tags': 'workstation', 'vga': 'none', 'args': VENUS_ARGS, 'hookscript': GUARD,
+        9480: {'status': 'running', 'config': {'tags': 'workstation', 'ciupgrade': 0, 'vga': 'none', 'args': VENUS_ARGS, 'hookscript': GUARD,
                                                'cores': 8, 'memory': '8192', **NET_GAMES}},
-        9481: {'status': 'running', 'config': {'tags': 'workstation', 'vga': 'virtio-gl,memory=256', 'hookscript': GUARD,
+        9481: {'status': 'running', 'config': {'tags': 'workstation', 'ciupgrade': 0, 'vga': 'virtio-gl,memory=256', 'hookscript': GUARD,
                                                'cores': 4, 'memory': '6144', **NET_OFFICE}},
     }
 
@@ -70,8 +70,8 @@ class PlanTest(unittest.TestCase):
 
     def test_empty_host(self):
         plan = make_plan(self.cfg, FakePve(), FakeHost())
-        self.assertEqual(self.kinds(plan, 'ws-games'), ['create_vm', 'set_gpu', 'start_vm', 'provision'])
-        self.assertEqual(self.kinds(plan, 'ws-office'), ['create_vm', 'set_gpu', 'start_vm', 'provision'])
+        self.assertEqual(self.kinds(plan, 'ws-games'), ['create_vm', 'set_gpu', 'start_vm', 'provision', 'keep_identity'])
+        self.assertEqual(self.kinds(plan, 'ws-office'), ['create_vm', 'set_gpu', 'start_vm', 'provision', 'keep_identity'])
         self.assertEqual(self.kinds(plan, 'host'), ['kiosk_pair', 'kiosk_set'])
         self.assertEqual(plan.problems, [])
 
@@ -145,7 +145,7 @@ class PlanTest(unittest.TestCase):
         cfg = replace(self.cfg, workstations=[self.cfg.workstations[1]], host_display=None,
                       proxmox=replace(self.cfg.proxmox, host_channel=None))
         plan = make_plan(cfg, FakePve(mem_free_mib=8000), None)
-        self.assertEqual(self.kinds(plan), ['create_vm', 'start_vm', 'provision'])
+        self.assertEqual(self.kinds(plan), ['create_vm', 'start_vm', 'provision', 'keep_identity'])
         self.assertIn('memory', plan.problems[0])
 
     def test_render_hides_secrets(self):
@@ -194,7 +194,7 @@ class ProfilePlanTest(unittest.TestCase):
 
     def test_create_with_direct_display_and_usb(self):
         plan = make_plan(self.cfg, FakePve(), FakeHost())
-        self.assertEqual(self.kinds(plan, 'ws-office'), ['create_vm', 'set_gpu', 'set_usb', 'start_vm', 'provision'])
+        self.assertEqual(self.kinds(plan, 'ws-office'), ['create_vm', 'set_gpu', 'set_usb', 'start_vm', 'provision', 'keep_identity'])
         gpu = next(s for s in plan.steps if s.kind == 'set_gpu' and s.target == 'ws-office').detail
         self.assertEqual((gpu['display'], gpu['resolution']), ('spice', '3840x2160'))
         create = plan.steps[[s.target for s in plan.steps].index('ws-office')].detail

@@ -48,6 +48,26 @@ class SshRunnerTest(unittest.TestCase):
         self.runner(known=None).forget_host_key()
         self.assertFalse((Path(self.state.name) / 'known_hosts').exists())
 
+    def test_a_changed_host_key_is_explained_and_never_taken_over(self):
+        stderr = ('@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\nHost key verification failed.\n')
+        for known, where in ((None, f'ssh-keygen -R 10.0.0.5 -f {self.state.name}/known_hosts'),
+                             (KNOWN, 'known_hosts in the configuration')):
+            runner = self.runner(known=known)
+            for call in (lambda: runner.run(['true']), lambda: runner.copy(Path(__file__), '/tmp/x')):
+                asked = []
+
+                def fake_run(argv, **kw):
+                    asked.append(argv[0])
+                    return subprocess.CompletedProcess(argv, 255, '', stderr)
+                with mock.patch.object(subprocess, 'run', fake_run), self.assertRaises(RemoteError) as caught:
+                    call()
+                text = str(caught.exception)
+                self.assertIn('Host key verification failed', text)
+                self.assertIn('nothing was changed', text)
+                self.assertIn('ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub', text)  # compare on the console
+                self.assertIn(where, text)
+                self.assertEqual(len(asked), 1)  # no second try, no forgetting
+
     def test_argv_and_stdin(self):
         seen = {}
 

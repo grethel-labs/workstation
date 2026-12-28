@@ -40,6 +40,7 @@ def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str 
                   for u in ws.users],
         'screens': ws.screens,
         'restart_force_days': ws.restart_force_days,
+        'crash_dumps': ws.crash_dumps,
         'egress': {'blocked': ws.egress_blocked, 'users': [u.name for u in ws.users if not u.full_egress]}
                   if ws.egress_blocked else {},
         'browser': {'enabled': ws.browser.enabled, 'allowed_networks': ws.browser.allowed_networks,
@@ -106,9 +107,9 @@ class Guest:
                 if exc.returncode == 2:
                     return  # finished with recoverable errors only, e.g. deprecated keys in Proxmox's user data
                 if 'Host key verification failed' in str(exc):
-                    raise RemoteError(f'{exc}: the guest presents a different SSH host key than the one trusted '
-                                      f'before; check the address, then remove its line from the known_hosts '
-                                      f'in the state directory') from None
+                    if 'SSH host key' in str(exc):
+                        raise  # waiting does not change the key; the sentence already says what to do
+                    raise RemoteError(f'{exc}: the guest presents another SSH host key than the trusted one') from None
                 if time.monotonic() > deadline:
                     raise RemoteError(f'guest not ready within {int(timeout)} s: {exc}') from None
                 time.sleep(10)
@@ -212,6 +213,11 @@ class Guest:
 
     def sunshine_accept(self, pin: str, name: str) -> dict:
         return self._plain(['sunshine-accept', name], stdin=pin + '\n')
+
+    def keep_host_keys(self) -> None:
+        """Before cloud-init sees changed data: it must not take the VM for new and renew its SSH host keys."""
+        self.wait_ready()
+        self._plain(['keep-host-keys'])
 
     def restart_pending(self) -> dict:
         """Restart everything an upgrade left waiting, whoever is connected."""

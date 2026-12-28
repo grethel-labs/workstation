@@ -222,14 +222,22 @@ def make_plan(cfg: Config, pve, host) -> Plan:
             if usb_devices(conf) != ws.usb.host_devices and (ws.usb.host_devices or usb_devices(conf)):
                 steps.append(Step('set_usb', ws.name, {'vmid': ws.vmid, 'devices': ws.usb.host_devices}))
             steps += volume_steps(ws, conf, pve, problems)
+            # cloud-init takes changed data for a new VM; the guest must know to keep its host keys first
+            unkept = str(conf.get('ciupgrade', 1)) != '0'
+            if unkept and running:
+                steps.append(Step('keep_identity', ws.name, {'vmid': ws.vmid, 'running': True}))
             net = network_changes(ws, conf)
             if net is not None:
                 # cloud-init reads the interfaces at boot, so a running VM is restarted.
-                steps.append(Step('set_network', ws.name, {'vmid': ws.vmid, **net, 'restart': running}))
+                steps.append(Step('set_network', ws.name, {'vmid': ws.vmid, **net, 'restart': running,
+                                                           **({'new_host_keys': True} if unkept and not running else {})}))
             if not running:
                 steps.append(Step('start_vm', ws.name, {'vmid': ws.vmid}))
                 starting.append(ws)
         steps.append(Step('provision', ws.name, {'address': ws.address, 'users': [u.name for u in ws.users]}))
+        # otherwise only now: the guest has its part, and a new VM's first start has brought the image up to date
+        if status is None or (unkept and not running):
+            steps.append(Step('keep_identity', ws.name, {'vmid': ws.vmid, 'running': False}))
     if host is not None and not facts.get('prepared'):
         steps.insert(0, Step('prepare_host', 'host', {}))
     problems += check_budget(facts, starting, cfg.gtt_margin_mib, cfg.mem_margin_mib)
@@ -284,6 +292,7 @@ def describe(step: Step) -> str:
                                   + ('kept from before' if d.get('source') == 'holder' else 'as a new disk')),
         'resize_volume': lambda: f'grow the {d.get("volume")} volume from {d.get("from_gib")} to {d.get("size_gib")} GiB',
         'start_vm': lambda: f'start VM {d.get("vmid")}',
+        'keep_identity': lambda: 'a later network change keeps its SSH host keys and upgrades no packages',
         'provision': lambda: f'set up the guest at {d.get("address")} for {", ".join(d.get("users", []))}',
         'kiosk_pair': lambda: f'pair the host kiosk with {d.get("workstation")} ({d.get("address")})',
         'kiosk_set': lambda: f'show {d.get("address")} on {", ".join(d.get("connectors", []))} '

@@ -285,6 +285,7 @@ class Workstation:
     def address(self) -> str:
         return self.network.ip.split('/')[0]
     egress_blocked: list[dict] = field(default_factory=list)  # [{'to': network, 'ports': []}]
+    crash_dumps: bool = False  # off: a dump of a process with the GPU memory window mapped filled the guest's memory
     restart_force_days: int = 0  # 0: a desktop with something open is never restarted for an update
 
 
@@ -615,7 +616,7 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
     d = _obj(value, w, {'name', 'vmid', 'cores', 'memory_mib', 'disk_gib', 'gpu', 'users', 'browser', 'stream'},
              {'network', 'interfaces', 'screens', 'reserved_cores', 'memory_min_mib', 'session', 'bundles', 'mood', 'desktop', 'usb',
               'tv', 'ambilight', 'cec', 'console_users', 'follow_console', 'one_desktop', 'apps', 'volumes', 'workspace', 'backup', 'egress',
-              'restart_force_days'})
+              'restart_force_days', 'crash_dumps'})
     if ('network' in d) == ('interfaces' in d):
         raise ConfigError(f'{w}: set network or interfaces, not both' if 'network' in d else f'{w}: set network or interfaces')
     if 'network' in d:
@@ -785,6 +786,7 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
         backup_retention=_retention(backup.get('retention', {}), f'{w}.backup.retention'),
         backup_schedule=_schedule(backup['schedule'], f'{w}.backup', 'repository' in backup)
         if 'schedule' in backup else None,
+        crash_dumps=_bool(d.get('crash_dumps', False), f'{w}.crash_dumps'),
         egress_blocked=_egress(d['egress'], f'{w}.egress') if 'egress' in d else [],
         restart_force_days=_int(d.get('restart_force_days', 0), f'{w}.restart_force_days', 0, 365),
     )

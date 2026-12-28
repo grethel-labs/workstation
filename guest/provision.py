@@ -374,6 +374,8 @@ def validate(doc: dict) -> dict:
     days = doc.setdefault('restart_force_days', 0)
     if type(days) is not int or not 0 <= days <= 365:
         raise Invalid('restart_force_days: expected 0 to 365')
+    if not isinstance(doc.setdefault('crash_dumps', False), bool):
+        raise Invalid('crash_dumps: expected true or false')
     if not isinstance(doc.setdefault('reverse_path_filter', False), bool):
         raise Invalid('reverse_path_filter: expected true or false')
     doc['browser'].setdefault('mirror_console', False)
@@ -2206,6 +2208,27 @@ def setup_routes(doc: dict) -> None:
         run(['systemctl', 'restart', 'systemd-networkd.service'])
 
 
+def keep_host_keys() -> None:
+    """A changed network makes cloud-init take the VM for new: it must not renew the SSH host keys then."""
+    write('/etc/cloud/cloud.cfg.d/99-workstation.cfg',
+          '# Written by the workstation service: the service knows this guest by these keys.\nssh_deletekeys: false\n')
+
+
+NO_DUMPS = '/etc/sysctl.d/60-workstation-no-dumps.conf'
+
+
+def setup_crash_dumps(on: bool) -> None:
+    """Off by default: collecting a dump of a process with the GPU memory window mapped ran a guest out of memory."""
+    if not on:
+        run(['systemctl', 'mask', '--now', 'apport.service'], check=False)
+        write(NO_DUMPS, '# Written by the workstation service (crash_dumps is off).\nkernel.core_pattern=|/bin/false\n')
+        run(['sysctl', '-q', '-p', NO_DUMPS])
+    elif p(NO_DUMPS).exists():
+        p(NO_DUMPS).unlink()
+        run(['systemctl', 'unmask', 'apport.service'])
+        run(['systemctl', 'enable', '--now', 'apport.service'], check=False)
+
+
 def gpu_report() -> dict:
     if DRYRUN:
         return {'renderer': None, 'vulkan': None}
@@ -2252,6 +2275,8 @@ def apply(doc: dict) -> dict:
     sessions = setup_browser(users, doc, cert, tls_changed)
     setup_gate(doc, sessions, cert, tls_changed)
     setup_usbip(doc)
+    keep_host_keys()
+    setup_crash_dumps(doc['crash_dumps'])
     setup_routes(doc)
     setup_firewall(doc, sessions, sunshine)
     setup_restarts(doc)
@@ -2654,6 +2679,9 @@ def main(argv: list[str]) -> int:
             result = health()
         elif cmd == 'busy' and len(argv) == 2:
             result = busy()
+        elif cmd == 'keep-host-keys':
+            keep_host_keys()
+            result = {}
         elif cmd == 'restart-pending':
             install_lib()
             result = json.loads(run(['python3', '-B', f'{LIB}/restarts.py', 'now']) or '{}')

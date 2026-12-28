@@ -100,14 +100,20 @@ def _run_step(cfg: Config, step: Step, pve, host, guest_factory, results: dict, 
             pve.start(d['vmid'])
     elif step.kind == 'set_resources':
         pve.set_config(d['vmid'], **d['options'])
+    elif step.kind == 'keep_identity':
+        if d.get('running'):
+            guest_factory(cfg.workstation(step.target)).keep_host_keys()
+        pve.set_config(d['vmid'], ciupgrade=0)
     elif step.kind == 'set_network':
         if d.get('restart'):
             pve.shutdown(d['vmid'])
         pve.set_config(d['vmid'], **d['options'], **({'delete': ','.join(d['delete'])} if d['delete'] else {}))
         if d.get('restart'):
             pve.start(d['vmid'])
-        # Changed cloud-init data is a new instance for cloud-init, which then makes new SSH host keys.
-        guest_factory(cfg.workstation(step.target)).forget_host_key()
+        # Changed cloud-init data is a new instance for cloud-init. Its host keys stay (keep_identity) unless the
+        # guest never got to hear of that; only then is the trusted key dropped.
+        if d.get('new_host_keys'):
+            guest_factory(cfg.workstation(step.target)).forget_host_key()
     elif step.kind == 'attach_volume':
         if d['source'] == 'holder':
             pve.move_disk(d['holder'], d['slot'], d['vmid'], d['slot'])
