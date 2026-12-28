@@ -7,6 +7,7 @@ import tempfile
 import unittest
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'guest'))
@@ -66,6 +67,17 @@ class Fetch(unittest.TestCase):
         for error, why in ((reload.Unavailable(reload.GONE), reload.GONE), (OSError('down'), reload.UNREACHABLE)):
             out = self.fetch(Net(error=error))
             self.assertEqual((out['failed'], self.left()), ([[self.path, why]], []))
+
+    def test_what_a_killed_run_left_half_loaded_goes_with_the_next_one(self):
+        class Killed(io.BytesIO):
+            def read(self, n=-1):
+                raise KeyboardInterrupt  # nothing below gets to tidy up, as with SIGKILL
+        with mock.patch.object(reload.os, 'unlink'):  # ... and neither does the finally
+            with self.assertRaises(KeyboardInterrupt):
+                self.fetch(lambda kind, url: Killed())
+        self.assertEqual(len(self.left()), 1)
+        self.fetch()
+        self.assertEqual(self.left(), ['m'])
 
     def test_what_lies_there_is_never_overwritten(self):
         os.makedirs(os.path.dirname(self.path))

@@ -16,7 +16,6 @@ import hashlib
 import json
 import os
 import pwd
-import secrets
 import stat
 import sys
 import urllib.error
@@ -89,7 +88,10 @@ def _matches(fd: int, size: int, algo: str, checksum: str) -> bool:
 
 def _download(folder: int, name: str, size: int, source: list, get) -> None:
     kind, url, algo, checksum = source
-    part, digest, got = f'.ws-load-{secrets.token_hex(8)}', hashlib.new(algo), 0
+    # one name per target: what a killed run left half loaded goes now, and is never taken for the file
+    part, digest, got = f'.ws-load-{hashlib.sha256(os.fsencode(name)).hexdigest()[:32]}', hashlib.new(algo), 0
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(part, dir_fd=folder)
     fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=folder)
     try:
         with os.fdopen(fd, 'wb') as out, get(kind, url) as body:
