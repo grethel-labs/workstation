@@ -1,0 +1,170 @@
+"""The guest's side of a restore: copy beside, check, swap by renaming, never lose what was there."""
+import json
+import os
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'guest'))
+
+import restore  # noqa: E402
+
+STAMP = '20261228-120000'
+
+
+class Tree(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name) / 'guest'
+        self.source = Path(tmp.name) / 'transfer'
+        self.journal = Path(tmp.name) / 'journal.json'
+        (self.base / 'home').mkdir(parents=True)
+        (self.base / 'workspace').mkdir()
+
+    def put(self, root, rel, text):
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def apply(self, items, **more):
+        request = {'items': items, 'stamp': STAMP, **more}
+        return restore.apply(request, str(self.source), str(self.journal), base=str(self.base))
+
+    def read(self, rel):
+        return (self.base / rel).read_text()
+
+
+class ApplyTest(Tree):
+    def setUp(self):
+        super().setUp()
+        self.put(self.base, 'home/anna/docs/a', 'today')
+        self.put(self.base, 'home/anna/docs/new', 'only today')
+        self.put(self.source, 'home/anna/docs/a', 'then')
+        os.link(self.source / 'home/anna/docs/a', self.source / 'home/anna/docs/hard')
+        (self.source / 'home/anna/docs/soft').symlink_to('a')
+
+    def test_a_folder_is_swapped_and_the_old_one_stays_beside_it(self):
+        out = self.apply(['/home/anna/docs'], expect={'files': 2, 'bytes': 8})
+        self.assertEqual(self.read('home/anna/docs/a'), 'then')
+        self.assertFalse((self.base / 'home/anna/docs/new').exists())
+        self.assertEqual(self.read(f'home/anna/docs.before-restore-{STAMP}/new'), 'only today')
+        self.assertEqual(os.readlink(self.base / 'home/anna/docs/soft'), 'a')
+        self.assertEqual((self.base / 'home/anna/docs/a').stat().st_ino, (self.base / 'home/anna/docs/hard').stat().st_ino)
+        self.assertEqual(out['replaced'], [f'/home/anna/docs.before-restore-{STAMP}'])
+        self.assertEqual(sorted(os.listdir(self.base / 'home/anna')), ['docs', f'docs.before-restore-{STAMP}'])
+
+    def test_beside_leaves_todays_version_where_it_is(self):
+        out = self.apply(['/home/anna/docs'], beside=True)
+        self.assertEqual(self.read('home/anna/docs/a'), 'today')
+        self.assertEqual(self.read(f'home/anna/docs.restored-{STAMP}/a'), 'then')
+        self.assertEqual(out['beside'], [f'/home/anna/docs.restored-{STAMP}'])
+
+    def test_a_single_file_and_a_file_that_is_gone(self):
+        self.put(self.source, 'home/anna/gone', 'back')
+        self.apply(['/home/anna/docs/a', '/home/anna/gone'])
+        self.assertEqual((self.read('home/anna/docs/a'), self.read('home/anna/gone')), ('then', 'back'))
+        self.assertEqual(self.read(f'home/anna/docs/a.before-restore-{STAMP}'), 'today')
+        self.assertEqual(self.read('home/anna/docs/new'), 'only today')
+
+    def test_fewer_files_than_the_point_holds_changes_nothing(self):
+        with self.assertRaisesRegex(restore.RestoreError, 'point holds'):
+            self.apply(['/home/anna/docs'], expect={'files': 3, 'bytes': 8})
+        self.assertEqual(self.read('home/anna/docs/a'), 'today')
+        self.assertEqual(os.listdir(self.base / 'home/anna'), ['docs'])
+
+    def test_an_item_that_is_not_on_the_transfer_disk_changes_nothing(self):
+        with self.assertRaises(restore.RestoreError):
+            self.apply(['/home/anna/docs', '/home/anna/never'])
+        self.assertEqual(self.read('home/anna/docs/a'), 'today')
+
+    def test_no_room_changes_nothing(self):
+        with self.assertRaisesRegex(restore.RestoreError, 'room'):
+            restore.apply({'items': ['/home/anna/docs'], 'stamp': STAMP}, str(self.source), str(self.journal),
+                          base=str(self.base), free=lambda path: 3)
+        self.assertEqual(os.listdir(self.base / 'home/anna'), ['docs'])
+
+    def test_only_paths_below_the_data_disks_and_never_the_services_account(self):
+        for item in ('/etc/passwd', '/home', '/home/../etc', '/home/wsadmin', '/home/wsadmin/.ssh', 'home/anna',
+                     '/workspace', '/home/anna/'):
+            with self.subTest(item), self.assertRaises(restore.RestoreError):
+                self.apply([item])
+
+    def test_a_link_on_the_way_is_not_followed(self):
+        outside = self.base / 'outside'
+        outside.mkdir()
+        (self.base / 'home/anna/link').symlink_to(outside)
+        self.put(self.source, 'home/anna/link/x', 'x')
+        with self.assertRaises(restore.RestoreError):
+            self.apply(['/home/anna/link/x'])
+        self.assertEqual(os.listdir(outside), [])
+
+
+class SwapTest(Tree):
+    def setUp(self):
+        super().setUp()
+        for name in ('a', 'b'):
+            self.put(self.base, f'workspace/{name}/f', 'today')
+            self.put(self.source, f'workspace/{name}/f', 'then')
+        self.items = ['/workspace/a', '/workspace/b']
+
+    def test_an_interrupted_swap_is_finished_by_the_next_call(self):
+        calls = []
+
+        def rename(a, b):
+            calls.append(1)
+            if len(calls) == 3:
+                raise KeyboardInterrupt
+            os.rename(a, b)
+        with self.assertRaises(KeyboardInterrupt):
+            restore.apply({'items': self.items, 'stamp': STAMP}, str(self.source), str(self.journal),
+                          base=str(self.base), rename=rename)
+        self.assertEqual(restore.finish(str(self.journal)), True)
+        self.assertEqual((self.read('workspace/a/f'), self.read('workspace/b/f')), ('then', 'then'))
+        self.assertEqual(self.read(f'workspace/b.before-restore-{STAMP}/f'), 'today')
+        self.assertEqual(restore.finish(str(self.journal)), False)
+
+    def test_undo_swaps_back_and_can_itself_be_undone(self):
+        self.apply(self.items)
+        self.put(self.base, 'workspace/a/f', 'worked on since')
+        restore.undo(str(self.journal))
+        self.assertEqual(self.read('workspace/a/f'), 'today')
+        self.assertEqual(self.read(f'workspace/a.before-restore-{STAMP}/f'), 'worked on since')
+        restore.undo(str(self.journal))
+        self.assertEqual(self.read('workspace/a/f'), 'worked on since')
+
+    def test_undo_of_something_that_was_not_there_before_keeps_it_aside(self):
+        self.put(self.source, 'workspace/c', 'back')
+        self.apply(['/workspace/c'])
+        restore.undo(str(self.journal))
+        self.assertFalse((self.base / 'workspace/c').exists())
+        self.assertEqual(self.read(f'workspace/c.before-restore-{STAMP}'), 'back')
+
+    def test_undo_without_a_restore_says_so(self):
+        with self.assertRaises(restore.RestoreError):
+            restore.undo(str(self.journal))
+
+
+class OwnerTest(unittest.TestCase):
+    def test_owners_follow_the_name_on_a_new_machine(self):
+        then = {'users': {'anna': 1001, 'ben': 1002}, 'groups': {'anna': 1001, 'projects': 2000}}
+        now = {'users': {'anna': 1002, 'ben': 1001}, 'groups': {'anna': 1002, 'projects': 2005}}
+        users, groups = restore.id_maps(then, now)
+        self.assertEqual(users, {1001: 1002, 1002: 1001})
+        self.assertEqual(groups, {1001: 1002, 2000: 2005})
+
+    def test_ids_inside_access_lists_follow_too(self):
+        def acl(*entries):
+            return struct.pack('<I', 2) + b''.join(struct.pack('<HHI', *e) for e in entries)
+        undefined = 0xffffffff
+        before = acl((1, 6, undefined), (2, 4, 1001), (4, 4, undefined), (8, 6, 2000), (16, 6, undefined), (32, 0, undefined))
+        after = acl((1, 6, undefined), (2, 4, 1002), (4, 4, undefined), (8, 6, 2005), (16, 6, undefined), (32, 0, undefined))
+        self.assertEqual(restore.map_acl(before, {1001: 1002}, {2000: 2005}), after)
+
+
+if __name__ == '__main__':
+    unittest.main()
