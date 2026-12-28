@@ -777,6 +777,17 @@
                   "monthly": {"type": "integer", "minimum": 0, "maximum": 1000}
                 }
               },
+              "schedule": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "what `backup --due` does from a timer; needs repository",
+                "properties": {
+                  "at": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "default": "03:00"},
+                  "max_age_days": {"type": "integer", "minimum": 1, "maximum": 365, "default": 3},
+                  "retention": {"type": "boolean", "default": false},
+                  "webhook": {"$ref": "#/$defs/secret", "description": "https address that is told when no complete point was made for too long"}
+                }
+              },
               "exclude": {
                 "type": "array",
                 "maxItems": 256,

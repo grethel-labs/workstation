@@ -178,6 +178,10 @@ class Guest:
         return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', 'dynamic', name],
                                      stdin=json.dumps(items), timeout=120))
 
+    def busy(self) -> dict:
+        """Who is being served a picture right now (provision.py busy)."""
+        return self._plain(['busy'], timeout=60)
+
     def health(self) -> dict:
         return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', 'health'], timeout=120))
 

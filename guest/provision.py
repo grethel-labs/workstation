@@ -2148,27 +2148,43 @@ def kept_copies() -> list[dict]:
     return [e for e in found if os.path.lexists(e['path'])]
 
 
-def health() -> dict:
-    out = {**gpu_report(), 'kasm': {}, 'sunshine': None, 'console': None, 'fingerprint': fingerprint(f'{TLS_DIR}/cert.pem'),
-           'addresses': addresses(run(['ip', '-j', 'addr', 'show'], check=False))}
+def kasm_sessions() -> dict[str, dict]:
+    """Each person's browser session: its port, and behind the sign-in gate the port of the session itself."""
     kasm_dir = p('/etc/workstation/kasm')
-    sessions = []
+    found = []
     for env in kasm_dir.glob('*.env') if kasm_dir.exists() else []:
         text = env.read_text()
         m = re.search(r'WS_DISPLAY=([0-9]+)', text)
         if m:
-            sessions.append((int(m.group(1)), env.stem, '-DisableBasicAuth' in text))
-    for display, name, gated in sorted(sessions):
+            found.append((int(m.group(1)), env.stem, '-DisableBasicAuth' in text))
+    out = {}
+    for display, name, gated in sorted(found):
         port = KASM_BASE_PORT + display - KASM_BASE_DISPLAY
+        out[name] = {'port': KASM_BASE_PORT, 'local_port': port + 1} if gated else {'port': port}
+    return out
+
+
+def busy() -> dict:
+    """Who is being served a picture right now: a Moonlight stream, or an open browser desktop (a scheduled
+    backup waits for both). A tab that stays open counts as well."""
+    open_in = [name for name, s in kasm_sessions().items()
+               if run(['ss', '-Htn', 'state', 'established', f'( sport = :{s.get("local_port", s["port"])} )'],
+                      check=False).strip()]
+    return {'moonlight': sunshine_busy(), 'browser': open_in}
+
+
+def health() -> dict:
+    out = {**gpu_report(), 'kasm': {}, 'sunshine': None, 'console': None, 'fingerprint': fingerprint(f'{TLS_DIR}/cert.pem'),
+           'addresses': addresses(run(['ip', '-j', 'addr', 'show'], check=False))}
+    for name, session in kasm_sessions().items():
         active = run(['systemctl', 'is-active', f'workstation-kasm@{name}.service'], check=False).strip() == 'active'
         xstartup = p(f'{home(name)}/.vnc/xstartup')
         mirror = xstartup.exists() and 'kasmxproxy' in xstartup.read_text()
-        if gated:  # behind the sign-in gate: the gate's port outside, the session inside
-            local = port + 1
-            ok = active and tcp_answers(local) and tls_answers(KASM_BASE_PORT)
-            out['kasm'][name] = {'ok': ok, 'port': KASM_BASE_PORT, 'local_port': local, **({'mirror': True} if mirror else {})}
-            continue
-        out['kasm'][name] = {'ok': active and tls_answers(port), 'port': port, **({'mirror': True} if mirror else {})}
+        if 'local_port' in session:  # behind the sign-in gate: the gate's port outside, the session inside
+            ok = active and tcp_answers(session['local_port']) and tls_answers(KASM_BASE_PORT)
+        else:
+            ok = active and tls_answers(session['port'])
+        out['kasm'][name] = {'ok': ok, **session, **({'mirror': True} if mirror else {})}
     out['volumes'] = {n: bool(run(['findmnt', '-n', '-M', vollib.VOLUMES[n][2]], check=False).strip())
                       for n in vollib.VOLUMES if p(f'/etc/workstation/volumes/{n}').exists()}
     out['console'] = run(['systemctl', 'is-active', 'lightdm.service'], check=False).strip() == 'active'
@@ -2469,6 +2485,8 @@ def main(argv: list[str]) -> int:
             result = apply(doc)
         elif cmd == 'health':
             result = health()
+        elif cmd == 'busy' and len(argv) == 2:
+            result = busy()
         elif cmd == 'mood':
             result = mood_command(json.loads(sys.stdin.read()))
         elif cmd == 'console' and 3 <= len(argv) <= 5:
@@ -2492,7 +2510,7 @@ def main(argv: list[str]) -> int:
         elif cmd == 'sunshine-forget' and len(argv) == 3:
             result = sunshine_forget(argv[2])
         else:
-            raise Invalid('usage: provision.py apply|mood|console USER|moonlight-list|health|dynamic NAME (list on stdin)|sunshine-accept NAME (PIN on stdin)|sunshine-forget NAME')
+            raise Invalid('usage: provision.py apply|mood|console USER|moonlight-list|health|busy|dynamic NAME (list on stdin)|sunshine-accept NAME (PIN on stdin)|sunshine-forget NAME')
     except (Invalid, KeyError, ValueError, TypeError) as exc:
         print(json.dumps({'error': f'invalid input: {exc}'}))
         return 2

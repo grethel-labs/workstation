@@ -128,7 +128,7 @@ class PointsTest(unittest.TestCase):
 
 
 class CliTest(unittest.TestCase):
-    def run_cli(self, *argv, data=None):
+    def run_cli(self, *argv, data=None, pve=None, guest=None):
         import tempfile
         with tempfile.NamedTemporaryFile('w', suffix='.json') as f:
             json.dump(data or config(repo()), f)
@@ -137,7 +137,7 @@ class CliTest(unittest.TestCase):
             with contextlib.redirect_stdout(out), mock.patch('workstation.backup.open_sessions') as sessions:
                 sessions.return_value = contextlib.nullcontext(FakeSession('pw', []))
                 code = cli.main([argv[0], '--config', f.name, '--format', 'json', *argv[1:]],
-                                factories=lambda cfg: (None, mock.Mock(), lambda ws: None))
+                                factories=lambda cfg: (pve, mock.Mock(), lambda ws: guest))
         return code, json.loads(out.getvalue())
 
     def setUp(self):
@@ -159,6 +159,59 @@ class CliTest(unittest.TestCase):
                 got, out = self.run_cli('backup')
             self.assertEqual((got, out['result']), (code, word))
             self.assertEqual(list(out['workstations'].values()), [{'result': result}])
+
+    def planned(self, **plan):
+        data = config(repo())
+        data.pop('host_display', None)
+        data['workstations'][0]['backup']['schedule'] = plan
+        return data
+
+    def test_due_makes_a_scheduled_point_and_says_how_it_went(self):
+        import tempfile
+        made = []
+
+        def run(*a, **kw):
+            made.append(kw)
+            return {'result': 'complete'}
+        pve_vm = mock.Mock(vm=lambda vmid: {'status': 'stopped'})
+        with tempfile.TemporaryDirectory() as state, mock.patch.object(cli, 'state_dir', lambda cfg: Path(state)), \
+                mock.patch.object(backup, 'run', run):
+            code, out = self.run_cli('backup', '--due', data=self.planned(), pve=pve_vm)
+        self.assertEqual((code, out['result']), (0, 'applied'), out)
+        self.assertEqual(made, [{'tags': ('scheduled',)}])
+        self.assertEqual(list(out['workstations'].values())[0]['backup'], 'complete')
+
+    def test_due_asks_the_running_guest_whether_someone_streams(self):
+        import tempfile
+        asked = []
+        guest = mock.Mock(busy=lambda: asked.append(1) or {'moonlight': False, 'browser': ['anna']})
+        pve_vm = mock.Mock(vm=lambda vmid: {'status': 'running'})
+        with tempfile.TemporaryDirectory() as state, mock.patch.object(cli, 'state_dir', lambda cfg: Path(state)), \
+                mock.patch.object(backup, 'run', lambda *a, **kw: {'result': 'complete'}):
+            code, out = self.run_cli('backup', '--due', data=self.planned(), pve=pve_vm, guest=guest)
+        self.assertEqual((code, len(asked)), (0, 1), out)
+        self.assertTrue(list(out['workstations'].values())[0]['while_in_use'])  # never backed up: made anyway
+
+    def test_the_desktop_the_hosts_kiosk_shows_is_no_person(self):
+        import tempfile
+        data = self.planned()
+        data['host_display'] = {'workstation': data['workstations'][0]['name'], 'connectors': ['HDMI-A-1']}
+        guest = mock.Mock(busy=lambda: {'moonlight': False, 'browser': ['anna']})
+        pve_vm = mock.Mock(vm=lambda vmid: {'status': 'running'})
+        with tempfile.TemporaryDirectory() as state, mock.patch.object(cli, 'state_dir', lambda cfg: Path(state)), \
+                mock.patch.object(backup, 'run', lambda *a, **kw: {'result': 'complete'}):
+            code, out = self.run_cli('backup', '--due', data=data, pve=pve_vm, guest=guest)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('while_in_use', list(out['workstations'].values())[0])
+
+    def test_due_without_a_schedule(self):
+        code, out = self.run_cli('backup', '--due')
+        self.assertEqual((code, out['result']), (2, 'invalid_config'))
+        self.assertIn('backup.schedule', out['error'])
+
+    def test_due_goes_with_nothing_else(self):
+        code, out = self.run_cli('backup', '--due', '--dry-run', data=self.planned())
+        self.assertEqual((code, out['result']), (2, 'invalid_config'))
 
     def test_without_a_repository(self):
         data = config(None)

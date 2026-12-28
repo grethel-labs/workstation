@@ -1,0 +1,20 @@
+[Unit]
+Description=Back up the workstations when a point is due
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# A system user without a shell and without sudo; see backup.md for how to set it up.
+User=ws-backup
+StateDirectory=workstation-backup
+StateDirectoryMode=0700
+Environment=XDG_STATE_HOME=/var/lib/workstation-backup
+ExecStart=/opt/workstation/bin/service backup --due --config /etc/workstation-backup/config.json --format json
+# The process that releases a snapshot when a run dies must outlive the run.
+KillMode=process
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes

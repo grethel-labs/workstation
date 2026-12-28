@@ -74,9 +74,11 @@ class Session:
                        'data_added': 5, 'total_bytes_processed': 100}
             return {'code': self.code, 'stdout': json.dumps(summary) + '\n', 'stderr': '',
                     **({'unreadable': self.unreadable, 'unreadable_count': len(self.unreadable)} if self.unreadable else {})}
+        if args[0] == 'stats':
+            return {'code': 0, 'stderr': '', 'stdout': '{"total_size": 4096}'}
         if args[0] == 'snapshots':
             return {'code': 0, 'stderr': '', 'stdout': json.dumps(
-                [{'short_id': 'fedcba98', 'time': 't', 'hostname': 'ws-games', 'tags': ['complete']}])}
+                [{'short_id': 'fedcba98', 'time': '2026-01-01T00:00:00Z', 'hostname': 'ws-games', 'tags': ['complete']}])}
         return {'code': 0, 'stdout': '', 'stderr': ''}
 
     def prepare_point(self, request):
@@ -139,6 +141,13 @@ class RunTest(unittest.TestCase):
         self.assertIn(['tag', '--add', 'complete', '--remove', 'pending', 'abcdef0123'], session.calls)
         self.assertLess(session.calls.index(['unlock']), session.calls.index(made))
         self.assertEqual(self.kept()['result'], 'complete')
+
+    def test_a_scheduled_run_counts_the_points_and_the_size_of_the_repository(self):
+        session = Session()
+        out = self.run_backup(session=session, tags=('scheduled',))
+        self.assertEqual((out['scheduled_points'], out['over_rules'], out['repository_bytes']), (0, 0, 4096))
+        self.assertEqual(out['point'], 'fedcba98')
+        self.assertNotIn('repository_bytes', self.run_backup(session=Session()))
 
     def test_unreadable_files_make_the_point_incomplete_and_are_named(self):
         session = Session(code=3, unreadable=['/ws/home/anna/broken'])
@@ -203,7 +212,7 @@ class RunTest(unittest.TestCase):
             self.run_backup(pve=pve, session=Session(work=work), poll=0.01)
 
     def test_points_say_whether_they_are_complete(self):
-        self.assertEqual(backup.points(self.ws, Session()), [{'id': 'fedcba98', 'time': 't', 'tags': ['complete'], 'complete': True}])
+        self.assertEqual(backup.points(self.ws, Session()), [{'id': 'fedcba98', 'time': '2026-01-01T00:00:00Z', 'tags': ['complete'], 'complete': True}])
 
     def test_a_run_that_died_is_unfinished_one_that_still_runs_is_not(self):
         seen = []

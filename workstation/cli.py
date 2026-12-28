@@ -18,7 +18,7 @@ from .proxmox import ProxmoxClient, PveError
 from .reader import ReaderError
 from .snapshot import SnapshotError
 from . import restore as restores
-from . import retention
+from . import retention, schedule
 from .ssh import HostHelper, RemoteError, SshRunner
 
 NAME = 'workstation'
@@ -114,6 +114,33 @@ def default_factories(cfg):
     return pve, host, guest
 
 
+def _due(cfg, pve, host, guest, args, base) -> int:
+    """`backup --due`: one run of the timer. One workstation that fails does not stop the next."""
+    from datetime import datetime, timezone
+    state, out, failed = state_dir(cfg), {}, []
+    for ws in cfg.workstations:
+        def busy(ws=ws) -> bool:
+            st = pve.vm(ws.vmid)
+            if not (st and st.get('status') == 'running'):
+                return False
+            now = guest(ws).busy()
+            # the kiosk of the host shows its desktop all the time: that is no person waiting for the picture
+            kiosk = cfg.host_display is not None and cfg.host_display.workstation == ws.name
+            return bool(now.get('moonlight') or (now.get('browser') and not kiosk))
+        done = schedule.tick(
+            ws, state, now=datetime.now(timezone.utc), busy=busy, post=schedule.post,
+            backup=lambda ws=ws: backups.run(cfg, pve, host, ws, guest(ws), state, tags=('scheduled',)),
+            retention=lambda ws=ws: retention.run(cfg, pve, ws, state, apply=True),
+            check=lambda ws=ws: retention.check(cfg, pve, ws, state))
+        if 'retention' in done:  # the list of points is long; what a timer's log needs is how many went
+            done['retention'] = {k: v for k, v in done['retention'].items() if k in ('removed', 'refused')}
+        out[ws.name] = done
+        failed += [f'{ws.name}: {text}' for text in done['failed']]
+    emit({**base, 'result': 'failed' if failed else 'applied', 'workstations': out,
+          **({'problems': failed, 'error': '; '.join(failed)} if failed else {})}, args.format)
+    return FAILED if failed else OK
+
+
 def main(argv: list[str] | None = None, factories=None) -> int:
     parser = argparse.ArgumentParser(prog='service')
     parser.add_argument('operation', choices=OPERATIONS)
@@ -136,6 +163,8 @@ def main(argv: list[str] | None = None, factories=None) -> int:
     parser.add_argument('--undo', action='store_true', help='restore: swap the last restore back')
     parser.add_argument('--scheduled', action='store_true',
                         help='backup: this point comes from a schedule, so retention may remove it later')
+    parser.add_argument('--due', action='store_true',
+                        help='backup: what a timer runs: make a scheduled point if one is due (backup.schedule)')
     parser.add_argument('--without-safety-point', action='store_true',
                         help="restore even when no point of today's state can be made (the old folders stay either way)")
     parser.add_argument('--force', action='store_true', help='console: switch even while the holder streams with Moonlight')
@@ -173,6 +202,9 @@ def main(argv: list[str] | None = None, factories=None) -> int:
         return OK
     create = args.operation == 'backup' and args.create_repository and not args.dry_run
     make = args.operation == 'backup' and not args.dry_run and not create
+    if args.due and (not make or args.scheduled):
+        emit({**base, 'result': 'invalid_config', 'error': '--due goes with backup alone'}, args.format)
+        return INVALID
     if args.operation == 'restore':
         missing = ('--only NAME' if not args.only else
                    '' if args.undo else
@@ -190,6 +222,11 @@ def main(argv: list[str] | None = None, factories=None) -> int:
         cfg = replace(cfg, workstations=[ws for ws in cfg.workstations if ws.repository])
         if not cfg.workstations:
             emit({**base, 'result': 'invalid_config', 'error': 'no workstation has backup.repository'}, args.format)
+            return INVALID
+    if args.due:
+        cfg = replace(cfg, workstations=[ws for ws in cfg.workstations if ws.backup_schedule])
+        if not cfg.workstations:
+            emit({**base, 'result': 'invalid_config', 'error': 'no workstation has backup.schedule'}, args.format)
             return INVALID
     if args.operation == 'mood':
         from .config import palette
@@ -290,6 +327,8 @@ def main(argv: list[str] | None = None, factories=None) -> int:
             if host is None:
                 emit({**base, 'result': 'invalid_config', 'error': 'backup needs proxmox.host_channel'}, args.format)
                 return INVALID
+            if args.due:
+                return _due(cfg, pve, host, guest, args, base)
             out, failed = {}, []
             for ws in cfg.workstations:
                 try:
