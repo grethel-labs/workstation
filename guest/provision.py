@@ -1593,7 +1593,7 @@ def install_lib() -> bool:
     """Copy the session programs the guest runs (launcher, mood, ambilight, CEC) to a root-owned place."""
     here = Path(__file__).resolve().parent
     changed = False
-    for name, mode in (('provision.py', 0o644), ('bundles.py', 0o644), ('apps.py', 0o644), ('volumes.py', 0o644), ('library.py', 0o644),
+    for name, mode in (('provision.py', 0o644), ('bundles.py', 0o644), ('apps.py', 0o644), ('volumes.py', 0o644), ('library.py', 0o644), ('routes.py', 0o755),
                        ('console_watch.py', 0o755), ('desktop_watch.py', 0o755), ('restarts.py', 0o755),
                        ('phone_format.py', 0o755), ('phone_watch.py', 0o644), ('tvhome.py', 0o755), ('mood.py', 0o644), ('moods.json', 0o644), ('ambilight.py', 0o755),
                        ('retro_desktop.py', 0o755), ('dock.py', 0o755), ('phone_home.py', 0o755), ('tvcec.py', 0o755), ('tvhome/index.html', 0o644)):
@@ -2182,6 +2182,30 @@ def setup_firewall(doc: dict, sessions: list[dict], sunshine: bool) -> None:
         p(EGRESS_KEPT).unlink(missing_ok=True)
 
 
+ROUTES_HOOKS = [f'/etc/networkd-dispatcher/{state}.d/50-workstation-routes'
+                for state in ('routable', 'degraded', 'configured')]
+# networkd would otherwise drop the rules below as not its own whenever it is restarted
+NETWORKD_KEEP = '/etc/systemd/networkd.conf.d/50-workstation.conf'
+
+
+def setup_routes(doc: dict) -> None:
+    """Several network cards: each answers for itself (routes.py), again whenever a card gets its address."""
+    command = ['python3', '-B', f'{LIB}/routes.py']
+    if doc.get('reverse_path_filter'):
+        install_lib()
+        if write(NETWORKD_KEEP, '# Written by the workstation service (routes.py).\n[Network]\n'
+                                'ManageForeignRoutes=no\nManageForeignRoutingPolicyRules=no\n'):
+            run(['systemctl', 'restart', 'systemd-networkd.service'])
+        for hook in ROUTES_HOOKS:
+            write(hook, f'#!/bin/sh\n# Written by the workstation service.\nexec python3 -B {LIB}/routes.py\n', 0o755)
+        run(command)
+    elif p(NETWORKD_KEEP).exists():
+        run([*command, 'clear'])
+        for path in (*ROUTES_HOOKS, NETWORKD_KEEP):
+            p(path).unlink(missing_ok=True)
+        run(['systemctl', 'restart', 'systemd-networkd.service'])
+
+
 def gpu_report() -> dict:
     if DRYRUN:
         return {'renderer': None, 'vulkan': None}
@@ -2228,6 +2252,7 @@ def apply(doc: dict) -> dict:
     sessions = setup_browser(users, doc, cert, tls_changed)
     setup_gate(doc, sessions, cert, tls_changed)
     setup_usbip(doc)
+    setup_routes(doc)
     setup_firewall(doc, sessions, sunshine)
     setup_restarts(doc)
     if doc.get('mood') is not None:

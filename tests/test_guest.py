@@ -821,6 +821,28 @@ class ProvisionDryRun(unittest.TestCase):
             self.assertNotIn('prerouting', nft)
             self.assertNotIn('fib', nft)
 
+    HOOK = '/etc/networkd-dispatcher/routable.d/50-workstation-routes'
+
+    def test_several_interfaces_answer_through_the_card_asked(self):
+        self.run_provision(document(reverse_path_filter=True))
+        for state in ('routable', 'degraded', 'configured'):
+            self.assertIn('/usr/local/lib/workstation/routes.py',
+                          self.read(f'/etc/networkd-dispatcher/{state}.d/50-workstation-routes'))
+        self.assertIn('ManageForeignRoutingPolicyRules=no', self.read('/etc/systemd/networkd.conf.d/50-workstation.conf'))
+        self.assertIn(['python3', '-B', '/usr/local/lib/workstation/routes.py'],
+                      [c['argv'] for c in self.commands()])
+
+    def test_one_interface_gets_no_routing_rules_and_loses_earlier_ones(self):
+        self.run_provision(document())
+        self.assertFalse(self.exists(self.HOOK))
+        self.assertFalse([c for c in self.commands() if 'routes.py' in ' '.join(c['argv'])])
+        self.run_provision(document(reverse_path_filter=True))
+        self.run_provision(document())
+        self.assertFalse(self.exists(self.HOOK))
+        self.assertFalse(self.exists('/etc/systemd/networkd.conf.d/50-workstation.conf'))
+        self.assertIn(['python3', '-B', '/usr/local/lib/workstation/routes.py', 'clear'],
+                      [c['argv'] for c in self.commands()])
+
     def test_several_interfaces_reverse_path_check(self):
         self.run_provision(document(reverse_path_filter=True, usb_remote='usbip'))
         nft = self.read('/etc/nftables.conf')
