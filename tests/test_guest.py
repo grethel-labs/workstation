@@ -1195,7 +1195,7 @@ class OneDesktopModuleTest(unittest.TestCase):
             asked.append(argv[-1])
             return 'ESTAB 0 0 10.0.0.2:8446 10.0.0.9:50000' if '8446' in argv[-1] else ''
         with mock.patch.object(self.mod, 'kasm_sessions', lambda: sessions['kasm']), \
-                mock.patch.object(self.mod, 'run', run), mock.patch.object(self.mod, 'sunshine_busy', lambda: False):
+                mock.patch.object(self.mod, 'run', run), mock.patch.object(self.mod, 'sunshine_busy', lambda strict=False: False):
             self.assertEqual(self.mod.busy(), {'moonlight': False, 'browser': ['ben']})
         self.assertEqual(asked, ['( sport = :8444 )', '( sport = :8446 )'])
 

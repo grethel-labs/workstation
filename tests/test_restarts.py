@@ -112,6 +112,74 @@ class Choose(unittest.TestCase):
         self.assertEqual(self.choose(old, now=DAY, unused=lambda unit: False, force_days=7), [])
 
 
+class Console(unittest.TestCase):
+    """The console is unused only when it is certain who sits there and what they have open."""
+    SESSIONS = {'8': 'Name=anna\nSeat=seat0\nClass=user\nState=active\n',
+                '9': 'Name=ben\nSeat=\nClass=user\nState=active\n',
+                'c1': 'Name=lightdm\nSeat=seat0\nClass=greeter\nState=online\n',
+                '7': 'Name=carl\nSeat=seat0\nClass=user\nState=closing\n'}
+
+    def loginctl(self, broken=None):
+        def run(argv):
+            if argv[1] == broken:
+                return None
+            if argv[1] == 'list-sessions':
+                return ''.join(f'{i} 1000 x\n' for i in self.SESSIONS)
+            return self.SESSIONS[argv[2]]
+        return run
+
+    def test_the_people_logged_in_at_the_screen(self):
+        self.assertEqual(restarts.seat_people(self.loginctl()), ['anna'])
+
+    def test_who_is_there_stays_unknown_when_loginctl_fails(self):
+        for command in ('list-sessions', 'show-session'):
+            self.assertIsNone(restarts.seat_people(self.loginctl(broken=command)))
+
+    def test_only_the_sign_in_screen_is_a_console_nobody_uses(self):
+        self.assertEqual(restarts.console_sessions([], lambda name: [], {}), ([], True))
+
+    def test_a_person_whose_desktop_cannot_be_looked_at_is_not_nobody(self):
+        browser_only = [{'DISPLAY': ':10.0'}]
+        for envs in ([], browser_only):  # another desktop than Xfce, or only their browser desktop found
+            self.assertFalse(restarts.console_sessions(['anna'], lambda name: envs, {'anna': ':10'})[1])
+        self.assertFalse(restarts.console_sessions(None, lambda name: [], {})[1])
+
+    def test_the_console_desktop_of_the_person_there_is_looked_at(self):
+        envs = [{'DISPLAY': ':10.0'}, {'DISPLAY': ':0.0'}]
+        self.assertEqual(restarts.console_sessions(['anna'], lambda name: envs, {'anna': ':10'}),
+                         ([('anna', {'DISPLAY': ':0.0'})], True))
+
+
+class Busy(unittest.TestCase):
+    def test_nothing_is_restarted_when_it_cannot_be_told_who_is_connected(self):
+        def fails():
+            raise RuntimeError('ss failed')
+        for ask in (fails, lambda: {'moonlight': False}, lambda: {}):
+            busy = restarts.connected(ask)
+            self.assertIsNone(busy)
+            old = {restarts.GATE: {'since': '2026-01-01T00:00:00+00:00', 'security': True}}
+            night = datetime(2026, 12, 28, 3, tzinfo=timezone.utc)
+            self.assertEqual(restarts.choose(old, now=night, busy=busy, unused=lambda u: True, force_days=1), [])
+
+    def test_asked_strictly_a_failing_look_is_an_error_not_nobody(self):
+        import provision
+        with mock.patch.object(provision, 'kasm_sessions', return_value={'anna': {'port': 8443}}), \
+                mock.patch.object(provision, 'sunshine_busy', return_value=False), \
+                mock.patch.object(provision, 'DRYRUN', False), \
+                mock.patch.object(provision.subprocess, 'run',
+                                  return_value=mock.Mock(returncode=1, stdout='', stderr='no')):
+            self.assertRaises(RuntimeError, provision.busy, strict=True)
+        with mock.patch.object(provision, 'DRYRUN', False), \
+                mock.patch.object(provision.urllib.request, 'urlopen', side_effect=OSError('timeout')), \
+                mock.patch.object(provision, 'run', return_value='4711\n'):
+            self.assertRaises(RuntimeError, provision.sunshine_busy, strict=True)
+            self.assertFalse(provision.sunshine_busy())
+        with mock.patch.object(provision, 'DRYRUN', False), \
+                mock.patch.object(provision.urllib.request, 'urlopen', side_effect=OSError('refused')), \
+                mock.patch.object(provision, 'run', return_value=''):
+            self.assertFalse(provision.sunshine_busy(strict=True))  # Sunshine is not running: nobody streams
+
+
 class Unused(unittest.TestCase):
     def xprop(self, *types, fail=False):
         def run(argv):

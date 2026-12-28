@@ -1197,14 +1197,17 @@ CONSOLE_LOCK = '/run/workstation-console.lock'
 SERVERINFO = 'http://127.0.0.1:47989/serverinfo'
 
 
-def sunshine_busy() -> bool:
-    """True while someone streams the console with Moonlight (Sunshine reports it in /serverinfo)."""
+def sunshine_busy(strict: bool = False) -> bool:
+    """True while someone streams the console with Moonlight (Sunshine reports it in /serverinfo). strict: a
+    Sunshine that runs but does not answer is an error instead of "nobody"."""
     if DRYRUN:
         return p('/run/workstation-sunshine-busy').exists()
     try:
         with urllib.request.urlopen(SERVERINFO, timeout=3) as resp:
             text = resp.read().decode('utf-8', 'replace')
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        if strict and run(['pgrep', '-x', 'sunshine'], check=False).strip():
+            raise RuntimeError(f'Sunshine runs but does not answer: {exc}') from None
         return False  # Sunshine is down: nobody streams
     m = re.search(r'<state>(\w+)</state>', text)
     return bool(m and m.group(1) == 'SUNSHINE_SERVER_BUSY')
@@ -2299,13 +2302,13 @@ def kasm_sessions() -> dict[str, dict]:
     return out
 
 
-def busy() -> dict:
+def busy(strict: bool = False) -> dict:
     """Who is being served a picture right now: a Moonlight stream, or an open browser desktop (a scheduled
-    backup waits for both). A tab that stays open counts as well."""
+    backup waits for both). A tab that stays open counts as well. strict: what cannot be told is an error."""
     open_in = [name for name, s in kasm_sessions().items()
                if run(['ss', '-Htn', 'state', 'established', f'( sport = :{s.get("local_port", s["port"])} )'],
-                      check=False).strip()]
-    return {'moonlight': sunshine_busy(), 'browser': open_in}
+                      check=strict).strip()]
+    return {'moonlight': sunshine_busy(strict), 'browser': open_in}
 
 
 def health() -> dict:

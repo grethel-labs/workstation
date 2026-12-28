@@ -47,9 +47,9 @@ def note(state: dict, units: list[str], now: datetime, security: bool) -> dict:
                 'security': bool(security or state.get(u, {}).get('security'))} for u in units}
 
 
-def choose(state: dict, *, now: datetime, busy: dict, unused, force_days: int) -> list[str]:
+def choose(state: dict, *, now: datetime, busy: dict | None, unused, force_days: int) -> list[str]:
     """What may be restarted now; unused(unit) says that nothing is open in a desktop."""
-    if now.hour not in NIGHT:
+    if now.hour not in NIGHT or busy is None:
         return []
     nobody = not busy['moonlight'] and not busy['browser']
     out = []
@@ -78,6 +78,44 @@ def nothing_open(run) -> bool:
         if kind is None or not re.search(r'_NET_WM_WINDOW_TYPE_(DESKTOP|DOCK|NOTIFICATION)\b', kind):
             return False
     return True
+
+
+def seat_people(run) -> list[str] | None:
+    """Who is logged in at the screen (seat0); None when that cannot be told. run(argv) is loginctl's output."""
+    listed_sessions = run(['loginctl', 'list-sessions', '--no-legend'])
+    if listed_sessions is None:
+        return None
+    people = []
+    for line in listed_sessions.splitlines():
+        shown = run(['loginctl', 'show-session', line.split()[0], '-p', 'Name', '-p', 'Seat', '-p', 'Class',
+                     '-p', 'State'])
+        if shown is None:
+            return None
+        s = dict(item.split('=', 1) for item in shown.splitlines() if '=' in item)
+        if s.get('Seat') == 'seat0' and s.get('Class', '').startswith('user') and s.get('State') != 'closing':
+            people.append(s['Name'])
+    return list(dict.fromkeys(people))
+
+
+def console_sessions(people: list[str] | None, envs_of, shown: dict) -> tuple[list[tuple[str, dict]], bool]:
+    """The console desktops of the people at the screen, and whether every one of them was found."""
+    if people is None:
+        return [], False
+    found, known = [], True
+    for name in people:
+        own = [(name, e) for e in envs_of(name) if e.get('DISPLAY', '').split('.')[0] not in ('', *shown.values())]
+        found += own
+        known = known and bool(own)
+    return found, known
+
+
+def connected(ask) -> dict | None:
+    """Who is being served a picture (provision.busy); None when that cannot be told."""
+    try:
+        busy = ask()
+        return busy if isinstance(busy['moonlight'], bool) and isinstance(busy['browser'], list) else None
+    except Exception:  # whatever went wrong: not knowing is never "nobody"
+        return None
 
 
 def security_upgrade(history: str, since: datetime, policy) -> bool:
@@ -129,15 +167,20 @@ def _displays(folder: Path = Path('/etc/workstation/kasm')) -> dict[str, str]:
     return {name: f':{m.group(1)}' for name, m in found.items() if m}
 
 
+def _loginctl(argv: list[str]) -> str | None:
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
+    return done.stdout if done.returncode == 0 else None
+
+
 def _sessions(unit: str) -> tuple[list[tuple[str, dict]], bool]:
     """([(user, environment)] of the desktops a unit holds, whether that could be told)."""
     import provision
     kasm, shown = KASM_RE.fullmatch(unit), _displays()
-    name = kasm.group(1) if kasm else provision.console_holder()
-    found = [(name, e) for e in (provision.session_envs(name) if name else [])
-             if (e.get('DISPLAY', '').split('.')[0] == shown.get(name) if kasm
-                 else e.get('DISPLAY', '').split('.')[0] not in shown.values())]
-    return found, bool(found) if kasm else True  # no session on the console: only the sign-in screen
+    if not kasm:
+        return console_sessions(seat_people(_loginctl), provision.session_envs, shown)
+    name = kasm.group(1)
+    found = [(name, e) for e in provision.session_envs(name) if e.get('DISPLAY', '').split('.')[0] == shown.get(name)]
+    return found, bool(found)
 
 
 def _unused(unit: str) -> bool:
@@ -199,7 +242,7 @@ def main(argv: list[str]) -> int:
     STATE.parent.mkdir(parents=True, exist_ok=True)
     state = look(_load(STATE), now)
     chosen = list(state) if argv == ['now'] else choose(
-        state, now=now, busy=provision.busy(), unused=_unused, force_days=int(_load(SETTINGS).get('force_days', 0)))
+        state, now=now, busy=connected(lambda: provision.busy(strict=True)), unused=_unused, force_days=int(_load(SETTINGS).get('force_days', 0)))
     failed = [u for u in chosen if subprocess.run(['systemctl', 'try-restart', u], check=False).returncode != 0]
     state = {u: e for u, e in state.items() if u not in chosen or u in failed}
     STATE.write_text(json.dumps(state))
