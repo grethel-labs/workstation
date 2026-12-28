@@ -8,7 +8,7 @@ import contextlib
 import re
 import sys
 
-from . import watch
+from . import stop, watch
 from .config import Config, Workstation
 from .proxmox import PveError
 from .ssh import RemoteError
@@ -93,14 +93,15 @@ def disks(cfg: Config, pve, host, ws: Workstation, session, guest, watcher=watch
             session.mount_snapshots(attached)
             yield {'snapshot': name, 'frozen': frozen, 'disks': attached}
         finally:
-            with contextlib.suppress(RemoteError):  # stopping the reader unmounts whatever stays
-                session.unmount()
-            reader_vmid = cfg.backup_reader.vmid
-            if (pve.vm(reader_vmid) or {}).get('status') == 'running':
-                pve.shutdown(reader_vmid)  # the helper takes disks only from a stopped reader
-            host.snap_detach(reader_vmid)
-            if name in names(pve, vmid):
-                pve.delete_snapshot(vmid, name)
+            with stop.finishing():
+                with contextlib.suppress(RemoteError):  # stopping the reader unmounts whatever stays
+                    session.unmount()
+                reader_vmid = cfg.backup_reader.vmid
+                if (pve.vm(reader_vmid) or {}).get('status') == 'running':
+                    pve.shutdown(reader_vmid)  # the helper takes disks only from a stopped reader
+                host.snap_detach(reader_vmid)
+                if name in names(pve, vmid):
+                    pve.delete_snapshot(vmid, name)
     finally:
         if not _locked(pve, vmid) and name not in names(pve, vmid):  # else the watcher finishes the work
             watching.done()

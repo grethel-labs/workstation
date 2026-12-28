@@ -5,6 +5,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from workstation import stop  # noqa: E402
 from workstation.cli import main  # noqa: E402
 
+
+stop.listen()  # SIGTERM lets the run give back what it holds
 sys.exit(main())
