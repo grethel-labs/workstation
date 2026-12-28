@@ -17,8 +17,8 @@ case (status · health)
   :VMs, GPU, sessions, kiosk\nhealth: exit 1 when unhealthy;
 case (destroy --yes)
   :kiosk off, VM and disks removed;
-case (backup · points · restore)
-  :points in the repository\nrestore keeps what is there;
+case (backup · points · restore · retention · check)
+  :points in the repository\nrestore keeps what is there\nretention removes only with --yes;
 case (upgrade)
   :not_implemented\nexit 3;
   stop

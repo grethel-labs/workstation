@@ -4,6 +4,7 @@ import contextlib
 import fcntl
 import io
 import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -243,6 +244,47 @@ class HostileTreeTest(Tree):
         docs = self.base / 'home/anna/docs'
         self.assertEqual(sorted(p.read_text() for p in docs.iterdir()), ['then', 'today', 'written meanwhile'])
         self.assertEqual(self.read('home/anna/docs/shadow'), 'then')
+
+
+class SignOutAndKeptTest(Tree):
+    def setUp(self):
+        super().setUp()
+        self.put(self.base, 'workspace/a/f', 'today')
+        self.put(self.source, 'workspace/a/f', 'then')
+
+    def test_signed_out_only_when_the_copy_is_there_and_right_before_the_swap(self):
+        seen = []
+
+        def sign_out(paths):
+            box = next((self.base / 'workspace').glob('.ws-restore-*'))
+            seen.append((paths, self.read('workspace/a/f'), (box / '0/f').read_text()))
+        restore.apply({'items': ['/workspace/a'], 'stamp': STAMP}, str(self.source), str(self.journal),
+                      base=str(self.base), sign_out=sign_out)
+        self.assertEqual(seen, [([f'{self.base}/workspace/a'], 'today', 'then')])
+
+    def test_nobody_is_signed_out_when_nothing_is_replaced_or_the_copy_fails(self):
+        seen = []
+
+        def fail(source, target):
+            raise OSError('no')
+        with self.assertRaises(OSError):
+            restore.apply({'items': ['/workspace/a'], 'stamp': STAMP}, str(self.source), str(self.journal),
+                          base=str(self.base), copy=fail, sign_out=seen.append)
+        restore.apply({'items': ['/workspace/a'], 'stamp': STAMP, 'beside': True}, str(self.source), str(self.journal),
+                      base=str(self.base), sign_out=seen.append)
+        self.assertEqual(seen, [])
+
+    def test_what_is_kept_beside_is_noted_with_its_size_and_follows_an_undo(self):
+        self.put(self.base, 'workspace/a/big', 'x' * 100_000)
+        self.apply(['/workspace/a'])
+        aside = f'{self.base}/workspace/a.before-restore-{STAMP}'
+        first = restore.kept(str(self.journal))
+        self.assertEqual([e['path'] for e in first], [aside])
+        self.assertGreater(first[0]['bytes'], 100_000)
+        restore.undo(str(self.journal), sign_out=lambda paths: None)
+        self.assertLess(restore.kept(str(self.journal))[0]['bytes'], 100_000)
+        shutil.rmtree(aside)
+        self.assertEqual(restore.kept(str(self.journal)), [])
 
 
 class OneAtATimeTest(unittest.TestCase):

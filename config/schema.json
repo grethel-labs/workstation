@@ -767,6 +767,16 @@
             "additionalProperties": false,
             "description": "backups: paths below /home, /workspace or /library, and where backups go",
             "properties": {
+              "retention": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "how many days, weeks and months with scheduled points keep one (default 7, 4, 6)",
+                "properties": {
+                  "daily": {"type": "integer", "minimum": 0, "maximum": 1000},
+                  "weekly": {"type": "integer", "minimum": 0, "maximum": 1000},
+                  "monthly": {"type": "integer", "minimum": 0, "maximum": 1000}
+                }
+              },
               "exclude": {
                 "type": "array",
                 "maxItems": 256,

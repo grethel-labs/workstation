@@ -267,6 +267,7 @@ class Workstation:
     backup_always: list[str] = field(default_factory=list)  # paths that are backed up whatever the rules say
     workspace: Workspace | None = None
     repository: 'Repository | None' = None  # where backups of this workstation go
+    backup_retention: dict = field(default_factory=lambda: {'daily': 7, 'weekly': 4, 'monthly': 6})
 
     @property
     def holder_vmid(self) -> int:
@@ -741,7 +742,7 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
     if 'library' in volumes and 'shared' in {u.name for u in users}:
         raise ConfigError(f'{w}.users: the name shared is the shared folder of the library volume')
     apps = [_app_secrets(a, f'{w}.apps') for a in apps]
-    backup = _obj(d.get('backup', {}), f'{w}.backup', set(), {'exclude', 'always', 'repository'})
+    backup = _obj(d.get('backup', {}), f'{w}.backup', set(), {'exclude', 'always', 'repository', 'retention'})
     return Workstation(
         name=_str(d['name'], f'{w}.name', NAME_RE),
         vmid=_int(d['vmid'], f'{w}.vmid', 100, 999999999 - HOLDER_OFFSET),
@@ -773,6 +774,7 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
         backup_exclude=_data_paths(backup.get('exclude', []), f'{w}.backup.exclude'),
         backup_always=_data_paths(backup.get('always', []), f'{w}.backup.always'),
         repository=_repository(backup['repository'], f'{w}.backup.repository', d['name']) if 'repository' in backup else None,
+        backup_retention=_retention(backup.get('retention', {}), f'{w}.backup.retention'),
     )
 
 
@@ -799,6 +801,14 @@ REPOSITORY_URLS = {  # no user name with a password, no spaces, nothing that sta
 REPOSITORY_ENV = ('AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_DEFAULT_REGION',
                   'RESTIC_REST_USERNAME', 'RESTIC_REST_PASSWORD')
 KNOWN_HOST_RE = re.compile(r'[A-Za-z0-9.\[\]:_-]+ (ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]{3}) [A-Za-z0-9+/=]+')
+
+
+def _retention(value: Any, where: str) -> dict:
+    keep = _obj(value, where, set(), {'daily', 'weekly', 'monthly'})
+    out = {'daily': 7, 'weekly': 4, 'monthly': 6, **keep}
+    if not all(type(n) is int and 0 <= n <= 1000 for n in out.values()):
+        raise ConfigError(f'{where}: daily, weekly and monthly are whole numbers from 0 to 1000')
+    return out
 
 
 def _repository(value: Any, where: str, name: str) -> Repository:

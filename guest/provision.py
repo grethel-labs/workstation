@@ -2138,6 +2138,16 @@ def addresses(ip_json: str) -> dict:
     return out
 
 
+def kept_copies() -> list[dict]:
+    """What restores left beside and is still there, with the size they measured (guest/restore.py writes it).
+    Read here: the installed copies of this program come without the restore program."""
+    try:
+        found = json.loads(p('/var/lib/workstation/restore/kept.json').read_text())['kept']
+    except (OSError, ValueError, KeyError):
+        return []
+    return [e for e in found if os.path.lexists(e['path'])]
+
+
 def health() -> dict:
     out = {**gpu_report(), 'kasm': {}, 'sunshine': None, 'console': None, 'fingerprint': fingerprint(f'{TLS_DIR}/cert.pem'),
            'addresses': addresses(run(['ip', '-j', 'addr', 'show'], check=False))}
@@ -2166,6 +2176,8 @@ def health() -> dict:
         out['mood'] = json.loads(p(moodlib.MOOD_FILE).read_text()).get('id')
     except (OSError, ValueError):
         out['mood'] = None
+    if copies := kept_copies():
+        out['old_copies'] = copies  # what restores left beside; they use room until a person deletes them
     conf_text = p('/etc/lightdm/lightdm.conf.d/50-workstation.conf').read_text() if p('/etc/lightdm/lightdm.conf.d/50-workstation.conf').exists() else ''
     if f'autologin-session={TV_SESSION}' in conf_text:
         try:

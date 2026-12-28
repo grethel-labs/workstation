@@ -1,7 +1,8 @@
 # Backups
 
 `bin/service backup` makes a backup point of the data disks ([design](superpowers/specs/2026-12-26-storage-and-backup-design.md)).
-`bin/service restore` puts a point back ([below](#restore)). No point is removed yet, so the repository only grows.
+`bin/service restore` puts a point back ([below](#restore)). Old points go only when
+`bin/service retention --yes` is run ([below](#which-points-stay)).
 
 ## What a backup takes: `backup --dry-run`
 
@@ -156,8 +157,8 @@ bin/service backup --config PATH [--only NAME] [--format json]
 A point is **complete** only when `restic` read every file and its count agrees with the snapshot. It is tagged
 `pending` while it is written, then `complete` or `incomplete`; `points` says `"complete": true` or `false`, and a
 run that dies leaves no complete point. `health` names a last run that failed or was incomplete, with the time of
-the last complete one, as far as this caller's state directory knows; a run that died is named as not finished. No point is ever removed: there is no
-retention yet, so the repository only grows.
+the last complete one, as far as this caller's state directory knows; a run that died is named as not finished. A
+backup run never removes a point.
 
 **The thin pool** of the host must have room, data and metadata: above 85 % no snapshot is taken, and a pool that
 passes 90 % during a run ends the run and releases the snapshot. A full pool would halt every VM on the host.
@@ -195,16 +196,17 @@ bin/service restore --config PATH --only NAME --undo
 | `path:/home/NAME/...` | one file or folder below `/home/NAME`, `/workspace` or `/library/NAME` |
 
 `--point` is `latest` (default), a day (`YYYY-MM-DD`, the newest complete point of that day) or a point id from
-`points`. The VM must be running; on a new or emptied machine, run `apply` first.
+`points` (an incomplete point can be asked for by id; `incomplete_point` in the answer says so). The VM must be running; on a new or emptied machine, run `apply` first.
 
 **What is there now is never overwritten or deleted.** It is renamed to `<name>.before-restore-<time>` beside the
-restored one, and stays until a person deletes it. It needs room on the disk and is part of later backups.
+restored one, and stays until a person deletes it. It needs room on the disk and is part of later backups;
+`status` and `health` list these copies with their size (`old_copies`, as measured by the restore).
 `--beside` leaves today's version alone and puts the restored one beside it as `<name>.restored-<time>`. `--undo`
 swaps the last restore back; run it again to redo it.
 
 Before anything is replaced, a point of today's state is made (tag `before-restore`; `latest` and a day never pick
 it). Without it nothing is restored, unless `--without-safety-point` is given. A person whose whole home is swapped
-is signed out first.
+is signed out after the copy is there, right before the swap.
 
 **The way of the data.** The reader restores the wanted paths onto a new disk in the host's thin pool; that disk is
 then handed to the workstation, which copies from it, checks the number and size of the files against the point,
@@ -218,6 +220,41 @@ but `all` does not bring them back, or every restore would double them; `old_cop
 
 **Limits.** A hard link between a restored file or folder and anything outside it becomes two files. What a point left out because it
 can be loaded again (models, games, images) does not come back with it; `not_in_point` in the answer names it.
+
+## Which points stay
+
+```text
+bin/service retention --config PATH [--only NAME]          # lists, changes nothing
+bin/service retention --config PATH [--only NAME] --yes    # removes what it lists and frees the space
+```
+
+A schedule makes its points with `backup --scheduled`; only those fall under the rules. A point made without it
+stays until a person removes it with `restic` (`by_hand` in the answer says how many there are and how much data
+they added when they were made).
+
+| Point | Stays |
+| --- | --- |
+| the 2 newest complete ones | always |
+| made by hand | always |
+| scheduled and complete | the newest of each of the last 7 days, 4 weeks and 6 months **that have points** |
+| scheduled and incomplete | until it is 30 days old and 2 newer complete points exist |
+| made before a restore | 30 days |
+
+The last complete point is never removed. `"backup": {"retention": {"daily": 7, "weekly": 4, "monthly": 6}}`
+changes the numbers of a workstation. Nothing is removed, and the answer says why in `refused`, when the clock of
+this machine and of the reader VM differ by more than an hour, a point lies in the future, the clock went back
+since the last run, or the last check found the repository damaged. `--yes` removes exactly the points the same
+call lists, then runs `restic prune`; a `prune` that was cut off is finished by the next call.
+
+## The check of the repository
+
+```text
+bin/service check --config PATH [--only NAME]
+```
+
+`restic check` of the structure and of one twelfth of the data: the part that was checked longest ago. Run monthly,
+every part has its turn within a year; a month left out is not lost, its part is simply next. A damaged repository
+is named by `health` and stops `retention --yes` until the failed part passes. Nothing runs by itself yet.
 
 ## The snapshot a backup reads
 

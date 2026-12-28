@@ -170,7 +170,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual(self.ws.vmid, 9480)
         self.log = []
 
-    def run_restore(self, what='user:anna', guest=None, safety=None, session=None, pve=None, **kw):
+    def run_restore(self, what='user:anna', guest=None, safety=None, session=None, pve=None, spec='latest', **kw):
         session = session or Session(self.log)
 
         @contextlib.contextmanager
@@ -186,7 +186,7 @@ class RunTest(unittest.TestCase):
                 raise safety
             return {'point': 'eeee5555'}
         return restore.run(self.cfg, pve or Pve(self.log), self.ws, guest or Guest(self.log), self.state, what=what,
-                           spec='latest', safety=make_safety, open_session=open_session, **kw)
+                           spec=spec, safety=make_safety, open_session=open_session, **kw)
 
     def test_the_order_of_a_restore(self):
         pve, guest, session = Pve(self.log), Guest(self.log), Session(self.log)
@@ -208,6 +208,13 @@ class RunTest(unittest.TestCase):
         out = self.run_restore(what='all', beside=True)
         self.assertEqual(out['old_copies_not_restored'], ['/home/anna.before-restore-20261201-000000'])
         self.assertNotIn('old_copies_not_restored', self.run_restore(what='user:anna', beside=True))
+
+    def test_an_incomplete_point_asked_for_by_name_is_said_to_be_one(self):
+        (self.state / f'backup-{self.ws.name}.json').write_text(json.dumps(
+            {'point': 'dddd4444', 'unreadable': ['/home/anna/locked'], 'unreadable_count': 1}))
+        out = self.run_restore(spec='dddd4444', beside=True)
+        self.assertEqual(out['incomplete_point']['unreadable'], ['/home/anna/locked'])
+        self.assertNotIn('incomplete_point', self.run_restore(beside=True))
 
     def test_beside_needs_no_safety_point(self):
         self.run_restore(beside=True)
