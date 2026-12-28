@@ -24,6 +24,7 @@ xa.comment=Central repository of Flatpak applications
 xa.description=Central repository of Flatpak applications
 xa.icon=https://dl.flathub.org/repo/logo.svg
 xa.homepage=https://flathub.org/
+url-is-set=true
 '''
 REF, OLD, NEW = 'app/org.x.Y/x86_64/stable', 'a' * 64, 'b' * 64
 

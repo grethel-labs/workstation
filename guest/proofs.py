@@ -396,11 +396,16 @@ def flatpak(ctx: Context, home: str) -> dict[str, Claim]:
         return {}
 
     def every_ref_published() -> bool:
-        listed = ctx.run(['flatpak', 'list', '--user', '--columns=ref,origin,active'])
+        listed = ctx.run(['flatpak', 'list', '--user', '--columns=ref,origin'])
         rows = [line.split('\t') for line in (listed or '').splitlines() if line.strip()]
+
+        def published(ref: str, origin: str) -> bool:
+            # the column of commits is cut short, and a source answers only to the whole one
+            commit = (ctx.run(['flatpak', 'info', '--user', '--show-commit', ref]) or '').strip()
+            return bool(HEX64.match(commit)) and ctx.run(
+                ['flatpak', 'remote-info', '--user', f'--commit={commit}', origin, ref]) is not None
         return bool(rows) and all(
-            len(r) == 3 and not r[0].startswith('-') and NAME.match(r[1]) and r[2] and re.fullmatch(r'[0-9a-f]{12,64}', r[2])
-            and ctx.run(['flatpak', 'remote-info', '--user', f'--commit={r[2]}', r[1], r[0]]) is not None for r in rows)
+            len(r) == 2 and not r[0].startswith('-') and NAME.match(r[1]) and published(r[0], r[1]) for r in rows)
 
     config = store + 'repo/config'
     text = (ctx.read(config, flatpaks.CONFIG_LENGTH) or b'').decode('utf-8', 'replace') if config in ctx.files else None

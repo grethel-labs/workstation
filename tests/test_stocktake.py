@@ -368,18 +368,18 @@ class Proofs(Tree):
     def test_flatpak_needs_the_remote_to_confirm_every_program(self):
         self.put('.local/share/flatpak/app/org.x.Y/x86_64/stable/' + 'd' * 64 + '/files/bin', b'p')
         self.put('.local/share/flatpak/repo/objects/o', b'o')
-        calls = []
 
-        def run(argv):
-            calls.append(argv)
-            if argv[1] == 'list':
-                return 'app/org.x.Y/x86_64/stable\tflathub\t' + 'd' * 64 + '\n'
-            return '' if 'remote-info' in argv else None
-        result = stocktake.scan({'roots': [{'path': self.home, 'kind': 'home'}]}, fetch=Web(), rules=saves.Saves([], {}), run=run)
-        self.assertEqual(len(result['excluded']), 2)
-        result = stocktake.scan({'roots': [{'path': self.home, 'kind': 'home'}]}, fetch=Web(), rules=saves.Saves([], {}),
-                                run=lambda argv: 'app/org.x.Y/x86_64/stable\tflathub\t' + 'd' * 64 + '\n' if argv[1] == 'list' else None)
-        self.assertEqual(result['excluded'], [])
+        def flatpak(published):
+            def run(argv):
+                if argv[1] == 'list':  # the column of commits is cut to 12 characters
+                    return 'org.x.Y/x86_64/stable\tflathub\t' + 'd' * 12 + '\n'
+                if argv[1] == 'info':
+                    return 'd' * 64 + '\n'
+                return '' if published and '--commit=' + 'd' * 64 in argv else None  # as the real one: 404 for 12
+            return stocktake.scan({'roots': [{'path': self.home, 'kind': 'home'}]}, fetch=Web(), rules=saves.Saves([], {}),
+                                  run=run)
+        self.assertEqual(len(flatpak(True)['excluded']), 2)
+        self.assertEqual(flatpak(False)['excluded'], [])
 
     def flatpak_store(self, config):
         self.put('.local/share/flatpak/app/org.x.Y/x86_64/stable/' + 'd' * 64 + '/files/bin', b'p')

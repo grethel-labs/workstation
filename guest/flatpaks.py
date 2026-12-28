@@ -30,7 +30,7 @@ COMMIT_RE = re.compile(r'[0-9a-f]{64}')
 CORE = {'repo_version', 'mode', 'min-free-space-size', 'xa.languages', 'xa.extra-languages'}
 REMOTE = {'url', 'gpg-verify', 'gpg-verify-summary', 'collection-id', 'xa.default-branch', 'xa.noenumerate', 'xa.nodeps',
           'xa.prio', 'xa.disable', 'xa.subset', 'xa.main-ref', 'xa.title', 'xa.comment', 'xa.description', 'xa.icon',
-          'xa.homepage'}
+          'xa.homepage', 'url-is-set'}
 REMOTE |= {f'{k}-is-set' for k in ('xa.title', 'xa.comment', 'xa.description', 'xa.icon', 'xa.homepage',
                                    'xa.default-branch')}
 SECTION_RE = re.compile(r'remote "([^"]*)"')
