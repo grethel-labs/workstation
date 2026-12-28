@@ -10,6 +10,7 @@ written down first (the journal), so an interrupted one is finished by the next 
 """
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import grp
 import json
@@ -139,19 +140,82 @@ def _read(journal: str) -> dict:
         return {}
 
 
-def finish(journal: str, rename=os.rename) -> bool:
+class _Pins:
+    """Folders held open. People of the workstation own what is in them and may move it or put a link in its place
+    while root works there: a held folder stays the one that was checked, whatever happens to its path."""
+
+    def __init__(self):
+        self.held: dict[str, int] = {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        for fd in self.held.values():
+            os.close(fd)
+
+    def folder(self, path: str) -> str:
+        """A path to the folder through its handle; no link on the way is followed."""
+        if path not in self.held:
+            fd = os.open('/', os.O_PATH | os.O_DIRECTORY)
+            try:
+                for part in filter(None, path.split('/')):
+                    step = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                    os.close(fd)
+                    fd = step
+            except FileNotFoundError:
+                os.close(fd)
+                raise
+            except OSError:
+                os.close(fd)
+                raise RestoreError(f'{path}: something on the way is not a folder') from None
+            self.held[path] = fd
+        return f'/proc/{os.getpid()}/fd/{self.held[path]}'
+
+    def private(self, path: str) -> str:
+        """folder(), and it must be a copy folder that only this process's user can enter."""
+        held = self.folder(path)
+        st = os.stat(held)
+        if st.st_uid != os.geteuid() or st.st_mode & 0o077:
+            raise RestoreError(f'{path}: not the folder this restore made')
+        return held
+
+
+def _unused(path: str) -> str:
+    """This name, or the next one nothing lies at."""
+    n, name = 1, path
+    while _lexists(name):
+        n += 1
+        name = f'{path}-{n}'
+    return name
+
+
+def finish(journal: str, rename=os.rename, held: _Pins | None = None) -> bool:
     """Carry out what the journal still lists; True when there was something to do."""
     doc = _read(journal)
     if doc.get('state') != 'swapping':
         return False
-    for e in doc['entries']:
-        if not _lexists(e['staging']):
-            continue  # this one is done
-        if e['aside'] and _lexists(e['target']):
-            rename(e['target'], e['aside'])
-        rename(e['staging'], e['target'])
-    os.sync()
-    _write(journal, {**doc, 'state': 'swapped'})
+    with contextlib.nullcontext(held) if held else _Pins() as pins:
+        for e in doc['entries']:
+            box, parent = os.path.dirname(e['staging']), os.path.dirname(e['target'])
+            try:
+                folder = pins.folder(parent)
+                staged = f'{pins.private(box)}/{os.path.basename(e["staging"])}'
+            except FileNotFoundError:
+                continue  # done, or the folder was deleted since
+            if not _lexists(staged):
+                continue  # this one is done
+            target = f'{folder}/{os.path.basename(e["target"])}'
+            if not e['aside']:
+                target = _unused(target)
+            elif _lexists(target):
+                rename(target, _unused(f'{folder}/{os.path.basename(e["aside"])}'))
+            rename(staged, target)
+        os.sync()
+        _write(journal, {**doc, 'state': 'swapped'})
+        for box in {os.path.dirname(e['staging']) for e in doc['entries']}:
+            with contextlib.suppress(OSError, RestoreError):
+                os.rmdir(f'{pins.folder(os.path.dirname(box))}/{os.path.basename(box)}')
     return True
 
 
@@ -165,7 +229,7 @@ def apply(request: dict, source: str, journal: str = JOURNAL, base: str = '', re
           accounts=_current, copy=_copy) -> dict:
     finish(journal)
     items, stamp, beside = request['items'], request['stamp'], bool(request.get('beside'))
-    entries, files, size, needed = [], 0, 0, {}
+    entries, boxes, files, size, needed = [], {}, 0, 0, {}
     for item in items:
         parts = parts_of(item)
         _plain_folders(source, parts, 'the transfer disk')
@@ -173,10 +237,12 @@ def apply(request: dict, source: str, journal: str = JOURNAL, base: str = '', re
         wanted, target = f'{source}{item}', f'{base}{item}'
         if not _lexists(wanted):
             raise RestoreError(f'{item} is not on the transfer disk')
-        entry = {'item': item, 'from': wanted, 'staging': f'{os.path.dirname(target)}/.ws-restore-{stamp}-{len(entries)}',
+        parent = os.path.dirname(target)
+        box = boxes.setdefault(parent, f'{parent}/.ws-restore-{stamp}-{len(boxes)}')
+        entry = {'item': item, 'from': wanted, 'staging': f'{box}/{len(entries)}',
                  'target': f'{target}.restored-{stamp}' if beside else target,
                  'aside': '' if beside else f'{target}.before-restore-{stamp}'}
-        if _lexists(entry['aside'] or entry['target']) or _lexists(entry['staging']):
+        if _lexists(entry['aside'] or entry['target']) or _lexists(box):
             raise RestoreError(f'{item}: a restore of this moment already lies there')
         n, b = _count(wanted)
         files, size = files + n, size + b
@@ -190,46 +256,61 @@ def apply(request: dict, source: str, journal: str = JOURNAL, base: str = '', re
         if free(f'{base}/{disk}') < b:
             raise RestoreError(f'/{disk} has no room for {b} bytes beside what is there; nothing was changed')
     users, groups = id_maps(request.get('accounts') or {}, accounts())
-    made = []
-    try:
-        for e in entries:
-            parent = os.path.dirname(e['staging'])
-            if not os.path.isdir(parent):
-                _folders(source, base, e['item'], users, groups)
-            made.append(e['staging'])
-            copy(e['from'], e['staging'])
-            _own(e['staging'], users, groups)
-    except BaseException:
-        for path in made:
-            _remove_staging(path)
-        raise
-    os.sync()
-    kept = [{k: e[k] for k in ('staging', 'target', 'aside')} for e in entries]
-    _write(journal, {'state': 'swapping', 'stamp': stamp, 'beside': beside, 'entries': kept})
-    finish(journal, rename)
+    with _Pins() as pins:
+        made = []
+        try:
+            for parent, box in boxes.items():
+                if not os.path.isdir(parent):
+                    _folders(pins, source, base, parent[len(base):], users, groups)
+                inside = f'{pins.folder(parent)}/{os.path.basename(box)}'
+                try:
+                    os.mkdir(inside, 0o700)  # only root enters it: nobody changes the copy while it is made
+                except FileExistsError:
+                    raise RestoreError(f'{box[len(base):]} is in the way') from None
+                held = pins.private(box)
+                with contextlib.suppress(OSError):
+                    os.removexattr(held, 'system.posix_acl_default')
+                made.append((inside, held))
+            for e in entries:
+                staged = f'{pins.private(os.path.dirname(e["staging"]))}/{os.path.basename(e["staging"])}'
+                copy(e['from'], staged)
+                _own(staged, users, groups)
+        except BaseException:
+            for inside, held in made:
+                _remove_copies(inside, held)
+            raise
+        os.sync()
+        kept = [{k: e[k] for k in ('staging', 'target', 'aside')} for e in entries]
+        _write(journal, {'state': 'swapping', 'stamp': stamp, 'beside': beside, 'entries': kept})
+        finish(journal, rename, pins)  # in the very folders that were checked
     shown = [e['target'][len(base):] for e in entries]
     return {'restored': list(items), 'beside': shown if beside else [],
             'replaced': [] if beside else [e['aside'][len(base):] for e in entries if _lexists(e['aside'])]}
 
 
-def _folders(source: str, base: str, item: str, users: dict, groups: dict) -> None:
+def _folders(pins: _Pins, source: str, base: str, folder: str, users: dict, groups: dict) -> None:
     """The missing folders above an item, with owner and mode as in the point."""
     path = ''
-    for part in item.split('/')[1:-1]:
-        path = f'{path}/{part}'
+    for part in folder.split('/')[1:]:
+        above, path = path, f'{path}/{part}'
         if not os.path.isdir(f'{base}{path}'):
             st = os.lstat(f'{source}{path}')
-            os.mkdir(f'{base}{path}')
-            os.chown(f'{base}{path}', users.get(st.st_uid, st.st_uid), groups.get(st.st_gid, st.st_gid))
-            os.chmod(f'{base}{path}', stat.S_IMODE(st.st_mode))
+            os.mkdir(f'{pins.folder(f"{base}{above}")}/{part}')
+            made = pins.folder(f'{base}{path}')
+            os.chown(made, users.get(st.st_uid, st.st_uid), groups.get(st.st_gid, st.st_gid))
+            os.chmod(made, stat.S_IMODE(st.st_mode))
 
 
-def _remove_staging(path: str) -> None:
-    """Only ever a copy this run made itself (.ws-restore-*)."""
-    if os.path.isdir(path) and not os.path.islink(path):
-        shutil.rmtree(path, ignore_errors=True)
-    elif _lexists(path):
-        os.unlink(path)
+def _remove_copies(inside: str, held: str) -> None:
+    """Only ever copies this run made itself, in its own folder (.ws-restore-*)."""
+    for name in os.listdir(held):
+        path = f'{held}/{name}'
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            os.unlink(path)
+    with contextlib.suppress(OSError):
+        os.rmdir(inside)
 
 
 def undo(journal: str = JOURNAL, rename=os.rename, sign_out=None) -> dict:
@@ -239,19 +320,26 @@ def undo(journal: str = JOURNAL, rename=os.rename, sign_out=None) -> dict:
         raise RestoreError('there is no restore to undo here (a restore beside today\'s version changes nothing)')
     (sign_out or _sign_out)([e['target'] for e in doc['entries']])
     back = []
-    for e in doc['entries']:
-        target, aside = e['target'], e['aside']
-        now, then = _lexists(target), _lexists(aside)
-        if now and then:
-            middle = f'{e["staging"]}-undo'
-            rename(target, middle)
-            rename(aside, target)
-            rename(middle, aside)
-        elif then:
-            rename(aside, target)
-        elif now:
-            rename(target, aside)
-        back.append(target)
+    with _Pins() as pins:
+        for n, e in enumerate(doc['entries']):
+            try:
+                folder = pins.folder(os.path.dirname(e['target']))
+            except FileNotFoundError:
+                continue
+            target, aside = (f'{folder}/{os.path.basename(e[k])}' for k in ('target', 'aside'))
+            middle = f'{folder}/.ws-restore-{doc["stamp"]}-undo-{n}'
+            if _lexists(middle) and not _lexists(aside):
+                rename(middle, aside)  # an undo that stopped half-way
+            now, then = _lexists(target), _lexists(aside)
+            if now and then:
+                rename(target, middle)
+                rename(aside, target)
+                rename(middle, aside)
+            elif then:
+                rename(aside, target)
+            elif now:
+                rename(target, aside)
+            back.append(e['target'])
     os.sync()
     return {'undone': back}
 

@@ -172,6 +172,79 @@ class HardLinkOwnerTest(Tree):
         self.assertEqual(len(calls), len(set(calls)))
 
 
+class HostileTreeTest(Tree):
+    """The folders belong to people of the workstation, who may change them while root works there."""
+
+    def setUp(self):
+        super().setUp()
+        self.outside = self.base / 'outside'
+        self.put(self.outside, 'shadow', 'secret')
+        self.put(self.base, 'home/anna/docs/shadow', 'today')
+        self.put(self.source, 'home/anna/docs/shadow', 'then')
+
+    def untouched(self):
+        self.assertEqual({p.name: p.read_text() for p in self.outside.iterdir()}, {'shadow': 'secret'})
+
+    def test_a_folder_swapped_for_a_link_while_the_copy_runs_leads_nowhere(self):
+        docs = self.base / 'home/anna/docs'
+
+        def copy(source, target):
+            os.rename(docs, self.base / 'home/anna/moved')
+            docs.symlink_to(self.outside)
+            restore._copy(source, target)
+        restore.apply({'items': ['/home/anna/docs/shadow'], 'stamp': STAMP}, str(self.source), str(self.journal),
+                      base=str(self.base), copy=copy)
+        self.untouched()
+        self.assertEqual(self.read('home/anna/moved/shadow'), 'then')  # in the folder that was checked
+        self.assertEqual(self.read(f'home/anna/moved/shadow.before-restore-{STAMP}'), 'today')
+
+    def test_a_link_waiting_where_the_copy_goes_is_refused(self):
+        (self.base / f'home/anna/docs/.ws-restore-{STAMP}-0').symlink_to(self.outside)
+        with self.assertRaises(restore.RestoreError):
+            self.apply(['/home/anna/docs/shadow'])
+        self.untouched()
+
+    def test_nobody_but_root_can_reach_the_copy_while_it_is_made(self):
+        seen = []
+
+        def copy(source, target):
+            seen.append(os.stat(os.path.dirname(target)).st_mode & 0o777)
+            restore._copy(source, target)
+        restore.apply({'items': ['/home/anna/docs/shadow'], 'stamp': STAMP}, str(self.source), str(self.journal),
+                      base=str(self.base), copy=copy)
+        self.assertEqual(seen, [0o700])
+        self.assertEqual(sorted(os.listdir(self.base / 'home/anna/docs')), ['shadow', f'shadow.before-restore-{STAMP}'])
+
+    def test_a_link_put_on_the_way_after_an_interrupted_swap_is_not_followed(self):
+        def rename(a, b):
+            raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            restore.apply({'items': ['/home/anna/docs/shadow'], 'stamp': STAMP}, str(self.source), str(self.journal),
+                          base=str(self.base), rename=rename)
+        os.rename(self.base / 'home/anna/docs', self.base / 'home/anna/moved')
+        (self.base / 'home/anna/docs').symlink_to(self.outside)
+        with self.assertRaises(restore.RestoreError):
+            restore.finish(str(self.journal))
+        self.untouched()
+
+    def test_what_appears_at_the_place_during_an_interrupted_swap_is_kept_too(self):
+        calls = []
+
+        def rename(a, b):
+            calls.append(1)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            os.rename(a, b)
+        with self.assertRaises(KeyboardInterrupt):
+            restore.apply({'items': ['/home/anna/docs/shadow'], 'stamp': STAMP}, str(self.source), str(self.journal),
+                          base=str(self.base), rename=rename)
+        self.put(self.base, 'home/anna/docs/shadow', 'written meanwhile')
+        restore.finish(str(self.journal))
+        docs = self.base / 'home/anna/docs'
+        self.assertEqual(sorted(p.read_text() for p in docs.iterdir()), ['then', 'today', 'written meanwhile'])
+        self.assertEqual(self.read('home/anna/docs/shadow'), 'then')
+
+
 class OneAtATimeTest(unittest.TestCase):
     def test_a_second_call_in_the_workstation_is_refused_while_one_runs(self):
         with tempfile.TemporaryDirectory() as tmp, open(f'{tmp}/lock', 'w') as held:
