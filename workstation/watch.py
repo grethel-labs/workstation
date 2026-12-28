@@ -80,6 +80,7 @@ def tidy(cfg: Config, pve, host, ws: Workstation, name: str, me: str) -> None:
         if status == 'running':
             pve.shutdown(vmid)
         host.snap_detach(vmid)
+        reader.drop_system(pve, vmid)
     pve.delete_snapshot(ws.vmid, name)
     syslog.syslog(f'workstation: removed the snapshot of VM {ws.vmid} that a run left behind')
 

@@ -154,7 +154,7 @@ bin/service backup --config PATH [--only NAME] [--format json]
 A point is **complete** only when `restic` read every file and its count agrees with the snapshot. It is tagged
 `pending` while it is written, then `complete` or `incomplete`; `points` says `"complete": true` or `false`, and a
 run that dies leaves no complete point. `health` names a last run that failed or was incomplete, with the time of
-the last complete one, as far as this caller's state directory knows. No point is ever removed: there is no
+the last complete one, as far as this caller's state directory knows; a run that died is named as not finished. No point is ever removed: there is no
 retention yet, so the repository only grows.
 
 **The thin pool** of the host must have room, data and metadata: above 85 % no snapshot is taken, and a pool that

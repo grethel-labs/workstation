@@ -197,6 +197,8 @@ def health_problems(cfg: Config, st: dict) -> list[str]:
         since = f'; the last complete one is from {last["last_complete"]}' if last.get('last_complete') else ''
         if last.get('result') == 'failed':
             problems.append(f'{ws.name}: the last backup failed: {last.get("error")}{since}')
+        elif last.get('result') == 'unfinished':
+            problems.append(f'{ws.name}: the last backup did not finish (started {last.get("time")}){since}')
         elif last.get('result') == 'incomplete':
             problems.append(f'{ws.name}: the last backup is incomplete ({last.get("unreadable_count", 0)} files could '
                             f'not be read){since}')

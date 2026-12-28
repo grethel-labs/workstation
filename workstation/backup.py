@@ -112,8 +112,13 @@ def _load(path: Path) -> dict:
 
 
 def last_run(state: Path, name: str) -> dict:
-    """How the last run of this workstation ended, as this caller saw it."""
-    return _load(state / f'backup-{name}.json')
+    """How the last run of this workstation ended, as this caller saw it. A run that says "running" while nothing
+    holds the reader's lock died without saying how it ended."""
+    record = _load(state / f'backup-{name}.json')
+    if record.get('result') == 'running':
+        with contextlib.suppress(BlockingIOError), reader.lock(state):
+            record['result'] = 'unfinished'
+    return record
 
 
 def pool_use(pve, storage: str) -> tuple[float, float]:
@@ -237,6 +242,7 @@ def run(cfg: Config, pve, host, ws: Workstation, guest, state: Path, open_sessio
     """Make one backup point of this workstation and keep how it went for health."""
     record = state / f'backup-{ws.name}.json'
     before = _load(record).get('last_complete')
+    _keep(record, {'result': 'running', 'time': _now(), 'last_complete': before})
     try:
         out = _run(cfg, pve, host, ws, guest, state, open_session or _open, disks, poll)
     except Exception as exc:

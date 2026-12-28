@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / 'guest'))
 
 import stocktake  # noqa: E402
 from test_backup_repo import config, repo  # noqa: E402
-from workstation import apply as ops, backup, snapshot, watch  # noqa: E402
+from workstation import apply as ops, backup, reader, snapshot, watch  # noqa: E402
 from workstation.config import parse_config  # noqa: E402
 from workstation.proxmox import PveError  # noqa: E402
 from workstation.ssh import RemoteError  # noqa: E402
@@ -205,6 +205,23 @@ class RunTest(unittest.TestCase):
     def test_points_say_whether_they_are_complete(self):
         self.assertEqual(backup.points(self.ws, Session()), [{'id': 'fedcba98', 'time': 't', 'tags': ['complete'], 'complete': True}])
 
+    def test_a_run_that_died_is_unfinished_one_that_still_runs_is_not(self):
+        seen = []
+
+        def work():
+            seen.append(self.kept()['result'])
+        self.run_backup(session=Session(work=work))
+        self.assertEqual(seen, ['running'])
+        (self.state / f'backup-{self.ws.name}.json').write_text(json.dumps({'result': 'running', 'time': 't'}))
+        self.assertEqual(backup.last_run(self.state, self.ws.name)['result'], 'unfinished')
+        with reader.lock(self.state):
+            self.assertEqual(backup.last_run(self.state, self.ws.name)['result'], 'running')
+        pve = Pve(status='stopped')
+        pve.snapshots = lambda vmid: []
+        cfg, _ = ops.scoped(self.cfg, self.ws.name)
+        st = ops.status(cfg, pve, None, None, False, state=self.state)
+        self.assertTrue([p for p in ops.health_problems(cfg, st) if 'did not finish' in p])
+
     def test_health_names_a_run_that_did_not_end_well(self):
         pve = Pve(status='stopped')
         pve.snapshots = lambda vmid: []
@@ -274,12 +291,17 @@ class TidyPve:
     def __init__(self, names, reader_status='running', description='owner me'):
         self.names, self.log = list(names), []
         self.status, self.description = reader_status, description
+        self.disks = {}
 
     def vm(self, vmid):
         return {'status': self.status}
 
     def vm_config(self, vmid):
-        return {'description': self.description, 'tags': 'ws-reader'}
+        return {'description': self.description, 'tags': 'ws-reader', **self.disks}
+
+    def set_config(self, vmid, delete):
+        self.log.append(f'delete disk {delete}')
+        self.disks.pop(delete, None)
 
     def snapshots(self, vmid):
         return [{'name': n} for n in self.names]
@@ -303,6 +325,11 @@ class TidyTest(unittest.TestCase):
 
     def test_what_a_dead_run_left_goes_at_once(self):
         self.assertEqual(self.tidy(TidyPve([NAME])), ['reader off', 'detach', f'delete {NAME}'])
+
+    def test_the_readers_system_disk_goes_as_after_every_run(self):
+        pve = TidyPve([NAME])
+        pve.disks = {'scsi0': 'local-lvm:vm-9700-disk-1'}
+        self.assertEqual(self.tidy(pve), ['reader off', 'detach', 'delete disk scsi0', f'delete {NAME}'])
 
     def test_nothing_to_do_without_its_snapshot(self):
         self.assertEqual(self.tidy(TidyPve([])), [])

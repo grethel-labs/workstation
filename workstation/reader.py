@@ -141,7 +141,7 @@ class Session:
             raise RemoteError('reader: the answer is not JSON') from None
 
 
-def _drop_system(pve, vmid: int) -> None:
+def drop_system(pve, vmid: int) -> None:
     conf = pve.vm_config(vmid)
     if 'scsi0' not in conf:
         return
@@ -168,7 +168,7 @@ def _prepare_vm(cfg: Config, pve, me: str, leftovers=None) -> str:
     if leftovers is not None:  # under the lock, with the reader off: what a killed run left attached
         leftovers()
     if status is not None:
-        _drop_system(pve, r.vmid)
+        drop_system(pve, r.vmid)
     net = f'virtio,bridge={r.bridge}' + (f',tag={r.vlan}' if r.vlan else '')
     system = f'{d.storage}:0,import-from={d.image}'
     mark = f'ws-reader-{secrets.token_hex(16)}'  # only the VM Proxmox makes now learns it
@@ -243,7 +243,7 @@ def session(cfg: Config, pve, repository: Repository, runner, state: Path, tools
         finally:
             if (pve.vm(vmid) or {}).get('status') == 'running':
                 pve.shutdown(vmid)
-            _drop_system(pve, vmid)
+            drop_system(pve, vmid)
     finally:
         held.__exit__(None, None, None)
 
