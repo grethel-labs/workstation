@@ -275,7 +275,8 @@ def _sessions_ended(d: dict) -> str:
     if 'ends' not in d:
         return ''
     said = {'lightdm.service': 'ends the session at the screen',
-            'workstation-gate.service': 'drops browser connections for a moment'}
+            'workstation-gate.service': 'drops browser connections for a moment',
+            'systemd-networkd.service': 'interrupts the network for a moment'}
     what = [said.get(u) or f'ends the browser desktop of {u.split("@", 1)[1].removesuffix(".service")}'
             for u in d['ends']]
     return f' ({", ".join(what) or "ends no running session"})'

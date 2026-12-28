@@ -71,6 +71,71 @@ class Preview(unittest.TestCase):
         self.assertIn('home volume', out['unpredictable'])
 
 
+class Ports(unittest.TestCase):
+    """A session must not start while another program still holds its port."""
+    setUp = test_guest.ProvisionDryRun.setUp
+    tearDown = test_guest.ProvisionDryRun.tearDown
+    run_provision = test_guest.ProvisionDryRun.run_provision
+    commands = test_guest.ProvisionDryRun.commands
+
+    def gated(self, **extra):
+        doc = document(**extra)
+        doc['browser']['sign_in'] = {'check': 'https://ws.example.org/outpost.goauthentik.io/auth/caddy',
+                                     'user_header': 'X-authentik-username'}
+        return doc
+
+    def order(self, before, after):
+        self.run_provision(before)
+        self.log.write_text('')
+        self.run_provision(after)
+        return [' '.join(c['argv']) for c in self.commands()]
+
+    def assert_before(self, ran, first, later):
+        self.assertIn(first, ran)
+        self.assertLess(ran.index(first), ran.index(later))
+
+    def test_sign_in_turned_on_frees_every_port_first(self):
+        ran = self.order(document(), self.gated())
+        for name in ('ben', 'carl'):
+            self.assert_before(ran, f'systemctl stop workstation-kasm@{name}.service',
+                               'systemctl restart workstation-kasm@ben.service')
+
+    def test_sign_in_turned_off_stops_the_gate_first(self):
+        ran = self.order(self.gated(), document())
+        self.assert_before(ran, 'systemctl stop workstation-gate.service',
+                           'systemctl restart workstation-kasm@ben.service')
+
+    def test_a_person_who_left_frees_the_port_before_the_next_moves_up(self):
+        users = [dict(u, browser=False) if u['name'] == 'ben' else u for u in document()['users']]
+        ran = self.order(document(), document(users=users))
+        self.assert_before(ran, 'systemctl disable --now workstation-kasm@ben.service',
+                           'systemctl restart workstation-kasm@carl.service')
+
+    def test_the_same_setup_again_stops_nothing(self):
+        for doc in (document(), self.gated()):
+            ran = self.order(doc, doc)
+            self.assertFalse([c for c in ran if c.startswith(('systemctl stop workstation-', 'systemctl disable --now workstation-kasm'))])
+
+
+class Network(unittest.TestCase):
+    """Two network cards: a changed rule restarts the guest's network, which drops connections briefly."""
+    setUp = test_guest.ProvisionDryRun.setUp
+    tearDown = test_guest.ProvisionDryRun.tearDown
+    run_provision = test_guest.ProvisionDryRun.run_provision
+    commands = test_guest.ProvisionDryRun.commands
+
+    def test_the_preview_says_when_the_guest_network_restarts(self):
+        one, two = document(), document(reverse_path_filter=True)
+        self.run_provision(one)
+        for name in ('cert.pem', 'local.pem'):
+            (self.root / 'etc/workstation/tls').mkdir(parents=True, exist_ok=True)
+            (self.root / 'etc/workstation/tls' / name).touch()
+        self.assertIn('systemd-networkd.service', self.run_provision(two, 'preview')['ends'])
+        self.run_provision(two)
+        self.assertNotIn('systemd-networkd.service', self.run_provision(two, 'preview')['ends'])
+        self.assertIn('systemd-networkd.service', self.run_provision(one, 'preview')['ends'])
+
+
 class ReadOnly(unittest.TestCase):
     def test_the_guest_runs_the_preview_on_a_read_only_system(self):
         """A write the preview forgot to guard fails there, and the answer is "cannot be predicted"."""
@@ -152,11 +217,12 @@ class Plan(unittest.TestCase):
         return {s['target']: s['text'] for s in out['steps'] if s['kind'] == 'provision'}
 
     def test_plan_names_what_ends(self):
-        self.world.previews['ws-games'] = {'ends': [SCREEN, 'workstation-kasm@ben.service', 'workstation-gate.service']}
+        self.world.previews['ws-games'] = {'ends': [SCREEN, 'workstation-kasm@ben.service', 'workstation-gate.service',
+                                                  'systemd-networkd.service']}
         self.world.previews['ws-office'] = {'ends': []}
         texts = self.texts()
         self.assertIn('ends the session at the screen, ends the browser desktop of ben, '
-                      'drops browser connections for a moment', texts['ws-games'])
+                      'drops browser connections for a moment, interrupts the network for a moment', texts['ws-games'])
         self.assertIn('(ends no running session)', texts['ws-office'])
 
     def test_plan_says_when_it_cannot_tell(self):

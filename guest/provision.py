@@ -2066,6 +2066,23 @@ def _without_pem(yaml: str) -> str:
     return ''.join(line for line in yaml.splitlines(True) if not line.lstrip().startswith(('pem_certificate:', 'pem_key:')))
 
 
+def free_ports(names: list[str], gated: bool) -> None:
+    """Before any session starts: end what still holds a port that another will take. These are the desktops of
+    people who left, the desktops that move to another port, and a gate that is no longer wanted."""
+    for env in sorted(p('/etc/workstation/kasm').glob('*.env')) if p('/etc/workstation/kasm').exists() else []:
+        if env.stem not in names:
+            run(['systemctl', 'disable', '--now', f'workstation-kasm@{env.stem}.service'], check=False)
+            if not DRYRUN and PREVIEW is None:
+                env.unlink()
+    running = kasm_sessions()
+    for i, name in enumerate(names):
+        old = running.get(name)
+        if old and old.get('local_port', old['port']) != KASM_BASE_PORT + i + (1 if gated else 0):
+            run(['systemctl', 'stop', f'workstation-kasm@{name}.service'], check=False)
+    if not gated and p('/etc/systemd/system/workstation-gate.service').exists():
+        run(['systemctl', 'stop', 'workstation-gate.service'], check=False)
+
+
 def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = False) -> list[dict]:
     """Set up a KasmVNC session per browser user; restart a session only when something it uses changed."""
     unit = KASM_UNIT
@@ -2099,6 +2116,7 @@ def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = F
         browser_users.append(dict(console, mirror=True))
     # Behind a sign-in, the gate takes the browser port and checks the person; each session then
     # listens inside the guest only and asks for no password of its own.
+    free_ports([u['name'] for u in browser_users], gated)
     for i, u in enumerate(browser_users):
         name, display = u['name'], KASM_BASE_DISPLAY + i
         port = KASM_BASE_PORT + i + (1 if gated else 0)
@@ -2126,12 +2144,6 @@ def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = F
         run(['systemctl', 'restart' if shared or changed else 'start', f'workstation-kasm@{name}.service'])
         sessions.append({'user': name, 'port': KASM_BASE_PORT if gated else port, 'local_port': port, 'display': display,
                          **({'mirror': True} if u.get('mirror') else {})})
-    keep = {u['name'] for u in browser_users}
-    for env in sorted(p('/etc/workstation/kasm').glob('*.env')) if p('/etc/workstation/kasm').exists() else []:
-        if env.stem not in keep:
-            run(['systemctl', 'disable', '--now', f'workstation-kasm@{env.stem}.service'], check=False)
-            if not DRYRUN and PREVIEW is None:
-                env.unlink()
     return sessions
 
 
@@ -2244,13 +2256,24 @@ ROUTES_HOOKS = [f'/etc/networkd-dispatcher/{state}.d/50-workstation-routes'
 NETWORKD_KEEP = '/etc/systemd/networkd.conf.d/50-workstation.conf'
 
 
+NETWORKD_CONF = ('# Written by the workstation service (routes.py).\n[Network]\n'
+                 'ManageForeignRoutes=no\nManageForeignRoutingPolicyRules=no\n')
+
+
+def network_restarts(doc: dict) -> bool:
+    """Whether setup_routes restarts the guest's network service."""
+    kept = p(NETWORKD_KEEP)
+    if doc.get('reverse_path_filter'):
+        return not kept.exists() or kept.read_text() != NETWORKD_CONF
+    return kept.exists()
+
+
 def setup_routes(doc: dict) -> None:
     """Several network cards: each answers for itself (routes.py), again whenever a card gets its address."""
     command = ['python3', '-B', f'{LIB}/routes.py']
     if doc.get('reverse_path_filter'):
         install_lib()
-        if write(NETWORKD_KEEP, '# Written by the workstation service (routes.py).\n[Network]\n'
-                                'ManageForeignRoutes=no\nManageForeignRoutingPolicyRules=no\n'):
+        if write(NETWORKD_KEEP, NETWORKD_CONF):
             run(['systemctl', 'restart', 'systemd-networkd.service'])
         for hook in ROUTES_HOOKS:
             write(hook, f'#!/bin/sh\n# Written by the workstation service.\nexec python3 -B {LIB}/routes.py\n', 0o755)
@@ -2362,8 +2385,11 @@ def preview(doc: dict) -> dict:
         cert, tls_changed = setup_tls(doc)
         setup_console(current_console(users, doc), doc)
         setup_gate(doc, setup_browser(users, doc, cert, tls_changed), cert, tls_changed)
+        if network_restarts(doc):
+            run(['systemctl', 'restart', 'systemd-networkd.service'])
         ends = [u for u in dict.fromkeys(PREVIEW)
-                if u in ('lightdm.service', 'workstation-gate.service') or u.startswith('workstation-kasm@')]
+                if u in ('lightdm.service', 'workstation-gate.service', 'systemd-networkd.service')
+                or u.startswith('workstation-kasm@')]
         return {'ends': ends}
     except Exception as exc:  # noqa: BLE001 - whatever stops it, the answer is "cannot tell"
         return {'unpredictable': str(exc)[:200]}
