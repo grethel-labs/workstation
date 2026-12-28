@@ -13,12 +13,20 @@ limited to backups:
 
 | Secret | What it allows |
 | --- | --- |
-| Proxmox API token `ws-backup@pve!timer` | look at the workstation, take and remove its snapshots (Proxmox's `VM.Snapshot` also allows a **rollback** to a snapshot that exists); create and change the reader VM; use space on the two storages. It cannot destroy the workstation, change its disks or touch another VM |
+| Proxmox API token `ws-backup@pve!timer` | look at the workstation, take and remove its snapshots; create and change the reader VM; use space on the two storages. It cannot stop or destroy the workstation, change, copy or remove its disks, or touch another VM. **It can roll a shut-down workstation back to an old snapshot** (see below) |
 | host channel key | `facts` and the three `snap-*` verbs of `workstation-host`, nothing else |
 | `provisioning.ssh_key` | **root inside the workstations** and the reader, through `wsadmin` |
 | repository password and access | **read, write and delete all backups** |
 
 The last two are what a backup is made of and cannot be narrowed here.
+
+**Keep no old snapshots on the workstation.** Proxmox's `VM.Snapshot`, which a backup needs, also allows a rollback.
+While the workstation runs that is refused (it would need `VM.PowerMgmt`), but whoever takes over this user could
+turn a shut-down workstation back to a snapshot you made earlier, and everything newer would be gone from its disks.
+The snapshots a backup takes are removed at the end of each run.
+
+The roles below were tried on a Proxmox VE 9 lab host: a backup and a restore test run with them, and destroying,
+stopping, tagging, cloning the workstation or detaching, resizing, moving, copying or deleting its disks is refused.
 
 ## Proxmox user and token (as root on the host)
 
