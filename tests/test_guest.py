@@ -730,7 +730,7 @@ class ProvisionDryRun(unittest.TestCase):
         self.assertIn('reverse_proxy 127.0.0.1:{ws_port}', gate)
         unit = self.read('/etc/systemd/system/workstation-gate.service')
         self.assertIn('User=caddy', unit)
-        self.assertIn('SupplementaryGroups=ssl-cert', unit)
+        self.assertNotIn('ssl-cert', unit)  # every desktop user is in that group
         argv = [c['argv'] for c in self.commands()]
         self.assertIn(['systemctl', 'enable', 'workstation-gate.service'], argv)
         self.assertIn(['systemctl', 'disable', '--now', 'caddy.service'], argv)
@@ -747,6 +747,47 @@ class ProvisionDryRun(unittest.TestCase):
         self.assertIn('ip saddr 10.0.0.0/24 tcp dport { 8443 } accept', nft)
         self.assertNotIn('8444', nft)
         self.assertEqual({k['port'] for k in result['kasm']}, {8443})
+
+    def key_owner(self, name):
+        return [c['argv'][1] for c in self.commands() if c['argv'][0] == 'chown' and c['argv'][-1].endswith(f'/tls/{name}')]
+
+    def test_no_desktop_user_can_read_the_key_of_the_gate(self):
+        self.run_provision(self.sign_in_document())
+        self.assertEqual(self.key_owner('key.pem'), ['root:caddy'])
+        # the sessions read their configuration's key as the person: one of their own, never the gate's
+        ben = self.read('/home/ben/.vnc/kasmvnc.yaml')
+        self.assertIn('pem_certificate: /etc/workstation/tls/local.pem', ben)
+        self.assertIn('pem_key: /etc/workstation/tls/local-key.pem', ben)
+        self.assertNotIn('/tls/key.pem', ben)
+        self.assertEqual(self.key_owner('local-key.pem'), ['root:ssl-cert'])
+        local = next(c['argv'] for c in self.commands() if c['argv'][:2] == ['openssl', 'req']
+                     and c['argv'][-1].endswith('/tls/local.pem'))
+        self.assertIn('subjectAltName=IP:127.0.0.1', local)
+
+    def test_moving_to_the_local_certificate_does_not_end_a_running_desktop(self):
+        self.run_provision(self.sign_in_document())
+        yaml = self.root / 'home/ben/.vnc/kasmvnc.yaml'
+        yaml.write_text(yaml.read_text().replace('tls/local.pem', 'tls/cert.pem').replace('tls/local-key.pem', 'tls/key.pem'))
+        self.log.unlink()
+        self.run_provision(self.sign_in_document())  # behind the gate a session uses no certificate
+        argv = [c['argv'] for c in self.commands()]
+        self.assertIn(['systemctl', 'start', 'workstation-kasm@ben.service'], argv)
+        self.assertNotIn(['systemctl', 'restart', 'workstation-kasm@ben.service'], argv)
+        self.assertIn('tls/local-key.pem', yaml.read_text())
+
+    def test_a_changed_setting_still_restarts_a_session_behind_the_gate(self):
+        self.run_provision(self.sign_in_document())
+        yaml = self.root / 'home/ben/.vnc/kasmvnc.yaml'
+        yaml.write_text(yaml.read_text().replace('websocket_port: 8444', 'websocket_port: 9999'))
+        self.log.unlink()
+        self.run_provision(self.sign_in_document())
+        self.assertIn(['systemctl', 'restart', 'workstation-kasm@ben.service'], [c['argv'] for c in self.commands()])
+
+    def test_without_a_gate_the_sessions_serve_the_workstations_certificate(self):
+        self.run_provision(document())
+        self.assertEqual(self.key_owner('key.pem'), ['root:ssl-cert'])
+        self.assertIn('pem_key: /etc/workstation/tls/key.pem', self.read('/home/ben/.vnc/kasmvnc.yaml'))
+        self.assertFalse(self.exists('/etc/workstation/tls/local-key.pem'))
 
     def test_without_sign_in_the_gate_goes(self):
         self.run_provision(self.sign_in_document())
