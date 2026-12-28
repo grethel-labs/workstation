@@ -15,8 +15,9 @@
 | `destroy` | turns off a kiosk showing the VM, stops and deletes the VM with its disks; needs `--yes`; refuses a VM not tagged `workstation` | 0, 1, 2 without `--yes` |
 | `backup --dry-run` | what a backup of the data disks would take and leave out, and why ([backup](backup.md)): sums per person, public names of what can be loaded again, chosen paths and unknown folders over 5 GiB. Reads only; needs the VM running. No backup is made | 0, 1 if a VM is not running |
 | `backup --create-repository` | makes the restic repository of `backup.repository`, and its password in OpenBao when none is kept ([backup](backup.md)); never overwrites either | 0, 1 failed, 2 none configured |
-| `points` | the backup points in the repository, per workstation; the workstation VM may be off or gone | 0, 1 failed, 2 none configured |
-| `backup`, `restore`, `upgrade` | not implemented (`backup` without `--dry-run` or `--create-repository`) | 3 |
+| `backup` | makes a backup point of every workstation with a repository ([backup](backup.md)); per workstation `result` `complete` or `incomplete`, the point, files, bytes, unreadable files | 0 all complete, 1 failed or incomplete, 2 none configured |
+| `points` | the backup points in the repository, per workstation, each with `complete`; the workstation VM may be off or gone | 0, 1 failed, 2 none configured |
+| `restore`, `upgrade` | not implemented | 3 |
 
 Exit code 2 also means an invalid configuration or an unknown `--only` name; 4 is reserved
 for `unsupported`. `--only NAME` limits an operation to one workstation; the kiosk is in

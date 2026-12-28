@@ -1,7 +1,12 @@
-# What a backup takes: `bin/service backup --dry-run`
+# Backups
 
-**No backup is made yet** ([design](superpowers/specs/2026-12-26-storage-and-backup-design.md), phase 1). The dry
-run says what the backup will take and leave out, so that it can be checked first.
+`bin/service backup` makes a backup point of the data disks ([design](superpowers/specs/2026-12-26-storage-and-backup-design.md)).
+**Restoring through the service is not built yet**; until then a point can only be restored by hand with `restic`
+(below), and a workstation that matters should not rely on it alone.
+
+## What a backup takes: `backup --dry-run`
+
+The dry run says what a backup takes and leaves out, so that it can be checked first.
 
 ```text
 bin/service backup --dry-run --config PATH [--only NAME] [--format json]
@@ -13,7 +18,7 @@ bin/service backup --dry-run --config PATH [--only NAME] [--format json]
 
 Both are full paths below `/home`, `/workspace` or `/library`, per workstation.
 
-## Rules
+### Rules
 
 Each file falls under the first rule that matches:
 
@@ -45,7 +50,7 @@ can write it. Anything that cannot be proven is backed up: a source that is unre
 the file, a changed or self-made file. This holds in a cache folder too, for every file that looks like a download of
 one of these sources; other files in caches are left out up to 100 MiB (rule 4). Java that Prism downloads is backed up.
 
-## What leaves the workstation
+### What leaves the workstation
 
 Only for files that their source's own records name, and only to that source:
 
@@ -60,7 +65,7 @@ Only for files that their source's own records name, and only to that source:
 
 No file name and no path of a person is sent. The sources see the workstation's network address.
 
-## How it runs
+### How it runs
 
 Every person's folders are read by a process with that person's rights (`nice 19`, idle I/O), never as root:
 their files can only make their own result wrong. Root puts the answers together and checks them; an answer
@@ -75,10 +80,6 @@ The output names files and folders only where the person chose them (`backup.exc
 is not recognised; otherwise it gives sums.
 
 ## The repository
-
-**No backup is written yet.** A repository can be configured, created and listed, and the parts that read a
-snapshot are there; `backup` without `--dry-run`
-and `restore` are not built.
 
 ```text
 bin/service backup --create-repository --config PATH [--only NAME]
@@ -126,9 +127,51 @@ needed) in a fixed release, checks its SHA-256 and copies it in. The secrets go 
 restic's environment and in memory only for that call. Whoever is root on the Proxmox host can read the memory
 of this VM, as of every VM.
 
-A server with a certificate of its own authority (`rest:`, `s3:`, WebDAV through `rclone:`) cannot be used yet:
-the certificate must be one the reader's system trusts. A token that `rclone` renews during a run is not written
-back to `rclone_config`.
+A server with a certificate of its own authority (`rest:`, `s3:`, WebDAV through `rclone:`) needs `ca_cert`, a
+reference to that authority's certificate (PEM).
+
+**Internxt through `rclone`** has limits that come from `rclone` (1.76.1) and Internxt, not from this service.
+Without two-factor sign-in the run is unattended: `rclone` signs in again with the stored, obscured password. With
+two-factor sign-in the setup asks for a code, a renewed token would have to be written back to `rclone_config`
+(this service does not do that) and nobody can sign in again unattended. How long a token lives is not documented,
+and not every plan of Internxt allows `rclone`.
+
+## A backup point
+
+```text
+bin/service backup --config PATH [--only NAME] [--format json]
+```
+
+1. The stock-take in the workstation says what to leave out. A stopped VM is not asked: the answer of the last
+   run is used.
+2. The snapshot (below), then `restic` in the reader reads the disks. **An exclusion counts only if the file in
+   the snapshot still has the size and time of the stock-take**, and only if `restic` can name exactly that file
+   (a name with a line break cannot, so such a file is backed up).
+3. The point holds `/ws/home`, `/ws/workspace`, `/ws/library` and `/ws-meta`: `point.json` (configuration without
+   secrets, versions, owners of the home folders, what was left out and can be loaded again, SHA-256 of up to 20
+   files chosen at random) and `left-out.json` (every file left out).
+
+A point is **complete** only when `restic` read every file and its count agrees with the snapshot. It is tagged
+`pending` while it is written, then `complete` or `incomplete`; `points` says `"complete": true` or `false`, and a
+run that dies leaves no complete point. `health` names a last run that failed or was incomplete, with the time of
+the last complete one, as far as this caller's state directory knows; a run that died is named as not finished. No point is ever removed: there is no
+retention yet, so the repository only grows.
+
+**The thin pool** of the host must have room, data and metadata: above 85 % no snapshot is taken, and a pool that
+passes 90 % during a run ends the run and releases the snapshot. A full pool would halt every VM on the host.
+Backups need LVM-thin.
+
+**A run that dies** leaves no complete point. A second process beside it then releases the VM, stops the reader
+and removes the snapshot, so that it does not keep growing. It acts only when the run's process is gone **and**
+nothing holds the reader's lock: a run that is slow or stopped is left alone. What the dead run had uploaded
+already is reused by the next one; its stale lock in the repository is removed (`restic unlock`).
+
+**Two callers.** One state directory runs one backup at a time. The reader VM names its caller, and another one
+(another machine or state directory) leaves a running reader alone. This check is not atomic: do not schedule two
+callers for one `backup_reader.vmid` at the same moment.
+
+**By hand, without the service:** `restic -r REPOSITORY snapshots`, then
+`restic -r REPOSITORY restore ID --sparse --target DIR`. The files lie below `DIR/ws/`.
 
 ## The snapshot a backup reads
 

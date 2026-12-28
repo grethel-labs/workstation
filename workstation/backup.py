@@ -1,15 +1,28 @@
-"""Backup repositories: create one, list its points. Backup and restore themselves are not built yet."""
+"""Backups: create a repository, make a point, list the points. Restore is not built yet.
+
+A point is made by restic in the reader VM from a snapshot of the data disks (design 5.3). It is tagged "pending"
+until restic read everything, then "complete" or "incomplete"; a run that dies leaves it "pending"."""
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import secrets
+import threading
+from datetime import datetime, timezone
 from pathlib import Path
 
-from . import reader
+from . import reader, snapshot, tools
 from .config import Config, SecretMissing, Workstation
+from .proxmox import PveError
 
 # restic's exit codes
-NO_REPOSITORY, WRONG_PASSWORD = 10, 12
+NO_REPOSITORY, WRONG_PASSWORD, UNREADABLE = 10, 12, 3
+# Thin pool use in percent, data and metadata: above START no snapshot is taken, above ABORT a run is stopped. The
+# workstation keeps writing while the snapshot exists, and a full pool would halt every VM on the host.
+POOL_START, POOL_ABORT, POLL, POOL_TRIES = 85, 90, 15, 5
+RUN_TIMEOUT = 24 * 3600
+META = 3  # the files of /ws-meta that are part of every point
 
 
 class BackupError(RuntimeError):
@@ -73,5 +86,191 @@ def points(ws: Workstation, session) -> list[dict]:
     if answer['code'] != 0:
         raise _failed(ws, 'listing the points', answer, password)
     found = [s for s in json.loads(answer['stdout'] or '[]') if s.get('hostname') == ws.name]
-    return [{'id': s['short_id'], 'time': s['time'], 'tags': s.get('tags') or []}
+    return [{'id': s['short_id'], 'time': s['time'], 'tags': s.get('tags') or [], 'complete': 'complete' in (s.get('tags') or [])}
             for s in sorted(found, key=lambda s: s['time'])]
+
+
+# --- one run ----------------------------------------------------------------------------------------
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+
+def _keep(path: Path, document) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_suffix('.part')
+    with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
+        json.dump(document, f)
+    os.replace(part, path)
+
+
+def _load(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def last_run(state: Path, name: str) -> dict:
+    """How the last run of this workstation ended, as this caller saw it. A run that says "running" while nothing
+    holds the reader's lock died without saying how it ended."""
+    record = _load(state / f'backup-{name}.json')
+    if record.get('result') == 'running':
+        with contextlib.suppress(BlockingIOError), reader.lock(state):
+            record['result'] = 'unfinished'
+    return record
+
+
+def pool_use(pve, storage: str) -> tuple[float, float]:
+    """(data, metadata) of the thin pool behind the storage, in percent."""
+    found = next((s for s in pve.storages() if s.get('storage') == storage), {})
+    if found.get('type') != 'lvmthin':
+        raise BackupError(f'backups are only possible on LVM-thin storage; {storage} is {found.get("type", "unknown")}')
+    pool = next((p for p in pve.thin_pools()
+                 if p.get('vg') == found.get('vgname') and p.get('lv') == found.get('thinpool')), None)
+    if pool is None:
+        raise BackupError(f'the node does not report the thin pool of storage {storage}; nothing was done')
+    return (100 * float(pool['used']) / float(pool['lv_size']),
+            100 * float(pool['metadata_used']) / float(pool['metadata_size']))
+
+
+def _room(pve, storage: str, limit: int) -> None:
+    data, metadata = pool_use(pve, storage)
+    if data > limit or metadata > limit:
+        raise BackupError(f'the thin pool of {storage} is too full for a snapshot: data {data:.0f} %, metadata '
+                          f'{metadata:.0f} % (limit {limit} %)')
+
+
+def _watched(cfg: Config, pve, work, poll: float):
+    """Run work while the thin pool is watched; when it gets too full, stop the reader, which ends the run and
+    releases the snapshot."""
+    result: list = []
+
+    def go() -> None:
+        try:
+            result.append((True, work()))
+        except BaseException as exc:  # noqa: B036 (handed to the caller's thread)
+            result.append((False, exc))
+
+    thread = threading.Thread(target=go, daemon=True)
+    thread.start()
+    failures = 0
+    while True:
+        thread.join(poll)
+        if not thread.is_alive():
+            break
+        try:
+            _room(pve, cfg.defaults.storage, POOL_ABORT)
+            failures = 0
+            continue
+        except PveError as exc:
+            failures += 1
+            if failures < POOL_TRIES:
+                continue
+            why = f'the thin pool can no longer be asked: {exc}'
+        except BackupError as exc:
+            why = str(exc)
+        with contextlib.suppress(PveError):
+            pve.shutdown(cfg.backup_reader.vmid)
+        thread.join(300)
+        raise BackupError(f'the run was aborted and the snapshot released; {why}')
+    ok, value = result[0]
+    if not ok:
+        raise value
+    return value
+
+
+def _stocktake(pve, ws: Workstation, guest, state: Path) -> dict:
+    """What to leave out. A stopped VM cannot be asked: the last answer is used, and the reader checks every
+    exclusion against the snapshot anyway."""
+    from .guest import stocktake_request
+    kept = state / f'stocktake-{ws.name}.json'
+    if (pve.vm(ws.vmid) or {}).get('status') != 'running':
+        return _load(kept)
+    report = guest.stocktake({**stocktake_request(ws), 'full': True})
+    _keep(kept, report)
+    return report
+
+
+def _point(cfg: Config, ws: Workstation, report: dict, taken: dict) -> dict:
+    """point.json without what the reader adds: no secret and no reference to one."""
+    return {
+        'format': 1, 'workstation': ws.name, 'time': _now(), 'frozen': taken['frozen'], 'disks': taken['disks'],
+        'versions': {'image': cfg.defaults.image, 'restic': tools.PINS['restic']['url'].rsplit('/', 2)[-2]},
+        'config': {'cores': ws.cores, 'memory_mib': ws.memory_mib, 'disk_gib': ws.disk_gib,
+                   'users': [u.name for u in ws.users], 'bundles': ws.bundles,
+                   'apps': [a.get('id') for a in ws.apps], 'volumes': sorted(ws.volumes)},
+        'stocktake': {k: v for k, v in report.items() if k != 'excluded'},
+    }
+
+
+def _restic_backup(cfg: Config, ws: Workstation, session, password: str, report: dict, taken: dict) -> dict:
+    facts = session.prepare_point({'disks': taken['disks'], 'excluded': report.get('excluded', []),
+                                   'point': _point(cfg, ws, report, taken)})
+    answer = session.restic(['backup', '--json', '--quiet', '--host', ws.name, '--ignore-inode', '--tag', 'pending',
+                             '--exclude-file', '/ws-meta/exclude.txt', '/ws-meta',
+                             *[f'/ws/{d}' for d in taken['disks']]], password, timeout=RUN_TIMEOUT)
+    if answer['code'] not in (0, UNREADABLE):
+        raise _failed(ws, 'the backup', answer, password)
+    summary = {}
+    for line in answer['stdout'].splitlines():
+        with contextlib.suppress(ValueError):
+            message = json.loads(line)
+            if message.get('message_type') == 'summary':
+                summary = message
+    if not summary.get('snapshot_id'):
+        raise BackupError(f'{ws.name}: restic reported no point')
+    count, expected = summary.get('total_files_processed'), facts['files'] + META
+    complete = answer['code'] == 0 and count == expected
+    tag = 'complete' if complete else 'incomplete'
+    tagged = session.restic(['tag', '--add', tag, '--remove', 'pending', summary['snapshot_id']], password)
+    if tagged['code'] != 0:
+        raise _failed(ws, 'marking the point', tagged, password)
+    listed = session.restic(['snapshots', '--json', '--host', ws.name, '--latest', '1'], password)
+    point = max(json.loads(listed['stdout'] or '[]'), key=lambda s: s['time'], default={}).get('short_id')
+    return {'result': tag, 'point': point, 'frozen': taken['frozen'], 'files': facts['files'], 'bytes': facts['bytes'],
+            'added_bytes': summary.get('data_added'), 'left_out': facts['left_out'],
+            'backed_up_after_all': facts['backed_up_after_all'],
+            'unreadable': [x.removeprefix('/ws') for x in answer.get('unreadable', [])],
+            'unreadable_count': answer.get('unreadable_count', 0),
+            **({'error': f'restic read {count} files, the snapshot holds {expected}'}
+               if answer['code'] == 0 and not complete else {})}
+
+
+def run(cfg: Config, pve, host, ws: Workstation, guest, state: Path, open_session=None, disks=snapshot.disks,
+        poll: float = POLL) -> dict:
+    """Make one backup point of this workstation and keep how it went for health."""
+    record = state / f'backup-{ws.name}.json'
+    before = _load(record).get('last_complete')
+    _keep(record, {'result': 'running', 'time': _now(), 'last_complete': before})
+    try:
+        out = _run(cfg, pve, host, ws, guest, state, open_session or _open, disks, poll)
+    except Exception as exc:
+        _keep(record, {'result': 'failed', 'time': _now(), 'error': str(exc)[:500], 'last_complete': before})
+        raise
+    out['time'] = _now()
+    _keep(record, {**out, 'last_complete': out['time'] if out['result'] == 'complete' else before})
+    return out
+
+
+def _open(cfg: Config, pve, ws: Workstation, state: Path, leftovers=None):
+    return reader.session(cfg, pve, ws.repository, reader.runner_for(cfg, state), state, leftovers=leftovers)
+
+
+def _run(cfg, pve, host, ws, guest, state, open_session, disks, poll) -> dict:
+    if pve.vm(ws.vmid) is None:
+        raise BackupError(f'{ws.name}: the VM does not exist')
+    storage = cfg.defaults.storage
+    _room(pve, storage, POOL_START)
+    password = ws.repository.password.resolve()
+    with open_session(cfg, pve, ws, state, leftovers=lambda: snapshot.clear(cfg, pve, host, ws)) as session:
+        probe = session.restic(['cat', 'config'], password)
+        if probe['code'] == NO_REPOSITORY:
+            raise BackupError(f'{ws.name}: the repository does not exist yet; create it with backup --create-repository')
+        if probe['code'] != 0:
+            raise _failed(ws, 'reaching the repository', probe, password)
+        session.restic(['unlock'], password)  # only locks whose process is gone: what a killed run left
+        report = _stocktake(pve, ws, guest, state)
+        _room(pve, storage, POOL_START)  # hashing for the stock-take takes a while
+        with disks(cfg, pve, host, ws, session, guest) as taken:
+            return _watched(cfg, pve, lambda: _restic_backup(cfg, ws, session, password, report, taken), poll)

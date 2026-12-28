@@ -36,6 +36,17 @@ class RunRedactsTest(unittest.TestCase):
             self.assertNotIn(secret, out)
         self.assertIn('rest:https://backup.example/ws', out)
 
+    def test_files_restic_could_not_read_are_listed_whatever_follows_them(self):
+        lines = [json.dumps({'message_type': 'error', 'error': {'message': f'open PW-repository {i}'}, 'item': f'/ws/{i}'})
+                 for i in range(30)]
+        def fake(argv, env, **kw):
+            return type('P', (), {'returncode': 3, 'stdout': '', 'stderr': '\n'.join([*lines, 'x' * 3000])})()
+        request = {'env': {'RESTIC_PASSWORD': 'PW-repository'}, 'files': {}, 'args': []}
+        with tempfile.TemporaryDirectory() as tmp:
+            out = runscript.run(request, base=tmp, call=fake)
+        self.assertEqual(out['unreadable_count'], 30)
+        self.assertEqual(out['unreadable'], [f'/ws/{i}' for i in range(20)])
+
     def test_blanked_before_it_is_cut(self):
         out = self.answer('PW-repository' + 'x' * 1995)
         self.assertNotIn('ory', out)

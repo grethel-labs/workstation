@@ -1,4 +1,5 @@
 """Taking, reading and clearing a backup snapshot; the guest is quieted around it; recovery outlives the run."""
+import contextlib
 import io
 import json
 import sys
@@ -96,7 +97,7 @@ class Guest:
 
 
 class Session:
-    snapshot_name = NAME
+    snapshot_name, state = NAME, None
 
     def __init__(self, log):
         self.log = log.done
@@ -124,7 +125,7 @@ class SnapshotTest(unittest.TestCase):
         self.log = Log()
 
     def disks(self, pve, host=None):
-        def watcher(cfg, ws):
+        def watcher(cfg, ws, name, state):
             self.log.done.append('watch')
             return Watcher(self.log)
         return snapshot.disks(self.cfg, pve, host or Host(self.log, pve), self.ws, Session(self.log), Guest(self.log),
@@ -152,7 +153,7 @@ class SnapshotTest(unittest.TestCase):
         session.unmount = stuck
         pve = Pve(self.log)
         with snapshot.disks(self.cfg, pve, Host(self.log, pve), self.ws, session, Guest(self.log),
-                            watcher=lambda cfg, ws: Watcher(self.log)):
+                            watcher=lambda *a: Watcher(self.log)):
             pass
         self.assertEqual(self.log.done[-4:], ['reader off', 'detach', f'delete {NAME}', 'watch done'])
 
@@ -264,7 +265,7 @@ class WatchTest(unittest.TestCase):
             if isinstance(answer, Exception):
                 raise answer
             return answer
-        watch.follow(io.StringIO(line), recover, waited.append)
+        watch.follow(io.StringIO(line), recover, lambda: None, contextlib.nullcontext, waited.append)
         return len(calls)
 
     def test_a_run_that_said_done_leaves_nothing_to_do(self):

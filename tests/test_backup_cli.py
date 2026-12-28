@@ -87,9 +87,9 @@ class Cli(unittest.TestCase):
         self.world.guest = guest
         return asked
 
-    def test_without_dry_run_backup_stays_not_implemented(self):
+    def test_without_dry_run_backup_needs_a_repository(self):
         code, out = self.run_cli('backup', '--format', 'json')
-        self.assertEqual((code, json.loads(out)['result']), (3, 'not_implemented'))
+        self.assertEqual((code, json.loads(out)['result']), (2, 'invalid_config'))
 
     def test_dry_run_reports_each_running_workstation_and_changes_nothing(self):
         self.run_cli('apply', '--format', 'json')

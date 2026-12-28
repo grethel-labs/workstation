@@ -16,6 +16,7 @@ from .config import USER_RE, ConfigError, load_config
 from .plan import describe, render
 from .proxmox import ProxmoxClient, PveError
 from .reader import ReaderError
+from .snapshot import SnapshotError
 from .ssh import HostHelper, RemoteError, SshRunner
 
 NAME = 'workstation'
@@ -161,10 +162,11 @@ def main(argv: list[str] | None = None, factories=None) -> int:
               'first single sign-on login, then keep it only in OpenBao.', file=sys.stderr)
         return OK
     create = args.operation == 'backup' and args.create_repository and not args.dry_run
-    if args.operation in ('restore', 'upgrade') or (args.operation == 'backup' and not args.dry_run and not create):
+    make = args.operation == 'backup' and not args.dry_run and not create
+    if args.operation in ('restore', 'upgrade'):
         emit({**base, 'result': 'not_implemented'}, args.format)
         return NOT_IMPLEMENTED
-    if args.operation == 'points' or create:
+    if args.operation == 'points' or create or make:
         cfg = replace(cfg, workstations=[ws for ws in cfg.workstations if ws.repository])
         if not cfg.workstations:
             emit({**base, 'result': 'invalid_config', 'error': 'no workstation has backup.repository'}, args.format)
@@ -223,7 +225,7 @@ def main(argv: list[str] | None = None, factories=None) -> int:
             emit({**base, 'result': 'applied', **result}, args.format)
             return OK
         if args.operation in ('status', 'health'):
-            st = ops.status(cfg, pve, host, guest, kiosk_in_scope)
+            st = ops.status(cfg, pve, host, guest, kiosk_in_scope, state=state_dir(cfg))
             if args.operation == 'status':
                 emit({**base, 'result': 'observed', **st}, args.format)
                 return OK
@@ -238,6 +240,22 @@ def main(argv: list[str] | None = None, factories=None) -> int:
                         else {'points': backups.points(ws, session)}
             emit({**base, 'result': 'applied' if create else 'listed', 'workstations': out}, args.format)
             return OK
+        if make:
+            if host is None:
+                emit({**base, 'result': 'invalid_config', 'error': 'backup needs proxmox.host_channel'}, args.format)
+                return INVALID
+            out, failed = {}, []
+            for ws in cfg.workstations:
+                try:
+                    out[ws.name] = backups.run(cfg, pve, host, ws, guest(ws), state_dir(cfg))
+                except (PveError, RemoteError, ConfigError, backups.BackupError, ReaderError, SnapshotError) as exc:
+                    failed.append(f'{ws.name}: {exc}')
+                else:
+                    if out[ws.name]['result'] != 'complete':
+                        failed.append(f'{ws.name}: the point is incomplete')
+            emit({**base, 'result': 'failed' if failed else 'applied', 'workstations': out,
+                  **({'problems': failed, 'error': '; '.join(failed)} if failed else {})}, args.format)
+            return FAILED if failed else OK
         if args.operation == 'backup':
             from .guest import stocktake_request
             out, failed = {}, []
@@ -305,7 +323,7 @@ def main(argv: list[str] | None = None, factories=None) -> int:
                                say=lambda m: (notes.append(m), print(m, file=sys.stderr, flush=True)))
             emit({**base, 'result': 'destroyed', 'destroyed': gone, **({'warnings': notes} if notes else {})}, args.format)
             return OK
-    except (PveError, RemoteError, ConfigError, ops.ApplyError, backups.BackupError, ReaderError) as exc:
+    except (PveError, RemoteError, ConfigError, ops.ApplyError, backups.BackupError, ReaderError, SnapshotError) as exc:
         emit({**base, 'result': 'failed', 'error': str(exc)}, args.format)
         return FAILED
     emit({**base, 'result': 'not_implemented'}, args.format)
