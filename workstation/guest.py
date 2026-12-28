@@ -158,6 +158,12 @@ class Guest:
                 detail = None
             raise RemoteError(detail or str(exc), exc.stdout, exc.returncode) from None
 
+    def reload(self, request: dict) -> dict:
+        """Fetch left out files again, each person's with their own rights (guest/reload.py)."""
+        self._upload()
+        return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/reload.py', 'collect'],
+                                     stdin=json.dumps(request), timeout=48 * 3600))
+
     def transfer_mounted(self) -> bool:
         return bool(self.runner.run(['sh', '-c', 'grep -s " /run/ws-restore " /proc/mounts || true']).strip())
 

@@ -76,6 +76,14 @@ class Cli(unittest.TestCase):
             code = cli.main([*args, '--config', str(ROOT / 'examples/config.json')], factories=self.world.factories)
         return code, out.getvalue()
 
+    def test_reload_only_replaces_nothing_so_it_needs_no_yes_and_goes_alone(self):
+        only = ('restore', '--only', 'ws-games', '--what', 'all', '--reload-only')
+        self.assertNotIn('--yes', self.run_cli(*only)[1])
+        for more in (('--undo',), ('--beside',)):
+            code, out = self.run_cli(*only, *more)
+            self.assertEqual(code, 2)
+            self.assertIn('--reload-only goes', out)
+
     def fake_guest(self):
         asked = []
         real = self.world.guest

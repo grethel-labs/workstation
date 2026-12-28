@@ -308,14 +308,15 @@ def stop_run() -> None:
     os._exit(1)
 
 
-def spawn_as(who: dict, request: dict) -> dict:
-    """The scan in a process with that person's rights, behind everything else the desktop does."""
+def spawn_as(who: dict, request: dict, run: list[str] | None = None, seconds: float = WORKER_SECONDS) -> dict:
+    """The scan (or run: a script and its verb) with that person's rights, behind everything else the desktop does."""
     groups = ['--init-groups'] if who.get('login') else [f'--groups={",".join(map(str, who["groups"]))}'
                                                         if who['groups'] else '--clear-groups']
     argv = ['setpriv', f'--reuid={who["uid"]}', f'--regid={who["gid"]}', *groups, 'env', '-i',
             f'HOME={who["home"]}', 'PATH=/usr/bin:/bin', 'LANG=C.UTF-8',
-            'nice', '-n', '19', 'ionice', '-c', '3', sys.executable, '-I', '-B', str(Path(__file__).resolve()), 'scan']
-    return answer_of(argv, json.dumps(request))
+            'nice', '-n', '19', 'ionice', '-c', '3', sys.executable, '-I', '-B',
+            *(run or [str(Path(__file__).resolve()), 'scan'])]
+    return answer_of(argv, json.dumps(request), seconds=seconds)
 
 
 def answer_of(argv: list[str], request: str, limit: int = MAX_ANSWER, seconds: float = WORKER_SECONDS):
