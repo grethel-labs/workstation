@@ -110,7 +110,7 @@ def _drop_system(pve, vmid: int) -> None:
             pve.set_config(vmid, delete=key)
 
 
-def _prepare_vm(cfg: Config, pve) -> str:
+def _prepare_vm(cfg: Config, pve, leftovers=None) -> str:
     """A stopped reader VM with a fresh system disk from the cloud image; returns the mark written into it."""
     r, d = cfg.backup_reader, cfg.defaults
     status = pve.vm(r.vmid)
@@ -120,6 +120,9 @@ def _prepare_vm(cfg: Config, pve) -> str:
             raise ReaderError(f'VM {r.vmid} (backup_reader.vmid) is not a backup reader (tag {TAG}); not touched')
         if status.get('status') == 'running':  # we hold the lock, so this is what a killed run left
             pve.shutdown(r.vmid)
+    if leftovers is not None:  # under the lock, with the reader off: what a killed run left attached
+        leftovers()
+    if status is not None:
         _drop_system(pve, r.vmid)
     net = f'virtio,bridge={r.bridge}' + (f',tag={r.vlan}' if r.vlan else '')
     system = f'{d.storage}:0,import-from={d.image}'
@@ -169,7 +172,7 @@ def _prepare_guest(cfg: Config, repository: Repository, runner, programs: dict[s
 
 
 @contextlib.contextmanager
-def session(cfg: Config, pve, repository: Repository, runner, state: Path, tools_fetch=tools.fetch):
+def session(cfg: Config, pve, repository: Repository, runner, state: Path, tools_fetch=tools.fetch, leftovers=None):
     """A sealed reader VM for one repository; its system disk is deleted afterwards, whatever happens."""
     state.mkdir(parents=True, exist_ok=True)
     with open(state / 'reader.lock', 'w') as lock:
@@ -179,7 +182,7 @@ def session(cfg: Config, pve, repository: Repository, runner, state: Path, tools
             raise ReaderError('another run is using the reader VM') from None
         names = ['restic', 'rclone'] if repository.kind == 'rclone' else ['restic']
         programs = tools_fetch(names, state / 'tools')
-        mark = _prepare_vm(cfg, pve)
+        mark = _prepare_vm(cfg, pve, leftovers)
         vmid = cfg.backup_reader.vmid
         try:
             pve.start(vmid)

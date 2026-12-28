@@ -186,6 +186,17 @@ class LifeTest(unittest.TestCase):
             pass
         self.assertEqual(pve.calls[0], ('shutdown', vmid))
 
+    def test_leftovers_are_cleared_while_the_reader_is_off_and_ours(self):
+        vmid = self.cfg.backup_reader.vmid
+        pve = FakePve({vmid: {'status': 'running', 'config': {'tags': 'ws-reader'}}})
+        self.runner.answers['authorized_keys'] = lambda stdin: self.keys(pve)
+        seen = []
+        with reader.session(self.cfg, pve, self.repository, self.runner, Path(self.tmp.name),
+                            tools_fetch=lambda names, cache: {},
+                            leftovers=lambda: seen.append((pve.vms[vmid]['status'], [c[0] for c in pve.calls]))):
+            pass
+        self.assertEqual(seen, [('stopped', ['shutdown'])])
+
     def test_a_second_run_at_the_same_time_is_refused(self):
         with self.session():
             with self.assertRaises(reader.ReaderError):

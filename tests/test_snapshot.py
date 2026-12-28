@@ -30,10 +30,10 @@ class Log:
 class Pve:
     def __init__(self, log, status='running', fail=None, task_log='TASK OK', running_after_failure=False):
         self.log, self.status, self.fail, self.text, self.still = log.done, status, fail, task_log, running_after_failure
-        self.lock, self.names = None, []
+        self.lock, self.names, self.status_of = None, [], {}
 
     def vm(self, vmid):
-        return {'status': self.status}
+        return {'status': self.status_of.get(vmid, 'running' if vmid == 9700 else self.status)}
 
     def vm_config(self, vmid):
         return {'lock': self.lock} if self.lock else {}
@@ -56,6 +56,10 @@ class Pve:
 
     def task_log(self, upid):
         return self.text
+
+    def shutdown(self, vmid, timeout=0):
+        self.log.append('reader off')
+        self.status_of[vmid] = 'stopped'
 
     def delete_snapshot(self, vmid, name):
         self.log.append(f'delete {name}')
@@ -132,13 +136,25 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(info, {'snapshot': NAME, 'frozen': True, 'disks': ['home', 'workspace']})
         self.assertEqual(self.log.done, [
             'watch', 'quiesce prepare', f'snapshot {NAME}', 'quiesce restore', f'attach {NAME}', 'mount home,workspace',
-            'read', 'unmount', 'detach', f'delete {NAME}', 'watch done'])
+            'read', 'unmount', 'reader off', 'detach', f'delete {NAME}', 'watch done'])
 
     def test_everything_is_given_back_when_reading_fails(self):
         with self.assertRaises(RuntimeError):
             with self.disks(Pve(self.log)):
                 raise RuntimeError('boom')
-        self.assertEqual(self.log.done[-4:], ['unmount', 'detach', f'delete {NAME}', 'watch done'])
+        self.assertEqual(self.log.done[-5:], ['unmount', 'reader off', 'detach', f'delete {NAME}', 'watch done'])
+
+    def test_a_disk_that_cannot_be_unmounted_is_released_by_stopping_the_reader(self):
+        session = Session(self.log)
+
+        def stuck():
+            raise RemoteError('target is busy')
+        session.unmount = stuck
+        pve = Pve(self.log)
+        with snapshot.disks(self.cfg, pve, Host(self.log, pve), self.ws, session, Guest(self.log),
+                            watcher=lambda cfg, ws: Watcher(self.log)):
+            pass
+        self.assertEqual(self.log.done[-4:], ['reader off', 'detach', f'delete {NAME}', 'watch done'])
 
     def test_a_stopped_vm_is_not_quieted(self):
         with self.disks(Pve(self.log, status='stopped')) as info:

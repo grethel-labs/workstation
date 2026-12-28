@@ -135,7 +135,8 @@ back to `rclone_config`.
 Proxmox takes a snapshot of the VM without memory, and the guest agent freezes the file systems for it. Before,
 the guest lowers `vm.dirty_bytes` to 64 MB and runs `sync`, so the freeze stays short; the old values come back
 right after, at the latest by a timer after 15 minutes. The data disks of the snapshot are attached to the reader
-VM read-only and mounted below `/ws`; the host never mounts them. Afterwards disks and snapshot are removed, and
+VM read-only and mounted below `/ws`; the host never mounts them. Afterwards the reader is shut down, its disks and
+the snapshot are removed, and
 the next run removes what an interrupted one left.
 
 **If a snapshot task dies** (the host's daemon stops, memory runs out) while the guest is frozen, the VM stays

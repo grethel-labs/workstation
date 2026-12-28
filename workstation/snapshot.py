@@ -44,7 +44,8 @@ def _release(host, ws: Workstation, warn) -> dict:
 
 
 def clear(cfg: Config, pve, host, ws: Workstation, warn=_say) -> None:
-    """Remove what an earlier run left: a halted VM, disks on the reader, snapshots. Call before the reader starts."""
+    """Remove what an earlier run left: a halted VM, disks on the reader, snapshots. The reader must be off
+    (reader.session(leftovers=...) calls it so)."""
     if _locked(pve, ws.vmid):
         answer = _release(host, ws, warn)
         if not answer.get('recovered'):
@@ -88,12 +89,14 @@ def disks(cfg: Config, pve, host, ws: Workstation, session, guest, watcher=watch
             session.mount_snapshots(attached)
             yield {'snapshot': name, 'frozen': frozen, 'disks': attached}
         finally:
-            try:
+            with contextlib.suppress(RemoteError):  # stopping the reader unmounts whatever stays
                 session.unmount()
-            finally:
-                host.snap_detach(cfg.backup_reader.vmid)
-                if name in names(pve, vmid):
-                    pve.delete_snapshot(vmid, name)
+            reader_vmid = cfg.backup_reader.vmid
+            if (pve.vm(reader_vmid) or {}).get('status') == 'running':
+                pve.shutdown(reader_vmid)  # the helper takes disks only from a stopped reader
+            host.snap_detach(reader_vmid)
+            if name in names(pve, vmid):
+                pve.delete_snapshot(vmid, name)
     finally:
         if not _locked(pve, vmid):
             watching.done()

@@ -32,7 +32,7 @@ import tempfile
 import urllib.parse
 from pathlib import Path
 
-VERSION = '0.4.1'
+VERSION = '0.4.2'
 PREPARED_VERSION = '0.3.2'  # the last version that changed what `prepare` installs
 ROOT = os.environ.get('WS_HOST_ROOT', '')
 HERE = Path(__file__).resolve().parent
@@ -306,8 +306,12 @@ def do_snap_detach(reader_vmid: int) -> dict:
     """Take every snapshot disk from the backup reader and deactivate it."""
     if not path(f'/etc/pve/qemu-server/{reader_vmid}.conf').exists():
         return {'detached': []}
+    disks = snapshot_disks(reader_config(reader_vmid))
+    # Proxmox unplugs a disk even while the reader has it mounted; only a stopped reader has nothing mounted.
+    if disks and qm_status(reader_vmid).get('status') != 'stopped':
+        raise Refused(f'the reader VM {reader_vmid} still runs; shut it down first, nothing was detached')
     done = []
-    for slot, vg, lv in snapshot_disks(reader_config(reader_vmid)):
+    for slot, vg, lv in disks:
         run(['qm', 'set', str(reader_vmid), '--delete', slot])
         if slot in vm_config(reader_vmid):
             raise Failed(f'the reader still holds {slot} (is it still mounted there?)')

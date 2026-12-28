@@ -36,7 +36,8 @@ QM = textwrap.dedent('''\
     elif verb == 'unlock':
         save([x for x in lines if not x.startswith('lock:')])
     elif verb == 'status':
-        print(open(state('status')).read())
+        stopped = os.path.exists(state('reader-runs')) is False and vmid == '9700'
+        print('status: stopped' if stopped else open(state('status')).read())
     elif verb == 'guest' and args[3] == 'fsfreeze-status':
         print(open(state('freeze')).read())
     elif verb == 'delsnapshot':
@@ -158,13 +159,22 @@ class AttachTest(Base):
 
 
 class DetachTest(Base):
+    def test_a_running_reader_keeps_its_disks_and_nothing_is_half_done(self):
+        self.h.run('snap-attach', '9490', '9700', SNAP)
+        self.h.log.unlink()
+        (self.h.root / 'reader-runs').write_text('')
+        code, out = self.h.run('snap-detach', '9700')
+        self.assertEqual(code, 2)
+        self.assertIn('shut it down', out['error'])
+        self.assertEqual(self.h.calls(), ['qm status 9700 --verbose'])
+
     def test_removes_snapshot_disks_and_nothing_else_and_twice_is_fine(self):
         self.h.run('snap-attach', '9490', '9700', SNAP)
         self.h.log.unlink()
         code, out = self.h.run('snap-detach', '9700')
         self.assertEqual((code, out['detached']), (0, ['scsi2', 'scsi3']))
         self.assertEqual(self.h.calls(), [
-            'qm set 9700 --delete scsi2', f'lvchange -an pve/snap_vm-9490-disk-1_{SNAP}',
+            'qm status 9700 --verbose', 'qm set 9700 --delete scsi2', f'lvchange -an pve/snap_vm-9490-disk-1_{SNAP}',
             'qm set 9700 --delete scsi3', f'lvchange -an pve/snap_vm-109490-disk-2_{SNAP}'])
         self.assertEqual(self.h.run('snap-detach', '9700'), (0, {'detached': []}))
 
