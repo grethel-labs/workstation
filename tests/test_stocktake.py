@@ -381,6 +381,48 @@ class Proofs(Tree):
                                 run=lambda argv: 'app/org.x.Y/x86_64/stable\tflathub\t' + 'd' * 64 + '\n' if argv[1] == 'list' else None)
         self.assertEqual(result['excluded'], [])
 
+    def flatpak_store(self, config):
+        self.put('.local/share/flatpak/app/org.x.Y/x86_64/stable/' + 'd' * 64 + '/files/bin', b'p')
+        self.put('.local/share/flatpak/repo/config', config.encode())
+        self.put('.local/share/flatpak/repo/flathub.trustedkeys.gpg', b'public key')
+
+    def flatpak_scan(self, confirmed=True):
+        def run(argv):
+            if argv[1] == 'list':
+                ref = 'org.x.Y/x86_64/stable\tflathub\t' + 'd' * 12
+                return (ref if '--app' in argv else 'app/' + ref) + '\n'
+            if argv[1] == 'info':
+                return 'd' * 64 + '\n'
+            return '' if confirmed else None
+        return stocktake.scan({'roots': [{'path': self.home, 'kind': 'home'}]}, fetch=Web(), rules=saves.Saves([], {}),
+                              run=run)
+
+    CONFIG = '[core]\nmode=bare-user-only\n[remote "flathub"]\nurl=https://dl.flathub.org/repo/\ngpg-verify=true\n'
+
+    def test_harmless_flatpak_settings_and_keys_stay_in_the_backup_and_the_programs_are_recorded(self):
+        self.flatpak_store(self.CONFIG)
+        result = self.flatpak_scan()
+        self.assertEqual(list(self.reasons(result)),
+                         ['.local/share/flatpak/app/org.x.Y/x86_64/stable/' + 'd' * 64 + '/files/bin'])
+        self.assertEqual(result['programs'], [{'ref': 'app/org.x.Y/x86_64/stable', 'remote': 'flathub', 'commit': 'd' * 64}])
+        self.assertEqual(result['notes'], [])
+
+    def test_other_flatpak_settings_stay_out_and_the_report_says_why_without_the_value(self):
+        self.flatpak_store(self.CONFIG + 'proxy=http://me:pw@proxy\n')
+        result = self.flatpak_scan()
+        self.assertEqual(len(result['excluded']), 3)
+        self.assertEqual(result['programs'], [])
+        self.assertEqual(len(result['notes']), 1)
+        self.assertIn('not known to be harmless', result['notes'][0])
+        self.assertIn('left out', result['notes'][0])
+        self.assertNotIn('pw', result['notes'][0].replace('password', ''))
+
+    def test_secret_settings_of_a_store_that_is_backed_up_whole_are_said_to_be_in_the_backup(self):
+        self.flatpak_store(self.CONFIG.replace('flathub.org/repo/', 'flathub.org/repo/?token=x'))
+        result = self.flatpak_scan(confirmed=False)
+        self.assertEqual(result['excluded'], [])
+        self.assertIn('in the backup', result['notes'][0])
+
     def test_container_images_are_left_out_only_without_containers_and_with_every_digest_confirmed(self):
         base = '.local/share/containers/storage'
         self.put(f'{base}/overlay/l1/diff/f', b'layer')
@@ -575,6 +617,17 @@ class Collect(unittest.TestCase):
             out = self.collect(spawn)
             self.assertEqual(out['excluded'] == [[f'{self.tmp.name}/home/anna/m', 1, 1, 'loadable', source]], taken, source)
             self.assertEqual('error' in out['people']['anna'], not taken, source)
+
+    def test_recorded_programs_and_notes_are_taken_only_when_well_formed(self):
+        good = {'ref': 'app/org.x.Y/x86_64/stable', 'remote': 'flathub', 'commit': 'a' * 64}
+        note = stocktake.FLATPAK_NOTES[0]
+        for programs, notes, taken in (([good], [note], True), ([{**good, 'ref': '--system'}], [], False),
+                                       ([{**good, 'commit': 'a'}], [], False), ([], ['free text'], False)):
+            def spawn(who, request, programs=programs, notes=notes):
+                result = stocktake.scan(request, fetch=Web(), rules=saves.Saves([], {}))
+                return {**result, 'programs': programs, 'notes': notes} if who['name'] == 'anna' else result
+            report = self.collect(spawn)['people']['anna']
+            self.assertEqual('error' not in report, taken, (programs, notes))
 
     def test_an_answer_nested_without_end_costs_only_that_person(self):
         def spawn(who, request):

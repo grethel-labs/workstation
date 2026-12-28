@@ -233,11 +233,17 @@ def _restic_backup(cfg: Config, ws: Workstation, session, password: str, report:
     point = max(found, key=lambda s: s['time'], default={}).get('short_id')
     return {'result': tag, 'point': point, **(_growth(ws, session, password, found) if 'scheduled' in tags else {}), 'frozen': taken['frozen'], 'files': facts['files'], 'bytes': facts['bytes'],
             'added_bytes': summary.get('data_added'), 'left_out': facts['left_out'],
+            **({'notes': notes} if (notes := _notes(report)) else {}),
             'backed_up_after_all': facts['backed_up_after_all'],
             'unreadable': [x.removeprefix('/ws') for x in answer.get('unreadable', [])],
             'unreadable_count': answer.get('unreadable_count', 0),
             **({'error': f'restic read {count} files, the snapshot holds {expected}'}
                if answer['code'] == 0 and not complete else {})}
+
+
+def _notes(report: dict) -> list[str]:
+    """What the stock-take has to say about a person's settings; its own words, no value of theirs."""
+    return [f'{name}: {x}' for name, r in sorted(report.get('people', {}).items()) for x in r.get('notes', [])]
 
 
 def _growth(ws: Workstation, session, password: str, found: list[dict]) -> dict:

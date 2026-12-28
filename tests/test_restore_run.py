@@ -112,6 +112,7 @@ class Pve:
 class Session:
     def __init__(self, log, restic_code=0):
         self.log, self.code, self.included, self.more = log, restic_code, None, []
+        self.programs = []
 
     def restic(self, args, password, timeout=0, **kw):
         if args[0] == 'snapshots':
@@ -129,8 +130,10 @@ class Session:
                 out = [['/home/anna/models/big', 7, 'loadable'], ['/home/ben/c', 1, 'cache'], *self.more]
             else:
                 out = {'owners': {'home/anna': [1001, 1001]},
-                       'stocktake': {'people': {'anna': {'listed': [
+                       'stocktake': {'people': {'anna': {'programs': self.programs, 'listed': [
                            {'kind': 'steam', 'name': 'Portal', 'bytes': 1, 'files': 1},
+                           *([{'kind': 'flatpak', 'name': 'programs installed for one person', 'bytes': 1, 'files': 1}]
+                             if self.programs else []),
                            {'kind': 'huggingface', 'name': 'org/net', 'bytes': 7, 'files': 1}]},
                            'ben': {'listed': [{'kind': 'steam', 'name': 'Other', 'bytes': 1, 'files': 1}]}},
                            'accounts': {'users': {'anna': 1001}, 'groups': {'projects': 2000}}}}
@@ -166,7 +169,8 @@ class Guest:
         self.log.append('guest reload')
         if self.fail_reload:
             raise RemoteError('ssh broke')
-        return {'loaded': len(request['files']), 'bytes': 9, 'already_there': 0, 'failed': {'count': 0, 'files': []}}
+        return {**({'programs': {'installed': []}} if request.get('programs') else {}),
+                'loaded': len(request['files']), 'bytes': 9, 'already_there': 0, 'failed': {'count': 0, 'files': []}}
 
 
 class RunTest(unittest.TestCase):
@@ -256,6 +260,28 @@ class RunTest(unittest.TestCase):
         self.assertEqual(self.log, ['reader', 'guest reload'])
         self.assertEqual(self.reloaded(guest)[0]['files'], [['/home/anna/hub/m', 7, self.SOURCE, None]])
         self.assertEqual((out['point'], out['what']), ('bbbb2222', 'user:anna'))
+
+    PROGRAM = {'ref': 'app/org.x.Y/x86_64/stable', 'remote': 'flathub', 'commit': 'a' * 64}
+
+    def with_programs(self):
+        session = Session(self.log)
+        session.programs = [self.PROGRAM]
+        session.more = [['/home/anna/.local/share/flatpak/app/x', 7, 'loadable']]
+        return session
+
+    def test_a_persons_own_flatpak_programs_are_installed_again_when_their_home_is_restored(self):
+        guest = Guest(self.log)
+        out = self.run_restore(guest=guest, session=self.with_programs(), stamp='20261228-100000')
+        self.assertEqual(self.reloaded(guest), [{'files': [], 'programs': {
+            'anna': [['app/org.x.Y/x86_64/stable', 'flathub', 'a' * 64]]}}])
+        self.assertNotIn('flatpak', out.get('install_again', {}))
+        self.assertIn('programs', out['loaded'])
+
+    def test_beside_installs_nothing_and_names_the_programs(self):
+        guest = Guest(self.log)
+        out = self.run_restore(guest=guest, session=self.with_programs(), beside=True)
+        self.assertEqual(self.reloaded(guest), [])
+        self.assertEqual(out['install_again']['flatpak'], ['anna: app/org.x.Y/x86_64/stable'])
 
     def test_all_names_the_copies_of_earlier_restores_it_leaves_out(self):
         out = self.run_restore(what='all', beside=True)

@@ -25,6 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import flatpaks  # noqa: E402
 import sources  # noqa: E402
 import stocktake  # noqa: E402
 
@@ -35,7 +36,7 @@ NO_ROOM = 'no room on the disk'
 IN_THE_WAY = 'something else lies there'
 REFUSED = 'not an allowed address or place'
 BROKE = 'the run that fetches for this person failed'
-WHY = (GONE, UNREACHABLE, DIFFERENT, NO_ROOM, IN_THE_WAY, REFUSED, BROKE)
+WHY = (GONE, UNREACHABLE, DIFFERENT, NO_ROOM, IN_THE_WAY, REFUSED, BROKE, *flatpaks.WHY)
 NAMED = 50
 SECONDS = 24 * 3600
 AT_ONCE = 6
@@ -162,6 +163,8 @@ def fetch(request: dict, get=web_get) -> dict:
                 out['already_there'] += 1
             else:
                 out['failed'].append([path, what])
+    if request.get('programs'):
+        out['programs'] = flatpaks.reinstall(request['home'], request['programs'])
     return out
 
 
@@ -186,9 +189,27 @@ def _owner(who: dict, path: str) -> dict:
             'home': account.pw_dir}
 
 
+def _programs_answer(answer: dict, wanted: list) -> dict:
+    refs = {p[0] for p in wanted}
+    names = [*answer['installed'], *answer['newer'], *[r for r, _ in answer['failed']]]
+    if not set(names) <= refs or any(why not in WHY for _, why in answer['failed']):
+        raise ValueError('unexpected answer')
+    return {'installed': answer['installed'], 'there': int(answer['there']), 'newer': answer['newer'],
+            'failed': answer['failed']}
+
+
 def collect(request: dict, spawn=spawn, base: str = '') -> dict:
     people, _ = stocktake._people(base)
     failed, asked = [], {}
+    programs = {'installed': [], 'there': 0, 'newer': [], 'failed': []}
+    homes = {who['name']: (who, [r['path'] for r in roots], r2['path']) for who, roots in people
+             for r2 in roots if r2['kind'] == 'home'}
+    for name, wanted in request.get('programs', {}).items():
+        if name not in homes or homes[name][0]['uid'] == 0:
+            programs['failed'] += [[f'{name}: {p[0]}', REFUSED] for p in wanted]
+            continue
+        who, roots, home = homes[name]
+        asked[(who['uid'], *roots)] = (who, roots, [], home, wanted)
     for item in request['files']:
         path = item[0]
         found = next(((who, [r['path'] for r in roots]) for who, roots in people
@@ -197,22 +218,30 @@ def collect(request: dict, spawn=spawn, base: str = '') -> dict:
         if not who or who['uid'] == 0 or os.path.normpath(path) != path:
             failed.append([path, REFUSED])
             continue
-        asked.setdefault((who['uid'], *found[1]), (who, found[1], []))[2].append(item)
+        asked.setdefault((who['uid'], *found[1]), (who, found[1], [], None, []))[2].append(item)
     out = {'loaded': 0, 'bytes': 0, 'already_there': 0}
-    for who, roots, files in asked.values():
+    for who, roots, files, home, wanted in asked.values():
         try:
-            answer = spawn(who, {'roots': roots, 'files': files})
+            answer = spawn(who, {'roots': roots, 'files': files, **({'home': home, 'programs': wanted} if wanted else {})})
             own = {item[0] for item in files}
             bad = [[p, why] for p, why in answer['failed'] if p in own and why in WHY]
             if len(bad) != len(answer['failed']):
                 raise ValueError('unexpected answer')
             counts = {k: int(answer[k]) for k in out}
+            done = _programs_answer(answer['programs'], wanted) if wanted else None
         except Exception:  # noqa: BLE001 - whatever one person's answer does, the others are reported
             failed += [[item[0], BROKE] for item in files]
+            programs['failed'] += [[f'{who["name"]}: {p[0]}', BROKE] for p in wanted]
             continue
+        if done:
+            programs['installed'] += [f'{who["name"]}: {r}' for r in done['installed']]
+            programs['newer'] += [f'{who["name"]}: {r}' for r in done['newer']]
+            programs['failed'] += [[f'{who["name"]}: {r}', why] for r, why in done['failed']]
+            programs['there'] += done['there']
         failed += bad
         out = {k: v + counts[k] for k, v in out.items()}
-    return {**out, 'failed': {'count': len(failed), 'files': failed[:NAMED]}}
+    return {**out, 'failed': {'count': len(failed), 'files': failed[:NAMED]},
+            **({'programs': programs} if request.get('programs') else {})}
 
 
 def main(argv: list[str]) -> int:

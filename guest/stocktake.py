@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import flatpaks  # noqa: E402
 import proofs  # noqa: E402
 import saves  # noqa: E402
 import sources  # noqa: E402
@@ -200,11 +201,21 @@ def scan(request: dict, fetch=proofs.web_fetch, rules: saves.Saves | None = None
         if reason:
             excluded.append([path, size, mtime, reason, *([source] if source else [])])
 
-    return {'excluded': excluded, 'totals': totals, 'large': _large(folders, [r['path'] for r in roots]),
+    out_paths = {e[0] for e in excluded}
+    notes = sorted({_note(reason, config in out_paths) for config, reason in ctx.unsafe.items()})
+    return {'programs': ctx.programs, 'notes': notes, 'excluded': excluded, 'totals': totals, 'large': _large(folders, [r['path'] for r in roots]),
             'listed': [{'kind': k, 'name': n, 'evidence': e, 'bytes': b, 'files': f}
                        for (k, n, e), (b, f) in sorted(listed.items())],
             'named': [{'path': k, 'bytes': b, 'files': f} for k, (b, f) in sorted(named.items())],
             'cache': hashes.used, **counts}
+
+
+def _note(reason: str, left_out: bool) -> str:
+    what = 'so they are left out and the programs are only named' if left_out else 'and they are in the backup'
+    return f'Flatpak: {reason}, {what}'
+
+
+FLATPAK_NOTES = tuple(_note(r, x) for r in flatpaks.REASONS for x in (True, False))
 
 
 def _tagged(path: str, root: str, tagged: set) -> bool:
@@ -266,6 +277,8 @@ def check(result: dict, roots: list[str]) -> dict:
            'named': [{'path': _text(x['path'], PATH_LENGTH), 'bytes': _number(x['bytes']), 'files': _number(x['files'])}
                      for x in result['named']],
            'unreadable': _number(result['unreadable']), 'truncated': result['truncated'] is True}
+    out['programs'] = [_program(x) for x in result.get('programs', [])]
+    out['notes'] = [x if x in FLATPAK_NOTES else _fail() for x in result.get('notes', [])]
     cache = {}
     for path, (size, mtime, ctime, sums) in result['cache'].items():
         cache[own(path)] = [_number(size), _number(mtime), _number(ctime),
@@ -273,6 +286,13 @@ def check(result: dict, roots: list[str]) -> dict:
                              and re.fullmatch(r'[0-9a-f]{40,128}', h)}]
     out['cache'] = cache
     return out
+
+
+def _program(x: dict) -> dict:
+    ref, remote, commit = _text(x['ref']), _text(x['remote']), _text(x['commit'])
+    if not (flatpaks.APP_RE.fullmatch(ref) and flatpaks.REMOTE_RE.fullmatch(remote) and flatpaks.COMMIT_RE.fullmatch(commit)):
+        _fail()
+    return {'ref': ref, 'remote': remote, 'commit': commit}
 
 
 def _source(rest: list) -> list:

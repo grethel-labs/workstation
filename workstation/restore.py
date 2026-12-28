@@ -168,26 +168,40 @@ def _fetchable(left_out: list, items: list[str]) -> list:
             if source and reason == 'loadable' and _within(p, items)]
 
 
-def _install_again(document: dict, items: list[str]) -> dict:
-    """Left out programs, images and games a person has to install again, by name."""
+def _programs(document: dict, items: list[str]) -> dict:
+    """{person: [[ref, remote, commit]]} of the Flatpak programs whose store lies below the restored paths."""
+    out = {}
+    for name, report in document.get('stocktake', {}).get('people', {}).items():
+        if report.get('programs') and _within(f'/home/{name}/.local/share/flatpak', items):
+            out[name] = [[p['ref'], p['remote'], p['commit']] for p in report['programs']]
+    return out
+
+
+def _install_again(document: dict, items: list[str], installed: dict) -> dict:
+    """Left out programs, images and games a person has to install again, by name. `installed`: what the
+    restore installs itself, per person."""
     stocktake = document.get('stocktake', {})
-    reports = [([f'/home/{n}', f'/library/{n}'], r) for n, r in stocktake.get('people', {}).items()]
-    reports.append((['/workspace', '/library/shared'], stocktake.get('shared') or {}))
+    reports = [(n, [f'/home/{n}', f'/library/{n}'], r) for n, r in stocktake.get('people', {}).items()]
+    reports.append((None, ['/workspace', '/library/shared'], stocktake.get('shared') or {}))
     out: dict[str, set] = {}
-    for folders, report in reports:
+    for person, folders, report in reports:
         if any(_within(f, items) or _within(i, folders) for f in folders for i in items):
             for x in report.get('listed', []):
-                if x['kind'] in ('steam', 'flatpak', 'image'):
+                if x['kind'] in ('steam', 'image'):
                     out.setdefault(x['kind'], set()).add(x['name'])
+                elif x['kind'] == 'flatpak' and person not in installed:
+                    refs = [f'{person}: {p["ref"]}' for p in report.get('programs', [])]
+                    out.setdefault('flatpak', set()).update(refs or [f'{person}: {x["name"]}'])
     return {kind: sorted(names) for kind, names in out.items()}
 
 
-def _fetch_again(guest, files: list) -> dict:
-    """Fetch [[path, size, source, old copy or None]] in the workstation; what fails is said, not raised."""
-    if not files:
+def _fetch_again(guest, files: list, programs: dict) -> dict:
+    """Fetch [[path, size, source, old copy or None]] and install programs in the workstation; what fails is
+    said, not raised."""
+    if not files and not programs:
         return {}
     try:
-        return {'loaded': guest.reload({'files': files})}
+        return {'loaded': guest.reload({'files': files, **({'programs': programs} if programs else {})})}
     except RemoteError as exc:
         return {'loaded': {'error': f'nothing was fetched again ({str(exc)[:200]}); '
                                     f'restore --reload-only tries once more'}}
@@ -236,7 +250,7 @@ def run(cfg: Config, pve, ws: Workstation, guest, state: Path, *, what: str, spe
             _keep(record, {'result': 'failed', 'time': _now(), 'error': str(exc)[:500]})
             raise
     # after the reader is gone: downloads can take long and need neither the repository nor its password
-    out.update(_fetch_again(guest, out.pop('fetch')))
+    out.update(_fetch_again(guest, out.pop('fetch'), out.pop('programs')))
     _keep(record, {'result': 'done', 'time': _now()})
     return {**out, 'safety_point': kept}
 
@@ -249,10 +263,11 @@ def _reload_only(cfg, pve, ws, guest, state, what, spec, open_session) -> dict:
         point = choose(points(ws, session), spec)
         items = items_for(what, _listing(ws, session, password, point['id']))
         document, left_out = _noted(ws, session, password, point['id'])
-    again = _install_again(document, items)
+    programs = _programs(document, items)
+    again = _install_again(document, items, programs)
     return {'point': point['id'], 'point_time': point['time'], 'what': what, 'not_in_point': _missing(left_out, items),
             **({'install_again': again} if again else {}),
-            **_fetch_again(guest, [[*f, None] for f in _fetchable(left_out, items)])}
+            **_fetch_again(guest, [[*f, None] for f in _fetchable(left_out, items)], programs)}
 
 
 def _noted(ws, session, password, short: str) -> tuple[dict, list]:
@@ -311,8 +326,9 @@ def _restore(cfg, pve, ws, guest, session, password, found, what, spec, beside, 
         rest = path[len(item):]
         kept = f'{item}.restored-{stamp}{rest}' if beside else f'{item}.before-restore-{stamp}{rest}'
         fetch.append([kept, size, source, path] if beside else [path, size, source, kept])
-    again = _install_again(document, items)
-    return {'fetch': fetch, **({'install_again': again} if again else {}),
+    programs = {} if beside else _programs(document, items)  # beside: today's installation stays as it is
+    again = _install_again(document, items, programs)
+    return {'fetch': fetch, 'programs': programs, **({'install_again': again} if again else {}),
             'point': short, 'point_time': point['time'], 'what': what, **done, 'files': total['files'],
             'bytes': total['bytes'], 'not_in_point': _missing(left_out, items),
             **({'old_copies_not_restored': old} if old else {}),

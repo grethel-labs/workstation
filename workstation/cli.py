@@ -77,6 +77,7 @@ def report_lines(report: dict) -> list[str]:
                 lines.append(f'  left out {_size(size)} in {files} files: {text}')
         lines += [f'    {" ".join(filter(None, (x["kind"], x["name"])))}: {_size(x["bytes"])}, {x["evidence"]}' for x in r['listed']]
         lines += [f'    chosen: {x["path"]} ({_size(x["bytes"])})' for x in r['named']]
+        lines += [f'  {x}' for x in r.get('notes', [])]
         lines += [f'  not recognised, over 5 GiB, backed up: {x["path"]} ({_size(x["bytes"])})' for x in r['large']]
         if r.get('unreadable'):
             lines.append(f'  could not be read: {r["unreadable"]} (backed up)')

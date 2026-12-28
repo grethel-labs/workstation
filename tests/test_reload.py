@@ -176,6 +176,28 @@ class Collect(unittest.TestCase):
         self.assertEqual((out['loaded'], out['bytes'], out['failed']['count']), (1, 7, 2))
         self.assertEqual(sorted(out['failed']['files']), [['/etc/x', reload.REFUSED], [ben, reload.BROKE]])
 
+    def test_programs_are_installed_by_the_person_and_their_answer_is_checked(self):
+        program = ['app/org.x.Y/x86_64/stable', 'flathub', 'a' * 64]
+        seen = []
+
+        def spawn(who, request):
+            seen.append((who['name'], request['home'], request['programs'], request['files']))
+            return {'loaded': 0, 'bytes': 0, 'already_there': 0, 'failed': [],
+                    'programs': {'installed': [program[0]], 'there': 0, 'newer': [program[0]], 'failed': []}}
+        out = reload.collect({'files': [], 'programs': {'anna': [program], 'nobody': [program]}}, spawn=spawn,
+                             base=self.base)
+        self.assertEqual(seen, [('anna', f'{self.base}/home/anna', [program], [])])
+        self.assertEqual(out['programs'], {'installed': ['anna: ' + program[0]], 'there': 0,
+                                           'newer': ['anna: ' + program[0]],
+                                           'failed': [['nobody: ' + program[0], reload.REFUSED]]})
+
+    def test_a_program_answer_with_other_names_counts_for_nothing(self):
+        program = ['app/org.x.Y/x86_64/stable', 'flathub', 'a' * 64]
+        out = reload.collect({'files': [], 'programs': {'anna': [program]}}, base=self.base, spawn=lambda who, request: {
+            'loaded': 0, 'bytes': 0, 'already_there': 0, 'failed': [],
+            'programs': {'installed': ['free text'], 'there': 0, 'newer': [], 'failed': []}})
+        self.assertEqual(out['programs']['failed'], [['anna: ' + program[0], reload.BROKE]])
+
     def test_a_shared_folder_is_filled_by_the_one_who_owns_it(self):
         seen = []
 
