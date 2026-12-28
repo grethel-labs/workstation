@@ -106,6 +106,9 @@ removing an interface on an existing VM is one planned step (`set_network`) that
 running VM, because cloud-init sets the addresses at boot. The older single `network` block
 on `defaults.bridge` still works and means one interface. `status` lists the addresses the
 guest holds on each interface, such as the one the LAN's DHCP gave it.
+A request is answered through the card it came in on: each card with a gateway also gets that
+gateway as the way out for what carries its address, so a client behind the second card's router
+can connect. What the guest starts by itself still takes the default route.
 [Design](docs/superpowers/specs/2026-12-13-multiple-interfaces-design.md).
 
 GPU profiles: `virgl` (OpenGL; Vulkan falls back to the CPU) and `venus` (adds Vulkan; needs
