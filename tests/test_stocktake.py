@@ -371,8 +371,8 @@ class Proofs(Tree):
 
         def flatpak(published):
             def run(argv):
-                if argv[1] == 'list':  # the column of commits is cut to 12 characters
-                    return 'org.x.Y/x86_64/stable\tflathub\t' + 'd' * 12 + '\n'
+                if argv[1] == 'list':
+                    return 'org.x.Y/x86_64/stable\tflathub\n'
                 if argv[1] == 'info':
                     return 'd' * 64 + '\n'
                 return '' if published and '--commit=' + 'd' * 64 in argv else None  # as the real one: 404 for 12
@@ -389,7 +389,7 @@ class Proofs(Tree):
     def flatpak_scan(self, confirmed=True):
         def run(argv):
             if argv[1] == 'list':
-                ref = 'org.x.Y/x86_64/stable\tflathub\t' + 'd' * 12
+                ref = 'org.x.Y/x86_64/stable\tflathub'
                 return (ref if '--app' in argv else 'app/' + ref) + '\n'
             if argv[1] == 'info':
                 return 'd' * 64 + '\n'
