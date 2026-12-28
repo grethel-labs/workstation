@@ -372,6 +372,8 @@ def _person(name: str, path: str) -> dict:
     return {'name': name, 'uid': st.st_uid, 'gid': st.st_gid, 'groups': [], 'login': login, 'home': path}
 
 
+VOLUME_MARK = '.workstation-volume'
+
 def _people(base: str) -> tuple[list[tuple[dict, list[dict]]], list[str]]:
     """(who reads, which folders) for everything on the data disks, and what is not looked at."""
     found: dict[str, tuple[dict, list]] = {}
@@ -384,6 +386,8 @@ def _people(base: str) -> tuple[list[tuple[dict, list[dict]]], list[str]]:
         for e in entries:
             if e.name == 'lost+found' or (kind == 'library' and e.name == 'shared' and not e.is_symlink()):
                 continue
+            if e.name == VOLUME_MARK and e.is_file(follow_symlinks=False):
+                continue  # our own file on every volume (provision.py)
             if e.is_dir(follow_symlinks=False):
                 person = found.setdefault(e.name, (_person(e.name, e.path), []))
                 person[1].append({'path': e.path, 'kind': kind})

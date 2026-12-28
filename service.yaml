@@ -2,7 +2,7 @@ schemaVersion: v0alpha1
 name: workstation
 status: preview
 capabilities:
-  implemented: [validate, plan, apply, status, health, destroy]
+  implemented: [validate, plan, apply, status, health, points, destroy]
   not_implemented: [backup, restore, upgrade]
 platforms: [proxmox-ve-9]
 dependencies: []

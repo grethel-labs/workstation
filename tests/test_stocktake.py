@@ -456,6 +456,16 @@ class Collect(unittest.TestCase):
         self.assertIn('totals', out['shared'])
         self.assertEqual(out['not_looked_at'], [f'{self.tmp.name}/home/elsewhere'])
 
+    def test_the_mark_of_a_volume_is_not_reported_but_only_that_file(self):
+        for d in ('home', 'library'):
+            Path(f'{self.tmp.name}/{d}/.workstation-volume').write_text('')
+        os.symlink('/tmp', f'{self.tmp.name}/library/.workstation-volume-link')
+        os.makedirs(f'{self.tmp.name}/home/carl')
+        Path(f'{self.tmp.name}/home/notes').write_text('x')
+        out = self.collect(lambda who, request: stocktake.scan(request, fetch=Web(), rules=saves.Saves([], {})))
+        self.assertEqual(out['not_looked_at'],
+                         [f'{self.tmp.name}/home/notes', f'{self.tmp.name}/library/.workstation-volume-link'])
+
     def test_an_answer_nested_without_end_costs_only_that_person(self):
         def spawn(who, request):
             if who['name'] == 'ben':
