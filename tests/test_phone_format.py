@@ -1,9 +1,11 @@
+import copy
 import importlib.util
 import json
 import shutil
 import subprocess
 import sys
 import tempfile
+import os
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -19,6 +21,9 @@ import desktop_watch  # noqa: E402
 
 def line(path, status=200):
     return f' 2026-01-01 [INFO] 10.0.0.1 - - "GET {path} HTTP/1.1" {status} 3'
+
+
+import test_guest  # noqa: E402
 
 
 class Sizes(unittest.TestCase):
@@ -108,6 +113,27 @@ class OwnProcesses(unittest.TestCase):
         self.assertEqual(asked[-1], ['wmctrl', '-i', '-a', '0x00000002'])
 
 
+class StartPagePackages(unittest.TestCase):
+    """The start page draws with GTK; without an animated theme nothing else installs that."""
+    setUp = test_guest.ProvisionDryRun.setUp
+    tearDown = test_guest.ProvisionDryRun.tearDown
+    run_provision = test_guest.ProvisionDryRun.run_provision
+    commands = test_guest.ProvisionDryRun.commands
+
+    def installed(self, phone_mode):
+        doc = test_guest.document()
+        doc['browser']['phone'] = phone_mode
+        self.run_provision(doc)
+        return [a for c in self.commands() if c['argv'][:2] == ['apt-get', 'install'] for a in c['argv']]
+
+    def test_the_phone_format_brings_what_its_start_page_needs(self):
+        for package in ('python3-gi', 'python3-gi-cairo', 'gir1.2-gtk-3.0'):
+            self.assertIn(package, self.installed('format'))
+
+    def test_without_the_format_it_is_not_installed(self):
+        self.assertNotIn('gir1.2-gtk-3.0', self.installed('controls'))
+
+
 class HomeKey(unittest.TestCase):
     def test_home_leads_to_the_start_page_and_from_there_back(self):
         self.assertEqual(phone.home_steps(False, True), ['on'])
@@ -150,11 +176,11 @@ class SetAndRestore(unittest.TestCase):
                       mock.patch.object(phone, 'screen', lambda d: ('Virtual-1', self.size[d])),
                       mock.patch.object(phone, 'set_screen', lambda d, s: self.size.__setitem__(d, s)),
                       mock.patch.object(phone, 'windows', return_value=[]),
-                      mock.patch.object(phone, 'plan_panels', return_value=plan),
+                      mock.patch.object(phone, 'plan_panels', side_effect=lambda: copy.deepcopy(plan)),
                       mock.patch.object(phone, 'put_ids', lambda prop, ids: self.ids.append(ids)),
                       mock.patch.object(phone, 'out', return_value=''),
                       mock.patch.object(phone, 'restart_panel'),
-                      mock.patch.object(phone, 'start_home', lambda d: self.homes.append('start')),
+                      mock.patch.object(phone, 'start_home', self.start_home),
                       mock.patch.object(phone, 'stop_home', lambda d: self.homes.append('stop')),
                       mock.patch.object(phone, 'put_panels_later', lambda sizes: self.later.append(sizes)),
                       mock.patch.object(phone.time, 'sleep'),
@@ -164,6 +190,10 @@ class SetAndRestore(unittest.TestCase):
                       mock.patch.object(phone, 'xfconf_put', self.put)):
             patch.start()
             self.addCleanup(patch.stop)
+
+    def start_home(self, display, quiet=False):
+        self.homes.append('start')
+        return True
 
     def put(self, channel, prop, kind, value):
         if value is None:
@@ -193,6 +223,38 @@ class SetAndRestore(unittest.TestCase):
         self.assertEqual(self.xf, before)
         self.assertEqual(self.ids[-1], [1, 2])
         self.assertEqual(self.homes, ['start', 'start', 'stop'])
+
+    def test_a_phone_back_at_once_does_not_take_shifted_panel_sizes_for_the_persons_own(self):
+        before = dict(self.xf)
+        phone.apply((393, 660), None)
+        phone.restore()
+        self.xf[('xfce4-panel', '/panels/panel-2/size')] = '49'  # the restarting panel wrote it, not yet said again
+        phone.apply((393, 660), None)  # the phone is back within the few seconds
+        phone.restore()
+        self.assertEqual(self.xf, before)
+
+    def test_sizes_the_person_changed_later_stay(self):
+        phone.apply((393, 660), None)
+        phone.restore()
+        pending = phone.pending_panels(':0')
+        os.utime(pending, (0, 0))  # long ago: whoever should have said them again is gone
+        self.xf[('xfce4-panel', '/panels/panel-1/size')] = '40'
+        phone.apply((393, 660), None)
+        phone.restore()
+        self.assertEqual(self.xf[('xfce4-panel', '/panels/panel-1/size')], '40')
+
+    def test_a_start_page_that_cannot_start_is_reported_once(self):
+        said = []
+
+        def fails(display, quiet=False):
+            said.append(not quiet)
+            return False
+
+        with mock.patch.object(phone, 'start_home', fails):
+            phone.apply((393, 660), None)
+            for _ in range(3):
+                phone.tidy((393, 660), None)
+        self.assertEqual(said, [True, False, False, False])
 
     def test_panel_sizes_are_said_again_later_without_waiting(self):
         phone.apply((393, 660), None)

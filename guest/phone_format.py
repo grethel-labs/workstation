@@ -59,6 +59,7 @@ PHONE_ONLY = {('xfwm4', '/general/titleless_maximize'): ('bool', 'true')}
 TOP_PHONE = {'autohide-behavior': '1', 'size': '40'}
 CASCADE = 32  # pixels between windows placed one over the other
 PANEL_SECONDS = 3.0  # a restarted panel is up again
+PANELS_PENDING_SECONDS = 30  # sizes not said again by then are not: they may be changed on purpose since
 RESIZE_SECONDS = 1.0  # programs take the normal scaling a moment after it is set; then they are placed
 
 
@@ -338,18 +339,28 @@ def home_running(display: str) -> bool:
     return bool(out(['pgrep', '-u', str(os.getuid()), '-f', home_pattern(display)]))
 
 
-def start_home(display: str) -> None:
+def start_home(display: str, quiet: bool = False) -> bool:
     """The start page as a service of the person's own manager. Never as a child of this process: that is the
-    desktop watch's, and its restart (every apply) would kill the page and whatever was started from it."""
+    desktop watch's, and its restart (every apply) would kill the page and whatever was started from it.
+    False when it did not start; that is written to the journal unless quiet."""
     if home_running(display):
-        return
+        return True
     manager = manager_env()
     unit = f'ws-phone-home-{re.sub(r"[^0-9]", "", display)}'
     argv = ['systemd-run', '--user', '--quiet', '--collect', f'--unit={unit}', '--', sys.executable, '-I',
             str(Path(__file__).resolve().parent / 'phone_home.py'), display]
     if manager is None or subprocess.run(argv, env={**os.environ, **manager}, check=False, timeout=15).returncode:
-        print('phone format: the start page did not start (no systemd user manager?); the phone has the desktop',
-              file=sys.stderr)
+        if not quiet:
+            print('phone format: the start page did not start (no systemd user manager?); the phone has the desktop',
+                  file=sys.stderr)
+        return False
+    return True
+
+
+def keep_home(display: str, path: Path, state: dict) -> None:
+    """Looked at every few seconds: a start page that does not start is reported the first time only."""
+    state['home_failed'] = not start_home(display, quiet=state.get('home_failed', False))
+    save(path, state)
 
 
 def stop_home(display: str) -> None:
@@ -441,6 +452,7 @@ def apply(css: tuple[int, int], mirror: str | None) -> int:
     if not (session_ready() if state is None else panel_running()):
         return 1  # a session still starting: asked again at the next look
     if state is None:  # save first: whatever happens next, restore knows the way back
+        take_back_pending_panels(display)
         plan = plan_panels()
         if plan is None:
             return 1
@@ -478,8 +490,7 @@ def apply(css: tuple[int, int], mirror: str | None) -> int:
     restart_panel()
     maximize(state, path)  # windows whose minimum size did not fit the old screen
     fit_dialogs(*size)
-    save(path, state)
-    start_home(display)
+    keep_home(display, path, state)
     return 0
 
 
@@ -503,11 +514,29 @@ def put_panels_later(wanted: list[list]) -> None:
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
+def pending_panels(display: str) -> Path:
+    """The panel sizes of a restore that have yet to be said again."""
+    return state_file(display).with_suffix('.panels.json')
+
+
+def take_back_pending_panels(display: str) -> None:
+    """A phone that is back before that happened would note the shifted sizes as the person's own."""
+    path = pending_panels(display)
+    try:
+        if time.time() - path.stat().st_mtime < PANELS_PENDING_SECONDS:
+            put_panels(json.loads(path.read_text()))
+    except (OSError, ValueError):
+        pass
+    path.unlink(missing_ok=True)
+
+
 def panels_again(wanted: list[list]) -> int:
     time.sleep(PANEL_SECONDS)
+    display = os.environ.get('DISPLAY', '').split('.')[0]
     with locked():
-        if load(state_file(os.environ.get('DISPLAY', '').split('.')[0])) is None:  # not for a phone that is back
+        if load(state_file(display)) is None:  # not for a phone that is back
             put_panels(wanted)
+            pending_panels(display).unlink(missing_ok=True)
     return 0
 
 
@@ -556,6 +585,7 @@ def restore() -> int:
         xfconf_put('xsettings', CURSOR, 'int', state['xsettings'][CURSOR])
     restart_panel()
     path.unlink(missing_ok=True)
+    pending_panels(display).write_text(json.dumps(sizes))
     put_panels_later(sizes)
     return 0
 
@@ -581,8 +611,7 @@ def tidy(css: tuple[int, int], mirror: str | None) -> int:
     follow_mirror(mirror, wanted)
     maximize(state, path)
     fit_dialogs(*size)
-    save(path, state)
-    start_home(display)  # again, should it have ended
+    keep_home(display, path, state)  # again, should it have ended
     return 0
 
 

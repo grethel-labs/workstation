@@ -499,6 +499,8 @@ def install_packages(doc: dict | None = None) -> None:
         extra = extra + ['caddy']
     if (doc.get('browser') or {}).get('quality', 'wan') != 'off':
         extra = extra + list(H264_PACKAGES)
+    if (doc.get('browser') or {}).get('enabled') and doc['browser'].get('phone') == 'format':
+        extra = extra + [x for x in ('python3-gi', 'python3-gi-cairo', 'gir1.2-gtk-3.0') if x not in extra]  # phone_home.py
     app_specs = doc.get('apps') or []
     for spec in app_specs:
         repo = spec['apt_repo']
@@ -2751,7 +2753,13 @@ export MESA_VK_WSI_DEBUG=sw
 # Flatpak apps (VS Code, Discord, Prism) need the user's runtime directory; lingering creates it.
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 unset SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS
-exec dbus-launch --exit-with-session startxfce4
+# Logging out ends this session only. The browser's X server stays, so a new session follows; the phone's
+# start page belongs to the ended one and goes with it.
+while :; do
+    dbus-launch --exit-with-session startxfce4
+    pkill -u "$(id -u)" -f "phone_home\\.py $DISPLAY( |$)"
+    sleep 2
+done
 """
 
 # With several interfaces: drop a packet whose source is not routed back through the interface
