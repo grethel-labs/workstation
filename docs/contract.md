@@ -49,7 +49,8 @@ so the crash cannot be analysed afterwards; the journal still says which program
 ## What ends a session
 
 `plan` shows at the setup step of a running VM what `apply` would end: the session at the screen, each
-browser desktop by user, a short drop of browser connections, or nothing. A step that restarts the VM says that it
+browser desktop by user, a short drop of browser connections, a short interruption of the network (two or more
+network cards), or nothing. A step that restarts the VM says that it
 ends every session.
 
 To find out, `plan` copies the guest program into the VM and runs its setup there with writing switched off, on a
