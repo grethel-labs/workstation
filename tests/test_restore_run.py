@@ -248,6 +248,15 @@ class RunTest(unittest.TestCase):
             self.run_restore(pve=pve, beside=True)
         self.assertNotIn('move 9700->9480', self.log)
 
+    def test_a_vm_that_is_not_a_workstation_is_never_touched(self):
+        pve, guest = Pve(self.log), Guest(self.log)
+        pve.confs[9480]['tags'] = 'mine'
+        with self.assertRaisesRegex(restore.RestoreError, 'tagged'):
+            self.run_restore(pve=pve, guest=guest)
+        with self.assertRaisesRegex(restore.RestoreError, 'tagged'):
+            restore.undo(pve, self.ws, guest)
+        self.assertEqual((self.log, guest.requests), ([], []))
+
     def test_a_stopped_vm_cannot_be_restored_into(self):
         pve = Pve(self.log)
         pve.status[9480] = 'stopped'

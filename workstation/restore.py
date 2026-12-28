@@ -158,11 +158,18 @@ def _missing(left_out: list, items: list[str]) -> dict:
     return {'files': len(paths), 'paths': paths[:20]}
 
 
+def _target(pve, ws: Workstation) -> None:
+    """Only the workstation itself, and only while it runs."""
+    if (pve.vm(ws.vmid) or {}).get('status') != 'running':
+        raise RestoreError(f'{ws.name}: the VM must be running for a restore (bin/service apply)')
+    if 'workstation' not in _tags(pve, ws.vmid):
+        raise RestoreError(f'{ws.name}: VM {ws.vmid} is not tagged workstation; it is not touched')
+
+
 def run(cfg: Config, pve, ws: Workstation, guest, state: Path, *, what: str, spec: str, safety,
         beside: bool = False, without_safety_point: bool = False, open_session=None, stamp: str | None = None) -> dict:
     from .backup import _keep, _now, _open, points
-    if (pve.vm(ws.vmid) or {}).get('status') != 'running':
-        raise RestoreError(f'{ws.name}: the VM must be running for a restore (bin/service apply)')
+    _target(pve, ws)
     kept = None
     if not beside:  # today's state first; the old folders stay beside as well
         try:
@@ -187,8 +194,7 @@ def run(cfg: Config, pve, ws: Workstation, guest, state: Path, *, what: str, spe
 
 def undo(pve, ws: Workstation, guest) -> dict:
     """Swap the last restore of this workstation back; needs neither the reader nor the repository."""
-    if (pve.vm(ws.vmid) or {}).get('status') != 'running':
-        raise RestoreError(f'{ws.name}: the VM must be running')
+    _target(pve, ws)
     return guest.restore('undo', {})
 
 
