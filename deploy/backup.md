@@ -54,7 +54,8 @@ pveum user token add ws-backup@pve timer --privsep 0 --output-format json \
 ```
 
 Proxmox drops the rights on a VM when that VM is destroyed: after rebuilding the workstation, run its `acl` line
-again. Way back: `pveum user delete ws-backup@pve` (removes its token and rights), then `pveum role delete NAME`
+again. The same holds for the reader VM: normally it stays (only its system disk is replaced for each run, and
+`destroy` leaves it alone), but if someone deletes it, run the `acl` line for `/vms/$READER` again. Way back: `pveum user delete ws-backup@pve` (removes its token and rights), then `pveum role delete NAME`
 for the six roles.
 
 ## The helper key
