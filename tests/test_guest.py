@@ -213,6 +213,16 @@ class ProvisionDryRun(unittest.TestCase):
         self.assertIn(['gpasswd', '-d', 'carl', 'input'], cmds)  # was a member before (see /etc/group)
         self.assertFalse([a for a in cmds if a[:1] == ['gpasswd'] and a[2] in ('anna', 'ben')])
 
+    KEEP = '/etc/cloud/cloud.cfg.d/99-workstation.cfg'
+
+    def test_cloud_init_keeps_the_host_keys(self):
+        self.run_provision(document())
+        self.assertIn('ssh_deletekeys: false\n', self.read(self.KEEP))
+
+    def test_keeping_the_host_keys_can_be_done_on_its_own(self):
+        self.run_provision({}, 'keep-host-keys')
+        self.assertIn('ssh_deletekeys: false\n', self.read(self.KEEP))
+
     def test_console_user(self):
         self.run_provision(document())
         conf = self.read('/etc/lightdm/lightdm.conf.d/50-workstation.conf')

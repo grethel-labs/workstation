@@ -52,6 +52,17 @@ class SshRunner:
                 known_file = str(self.state_dir / 'known_hosts')
             return fn(key_file, known_file)
 
+    def _refused(self, stderr: str) -> str | None:
+        """What to say when the other side's key is not the trusted one. It is never taken over here."""
+        if 'Host key verification failed' not in stderr:
+            return None
+        remove = 'put the new key into known_hosts in the configuration' if self.known_hosts else \
+            f'run: ssh-keygen -R {self.address} -f {self.state_dir / "known_hosts"}'
+        return (f'{self.address}: Host key verification failed: it presents another SSH host key than the trusted one, '
+                f'nothing was changed. Either the machine was set up again, or something else answers at this address. '
+                f'On its console (Proxmox), compare: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub. '
+                f'Only if it is the right machine, {remove}')
+
     def forget_host_key(self) -> None:
         """Drop the key trusted on first use for this address, e.g. after the VM was created anew."""
         if self.known_hosts:
@@ -70,6 +81,8 @@ class SshRunner:
             except subprocess.TimeoutExpired:
                 raise RemoteError(f'{self.address}: {command[0]} did not finish within {int(timeout)} s') from None
             if p.returncode != 0:
+                if p.returncode == 255 and (said := self._refused(p.stderr)):
+                    raise RemoteError(said, p.stdout, p.returncode)
                 tail = (p.stderr.strip() or p.stdout.strip())[-500:]
                 raise RemoteError(f'{self.address}: {command[0]} failed ({p.returncode}): {tail}', p.stdout, p.returncode)
             return p.stdout
@@ -80,6 +93,8 @@ class SshRunner:
             argv = self._argv(key_file, known_file, 'scp') + ['-r', '-q', str(local), f'{self.user}@{self.address}:{remote}']
             p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
             if p.returncode != 0:
+                if said := self._refused(p.stderr):
+                    raise RemoteError(said)
                 raise RemoteError(f'{self.address}: copy failed ({p.returncode}): {p.stderr.strip()[-500:]}')
         self._with_files(go)
 

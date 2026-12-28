@@ -167,6 +167,9 @@ class World:
                 world.consoles[self.ws.name] = user if not force else user + '!'
                 return {'console': user, 'changed': True}
 
+            def keep_host_keys(self):
+                world.calls.append(('keep_host_keys', self.ws.name))
+
             def restart_pending(self):
                 world.calls.append(('restart_pending', self.ws.name))
                 return {'restarted': ['workstation-kasm@ben.service'], 'failed': [], 'waiting': []}
@@ -472,7 +475,7 @@ class NoHostChannelTest(unittest.TestCase):
         cfg = replace(cfg, workstations=[cfg.workstation('ws-office')], host_display=None,
                       proxmox=replace(cfg.proxmox, host_channel=None))
         w = World()
-        w.vms[9481] = {'status': 'running', 'config': {'tags': 'workstation', 'vga': 'std', 'cores': 4, 'memory': 6144,
+        w.vms[9481] = {'status': 'running', 'config': {'tags': 'workstation', 'ciupgrade': 0, 'vga': 'std', 'cores': 4, 'memory': 6144,
                                                        'net0': 'virtio=BC:24:11:12:34:57,bridge=vmbr0',
                                                        'ipconfig0': 'ip=10.0.0.81/24,gw=10.0.0.1', 'nameserver': '10.0.0.1'}}
         plan = make_plan(cfg, w.pve, None)
