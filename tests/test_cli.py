@@ -167,6 +167,10 @@ class World:
                 world.consoles[self.ws.name] = user if not force else user + '!'
                 return {'console': user, 'changed': True}
 
+            def restart_pending(self):
+                world.calls.append(('restart_pending', self.ws.name))
+                return {'restarted': ['workstation-kasm@ben.service'], 'failed': [], 'waiting': []}
+
             def set_mood(self, doc):
                 world.moods[self.ws.name] = doc
                 return {'mood': doc['id'], 'users': 1}
@@ -403,6 +407,20 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('ws-games: console: no session', out['problems'])
         self.assertIn('ws-games: sunshine: down', out['problems'])
+
+    def test_restarts_lists_what_waits_and_does_it_only_when_asked_to(self):
+        w = World()
+        run_cli(w, 'apply')
+        waiting = {'services': [{'unit': 'workstation-kasm@ben.service', 'since': '2026-12-28T03:00:00+00:00',
+                                 'security': True}]}
+        w.guest_health['ws-games'] = {'restarts': waiting}
+        code, out = run_cli(w, 'restarts', '--only', 'ws-games')
+        self.assertEqual((code, out['result'], out['workstations']['ws-games']), (0, 'listed', waiting))
+        self.assertNotIn(('restart_pending', 'ws-games'), w.calls)
+        code, out = run_cli(w, 'restarts', '--only', 'ws-games', '--now')
+        self.assertEqual((code, out['result']), (0, 'applied'))
+        self.assertIn(('restart_pending', 'ws-games'), w.calls)
+        self.assertEqual(run_cli(w, 'restarts', '--now')[0], 2)  # which workstation must be said
 
     def test_console_force(self):
         w = World()

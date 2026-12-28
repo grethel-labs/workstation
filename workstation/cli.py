@@ -23,7 +23,7 @@ from .ssh import HostHelper, RemoteError, SshRunner
 
 NAME = 'workstation'
 CLIENT_NAME_RE = re.compile(r'[A-Za-z0-9 ._-]{1,40}')
-OPERATIONS = ('validate', 'plan', 'apply', 'status', 'health', 'mood', 'console', 'moonlight', 'bookmarks', 'vault-password', 'backup', 'points', 'restore', 'retention', 'check', 'upgrade', 'destroy')
+OPERATIONS = ('validate', 'plan', 'apply', 'status', 'health', 'mood', 'console', 'moonlight', 'restarts', 'bookmarks', 'vault-password', 'backup', 'points', 'restore', 'retention', 'check', 'upgrade', 'destroy')
 OK, FAILED, INVALID, NOT_IMPLEMENTED, UNSUPPORTED = 0, 1, 2, 3, 4
 
 
@@ -173,6 +173,8 @@ def main(argv: list[str] | None = None, factories=None) -> int:
                         help='backup: what a timer runs: make a scheduled point if one is due (backup.schedule)')
     parser.add_argument('--without-safety-point', action='store_true',
                         help="restore even when no point of today's state can be made (the old folders stay either way)")
+    parser.add_argument('--now', action='store_true',
+                        help='restarts: restart what waits, even with someone connected (needs --only)')
     parser.add_argument('--force', action='store_true', help='console: switch even while the holder streams with Moonlight')
     parser.add_argument('--set', metavar='MOOD', help='mood: the mood to show now (an id of guest/moods.json)')
     args = parser.parse_args(argv)
@@ -265,6 +267,9 @@ def main(argv: list[str] | None = None, factories=None) -> int:
             if not re.fullmatch(r'[0-9]{4}', pin):
                 emit({**base, 'result': 'invalid_config', 'error': 'the PIN (four digits, shown by Moonlight) goes on stdin'}, args.format)
                 return INVALID
+    if args.now and (args.operation != 'restarts' or not args.only):
+        emit({**base, 'result': 'invalid_config', 'error': '--now goes with restarts --only NAME'}, args.format)
+        return INVALID
     if args.operation == 'console':
         if not args.set or not USER_RE.fullmatch(args.set):
             emit({**base, 'result': 'invalid_config', 'error': '--set: name the user who gets the console'}, args.format)
@@ -395,6 +400,18 @@ def main(argv: list[str] | None = None, factories=None) -> int:
                 result = {'workstations': {ws.name: g.sunshine_forget(args.unpair)}}
             emit({**base, 'result': 'applied', **result}, args.format)
             return OK
+        if args.operation == 'restarts':
+            out = {}
+            for ws in cfg.workstations:
+                st = pve.vm(ws.vmid)
+                if not (st and st.get('status') == 'running'):
+                    out[ws.name] = {'skipped': 'VM is not running'}
+                else:
+                    out[ws.name] = guest(ws).restart_pending() if args.now else guest(ws).health().get('restarts', {})
+            failed = [f'{n}: {u} did not come back' for n, o in out.items() for u in o.get('failed', [])]
+            emit({**base, 'result': 'failed' if failed else 'applied' if args.now else 'listed', 'workstations': out,
+                  **({'problems': failed} if failed else {})}, args.format)
+            return FAILED if failed else OK
         if args.operation == 'console':
             changed = {}
             for ws in cfg.workstations:

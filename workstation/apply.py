@@ -1,6 +1,8 @@
 """Carry out a plan, and report status and health."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import secrets
 import time
 from dataclasses import replace
@@ -186,6 +188,8 @@ def status(cfg: Config, pve, host, guest_factory, kiosk_in_scope: bool, state=No
                     entry['old_copies'] = h['old_copies']
                 if h.get('volumes'):
                     entry['volumes'] = h['volumes']
+                if h.get('restarts'):
+                    entry['restarts'] = h['restarts']
                 if h.get('egress'):
                     entry['egress'] = h['egress']
                 entry.update(renderer=h.get('renderer'), vulkan=h.get('vulkan'), sunshine=h.get('sunshine'),
@@ -199,6 +203,24 @@ def status(cfg: Config, pve, host, guest_factory, kiosk_in_scope: bool, state=No
             out['kiosk'] = host.kiosk_status()
         except RemoteError as exc:  # for example a key that is limited to the verbs of backups
             out['kiosk'] = {'error': str(exc)}
+    return out
+
+
+def _utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _waiting(name: str, restarts: dict) -> list[str]:
+    """Restarts that wait: of a security update at once, of another once it has waited a day."""
+    out = []
+    for security in (True, False):
+        units = [s['unit'] for s in restarts.get('services', []) if bool(s['security']) == security
+                 and (security or _utc() - datetime.fromisoformat(s['since']) >= timedelta(days=1))]
+        if units:
+            what = 'a security update is not yet active: ' if security else 'an update '
+            out.append(f'{name}: {what}{", ".join(units)} waits for a restart (restarts --now does it at once)')
+    if restarts.get('reboot'):
+        out.append(f'{name}: a new kernel waits for a reboot')
     return out
 
 
@@ -251,6 +273,7 @@ def health_problems(cfg: Config, st: dict) -> list[str]:
         for vol, mounted in (e.get('volumes') or {}).items():
             if not mounted:
                 problems.append(f'{ws.name}: the {vol} volume is not mounted')
+        problems += _waiting(ws.name, e.get('restarts') or {})
         if e.get('console') is False:
             problems.append(f'{ws.name}: the GPU console (LightDM) is not running')
         if ws.egress_blocked and any(not u.full_egress for u in ws.users):
