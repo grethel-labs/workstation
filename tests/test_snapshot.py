@@ -182,6 +182,29 @@ class SnapshotTest(unittest.TestCase):
         self.assertNotIn('recover', self.log.done)
         self.assertNotIn('watch done', self.log.done)
 
+    def test_the_first_snapshot_after_a_killed_one_is_tried_again_once(self):
+        stale = "task x failed: VM 9428 qmp command 'savevm-start' failed - VM snapshot already started"
+        for failures, works in ((1, True), (2, False)):
+            self.log.done.clear()
+            pve = Pve(self.log)
+            left = [failures]
+
+            def wait(upid, timeout=0):
+                if left[0]:
+                    left[0] -= 1
+                    pve.names.clear()  # the failed task cleans up after itself
+                    raise PveError(stale)
+            pve.wait = wait
+            with self.subTest(failures=failures):
+                if works:
+                    with self.disks(pve):
+                        pass
+                else:
+                    with self.assertRaises(snapshot.SnapshotError):
+                        with self.disks(pve):
+                            pass
+                self.assertEqual(self.log.done.count(f'snapshot {NAME}'), 2)
+
     def test_clearing_first_releases_then_detaches_then_deletes(self):
         pve = Pve(self.log)
         pve.names = [NAME, 'before-upgrade']

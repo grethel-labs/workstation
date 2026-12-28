@@ -55,7 +55,7 @@ def clear(cfg: Config, pve, host, ws: Workstation, warn=_say) -> None:
         pve.delete_snapshot(ws.vmid, name)
 
 
-def _take(pve, host, ws: Workstation, name: str) -> bool:
+def _take(pve, host, ws: Workstation, name: str, again: bool = True) -> bool:
     """Take the snapshot; True when the guest's file systems were frozen for it (or it did not run)."""
     upid = pve.snapshot(ws.vmid, name, DESCRIPTION)
     try:
@@ -65,6 +65,8 @@ def _take(pve, host, ws: Workstation, name: str) -> bool:
             raise SnapshotError(f'{ws.name}: the snapshot task still runs and is left to finish: {exc}') from None
         if _locked(pve, ws.vmid):
             _release(host, ws, _say)
+        elif again and 'snapshot already started' in str(exc):  # left in QEMU by a task that was killed;
+            return _take(pve, host, ws, name, again=False)      # this failed try has just cleared it
         raise SnapshotError(f'{ws.name}: the snapshot failed: {exc}') from None
     return not FREEZE_FAILED.search(pve.task_log(upid))
 
