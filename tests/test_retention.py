@@ -89,7 +89,7 @@ class Session:
                                'summary': {'data_added': p.get('added_bytes', 0)}} for p in self.points])
             return {'code': 0, 'stdout': out, 'stderr': ''}
         code = self.check_code if args[0] == 'check' else 0
-        return {'code': code, 'stdout': '', 'stderr': 'pack 1234 is damaged' if code else ''}
+        return {'code': code, 'stdout': '', 'stderr': getattr(self, 'stderr', 'pack 1234 is damaged') if code else ''}
 
 
 class Run(unittest.TestCase):
@@ -162,6 +162,12 @@ class Run(unittest.TestCase):
         self.session.check_code = 0
         self.assertEqual(self.check()['part'], 1)  # the same one again
         self.assertNotIn('refused', self.retain())
+
+    def test_the_finding_is_said_with_the_lines_that_name_it(self):
+        self.session.check_code = 1
+        self.session.stderr = 'Pack ID does not match, want aa, got bb\nfor help see the guide\n  restic repair packs aa\n' \
+            'Fatal: repository contains errors\n'
+        self.assertEqual(self.check()['error'], 'Pack ID does not match, want aa, got bb; Fatal: repository contains errors')
 
     def test_a_check_that_could_not_run_is_no_finding(self):
         self.session.check_code = 11  # the repository is locked by another run

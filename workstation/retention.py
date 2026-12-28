@@ -132,6 +132,13 @@ def run(cfg: Config, pve, ws: Workstation, state: Path, *, apply: bool, open_ses
         return out
 
 
+def _finding(stderr: str) -> str:
+    """restic ends with advice; say the lines that name what is wrong."""
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    named = [line for line in lines if re.search(r'(?i)error|fatal|does not match|damaged|missing', line)]
+    return '; '.join(named[:2] + named[2:][-1:] or lines[-3:])[-500:]
+
+
 def check(cfg: Config, pve, ws: Workstation, state: Path, open_session=None) -> dict:
     """The structure of the repository and one twelfth of its data: the part that waited longest, or one that
     failed before."""
@@ -149,7 +156,7 @@ def check(cfg: Config, pve, ws: Workstation, state: Path, open_session=None) -> 
         damaged = [k for k in damaged if k != part]
     else:
         out['result'] = 'damaged' if answer['code'] == DAMAGED else 'failed'
-        out['error'] = str(answer.get('stderr', '')).replace(password, '***').strip()[-500:]
+        out['error'] = _finding(str(answer.get('stderr', '')).replace(password, '***'))
         if out['result'] == 'damaged' and part not in damaged:
             damaged.append(part)
     if damaged and out['result'] == 'ok':
