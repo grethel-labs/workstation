@@ -26,7 +26,9 @@ Each file falls under the first rule that matches:
 2. a path in `backup.exclude`: left out
 3. it can be loaded again, **with proof**: left out
 4. a cache by a public convention (`~/.cache`, `~/.var/app/*/cache`, a folder with `CACHEDIR.TAG`), the logs of
-   Prism, the Windows system files of Proton: left out; a file above 100 MiB only with proof
+   Prism, the Windows system files of Proton: left out. **Only with proof** (rule 3): a file above 100 MiB, a file
+   in a model folder (`models--*`, `datasets--*`, `spaces--*`, `hub/blobs`, `models`, `whisper`, `checkpoints`) and
+   model weights (`.gguf`, `.safetensors`, `.pt`, `.pth`, `.ckpt`, `.onnx`)
 5. everything else: backed up
 
 Saved games come from the [Ludusavi manifest](https://github.com/mtkennerly/ludusavi-manifest)
@@ -47,8 +49,9 @@ Without a readable Steam manifest, a game is left out only when Steam records it
 newer than its last update, the size fits and there is no known mod folder; otherwise it is backed up whole.
 "According to" means the record is a file in the guest: a wrong record can only leave out files of the person who
 can write it. Anything that cannot be proven is backed up: a source that is unreachable, private or does not know
-the file, a changed or self-made file. This holds in a cache folder too, for every file that looks like a download of
-one of these sources; other files in caches are left out up to 100 MiB (rule 4). Java that Prism downloads is backed up.
+the file, a changed or self-made file. This holds in a cache folder too: a model of one's own is in the backup, also
+beside downloaded ones; so are the small files of a downloaded model that carry no published SHA-256. Other files in
+caches are left out up to 100 MiB (rule 4), each listed in the point with its reason (`left-out.json`). Java that Prism downloads is backed up.
 
 ### What leaves the workstation
 

@@ -6,8 +6,8 @@
     stocktake.py scan      (the person; request on stdin) walks their folders and applies the rules
 
 Rules, the first that matches: 1 saved games and backup.always: backed up; 2 backup.exclude: left out;
-3 can be loaded again, with proof: left out; 4 caches by convention: left out, a file above 100 MB only with
-proof; 5 everything else: backed up. Whatever is uncertain is backed up.
+3 can be loaded again, with proof: left out; 4 caches by convention: left out, a file above 100 MB, one in a
+model folder or with model weights only with proof; 5 everything else: backed up. Whatever is uncertain is backed up.
 
 Files are read with the rights of their owner, never as root: they are the owner's to write, and whoever
 writes them can at most misjudge their own data.
@@ -46,6 +46,9 @@ TAG = b'Signature: 8a477f597d28d172789f06886806bc55'
 CACHE_RE = re.compile(r'^(?:\.cache/|\.var/app/[^/]+/cache/)'
                       r'|(?:^|/)PrismLauncher/(?:instances/[^/]+/\.?minecraft/)?logs/'
                       r'|(?:^|/)steamapps/compatdata/[^/]+/pfx/drive_c/windows/')
+# In a cache, these may be somebody's own work: a file there is left out only with proof (rule 3).
+MODEL_RE = re.compile(r'(?:^|/)(?:(?:models|datasets|spaces)--[^/]+|models|hub/blobs|whisper|checkpoints)/'
+                      r'|(?i:\.(?:gguf|safetensors|pt|pth|ckpt|onnx))$')
 GAME_RE = re.compile(r'(?:^|/)steamapps/common/([^/]+)/(.+)$')
 
 
@@ -182,7 +185,8 @@ def scan(request: dict, fetch=proofs.web_fetch, rules: saves.Saves | None = None
             if proof and (claim.algo is None or hashes(path, claim.algo) == proof):
                 reason = 'loadable'
                 count(listed.setdefault((claim.kind, tidy(claim.name), claim.evidence), [0, 0]), size)
-            elif claim is None and size <= CACHE_PROOF_OVER and (CACHE_RE.search(rel) or _tagged(path, root['path'], tagged)):
+            elif (claim is None and size <= CACHE_PROOF_OVER and not MODEL_RE.search(rel)
+                  and (CACHE_RE.search(rel) or _tagged(path, root['path'], tagged))):
                 reason = 'cache'
             else:
                 folder = os.path.dirname(path)
