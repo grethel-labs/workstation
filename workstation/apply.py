@@ -193,7 +193,10 @@ def status(cfg: Config, pve, host, guest_factory, kiosk_in_scope: bool, state=No
                     entry['addresses'] = h['addresses']
         out['workstations'][ws.name] = entry
     if host is not None and kiosk_in_scope:
-        out['kiosk'] = host.kiosk_status()
+        try:
+            out['kiosk'] = host.kiosk_status()
+        except RemoteError as exc:  # for example a key that is limited to the verbs of backups
+            out['kiosk'] = {'error': str(exc)}
     return out
 
 

@@ -39,6 +39,9 @@ requested verb from `SSH_ORIGINAL_COMMAND`, accepts only its fixed verbs, checks
 argument and writes each call to the journal (`journalctl -t workstation-host`). Any
 other command is refused with exit code 2.
 
+From helper 0.5.0 a key can be limited to some verbs with `workstation-host --only VERB,VERB` as its forced
+command; [scheduled backups](../../deploy/backup.md#the-helper-key) use that.
+
 For backups (helper 0.4.0) it has three more verbs; they take numbers and a snapshot name, never a path:
 
 | Verb | Does |
