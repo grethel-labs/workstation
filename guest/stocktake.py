@@ -302,7 +302,8 @@ def _image(x: dict, own) -> dict:
     if not (podman.REPO_RE.fullmatch(name) and podman.DIGEST_RE.fullmatch(digest)
             and (not tag or podman.TAG_RE.fullmatch(tag))):
         _fail()
-    return {'store': store, 'name': name, 'tag': tag, 'digest': digest}
+    return {'store': store, 'name': name, 'tag': tag, 'digest': digest,
+            **({'also': [_text(n) for n in x['also']]} if x.get('also') else {})}
 
 
 def _source(rest: list) -> list:

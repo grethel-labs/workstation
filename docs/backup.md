@@ -281,6 +281,8 @@ backup as it is, locally built and private images with it.
 - After a restore of the store's folder each image is pulled again as that person, by its digest and without any
   sign-in, and gets its tag back. `loaded.images` names what was pulled and what could not be.
 - An image that is there already is not touched, also when its tag points to a newer one.
+- A further name of a pulled image that no registry gives back (such as `localhost/…`) is named in
+  `loaded.images.names_not_given_back`; `podman tag` sets it again. Points made before this existed do not record it.
 - What is left of the store beside the images (folders, links, Podman's database) stays as it is.
 - `--beside` pulls nothing; `install_again` names the images.
 

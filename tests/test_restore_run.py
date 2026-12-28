@@ -297,6 +297,15 @@ class RunTest(unittest.TestCase):
         self.assertNotIn('image', out.get('install_again', {}))
         self.assertNotIn('/library/anna/containers/storage/overlay/x', out['not_in_point']['paths'])
 
+    def test_a_name_that_a_pull_does_not_give_back_is_named(self):
+        session = self.with_images()
+        session.images = [{**self.IMAGE, 'also': ['localhost/mine:latest']}]
+        for pulled, named in ((['anna: docker.io/library/alpine:3'], ['anna: localhost/mine:latest']), ([], None)):
+            guest = Guest(self.log)
+            guest.reload = lambda request, pulled=pulled: {'images': {'pulled': pulled, 'there': 1, 'failed': []}}
+            out = self.run_restore(what='all', guest=guest, session=session, stamp='20261228-10000' + str(len(pulled)))
+            self.assertEqual(out['loaded']['images'].get('names_not_given_back'), named)
+
     def test_beside_pulls_nothing_and_names_the_images(self):
         guest = Guest(self.log)
         out = self.run_restore(what='all', guest=guest, session=self.with_images(), beside=True)

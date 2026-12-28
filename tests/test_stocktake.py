@@ -436,6 +436,10 @@ class Proofs(Tree):
         self.assertNotIn(f'{base}/volumes/v/_data/f', left)
         self.assertEqual(self.scan(web)['images'], [{'store': os.path.join(self.home, base), 'name': 'docker.io/library/alpine',
                                                      'tag': 'latest', 'digest': 'sha256:' + 'e' * 64}])
+        # a name of its own: a pull does not give it back, so the point keeps it to say so
+        self.put(f'{base}/overlay-images/images.json', json.dumps([{'id': '1', 'digest': 'sha256:' + 'e' * 64,
+                 'names': ['localhost/mine:latest', 'docker.io/library/alpine:latest']}]).encode())
+        self.assertEqual(self.scan(web)['images'][0]['also'], ['localhost/mine:latest'])
         self.put(f'{base}/overlay-containers/containers.json', b'[{"id": "c"}]')
         self.assertEqual(self.scan(web)['images'], [])
         self.assertEqual(self.reasons(self.scan(web)), {})
