@@ -101,6 +101,15 @@ def _deployed(folder: str) -> bool:
         os.path.isfile(x) for x in glob.glob(f'{glob.escape(folder)}/*/metadata'))
 
 
+def _folders(path: str, depth: int) -> list[str]:
+    """Real folders this many levels below path: a link (app/ID/current) is neither listed nor followed."""
+    if os.path.islink(path) or not os.path.isdir(path):
+        return []
+    if not depth:
+        return [path]
+    return [y for name in sorted(os.listdir(path)) for y in _folders(f'{path}/{name}', depth - 1)]
+
+
 def _remove(path: str) -> None:
     if os.path.isdir(path) and not os.path.islink(path):
         shutil.rmtree(path)
@@ -108,20 +117,29 @@ def _remove(path: str) -> None:
         os.unlink(path)
 
 
+def _holds_files(path: str) -> bool:
+    """A regular file anywhere below path, links not counted and not followed."""
+    for folder, _, names in os.walk(path):
+        if any(not os.path.islink(f'{folder}/{n}') for n in names):
+            return True
+    return False
+
+
 def _clear_leftovers(store: str) -> None:
-    """A restored store is only folders and links, which flatpak takes for installed programs. What has no
-    files goes. With nothing installed at all, the whole repository is made anew around settings and keys."""
-    branches = [x for kind in ('app', 'runtime') for x in glob.glob(f'{glob.escape(store)}/{kind}/*/*/*')]
-    if any(_deployed(x) for x in branches):
-        for folder in branches:
-            if not _deployed(folder):
-                _remove(folder)
+    """A restored store is only folders and links, which flatpak takes for installed programs. Only what holds
+    not one file goes. With no file in any program and no object, the repository is made anew around settings
+    and keys."""
+    if not any(_holds_files(f'{store}/{x}') for x in ('app', 'runtime', 'repo/objects')):
+        for rel in ('app', 'runtime', 'appstream', 'exports', '.changed', 'repo/objects', 'repo/refs', 'repo/state',
+                    'repo/tmp', 'repo/extensions'):
+            _remove(f'{store}/{rel}')
+        for rel in ('objects', 'tmp', 'state', 'extensions', 'refs/heads', 'refs/mirrors', 'refs/remotes'):
+            os.makedirs(f'{store}/repo/{rel}', exist_ok=True)
         return
-    for rel in ('app', 'runtime', 'appstream', 'exports', '.changed', 'repo/objects', 'repo/refs', 'repo/state',
-                'repo/tmp', 'repo/extensions'):
-        _remove(f'{store}/{rel}')
-    for rel in ('objects', 'tmp', 'state', 'extensions', 'refs/heads', 'refs/mirrors', 'refs/remotes'):
-        os.makedirs(f'{store}/repo/{rel}', exist_ok=True)
+    for kind in ('app', 'runtime'):
+        for folder in _folders(f'{store}/{kind}', 3):  # ID/ARCH/BRANCH
+            if not _holds_files(folder):
+                _remove(folder)
 
 
 def reinstall(home: str, programs: list, run=run_flatpak) -> dict:
@@ -129,7 +147,9 @@ def reinstall(home: str, programs: list, run=run_flatpak) -> dict:
     out = {'installed': [], 'there': 0, 'newer': [], 'failed': []}
     store = f'{home}/.local/share/flatpak'
     text = None
-    if not any(os.path.islink(x) for x in (f'{home}/.local', f'{home}/.local/share', store, f'{store}/repo')):
+    linked = (f'{home}/.local', f'{home}/.local/share', store, *[f'{store}/{x}' for x in ('repo', 'app', 'runtime',
+                                                                                          'repo/objects')])
+    if not any(os.path.islink(x) for x in linked):
         text = _read(f'{store}/repo/config')
     remotes = verified(text) if text is not None and unsafe(text) is None else set()
     wanted = []

@@ -124,6 +124,44 @@ class Reinstall(unittest.TestCase):
         self.assertEqual((out['there'], out['installed'], fake.calls), (1, [], []))
         self.assertTrue(os.path.exists(f'{self.store}/repo/objects/ab/kept.file'))
 
+    def installed(self, ref=REF, commit=NEW):
+        """A program as flatpak lays it out, with the links it makes beside the folders."""
+        kind, name, arch, branch = ref.split('/')
+        self.put(f'.local/share/flatpak/{ref}/{commit}/metadata', 'x')
+        self.put(f'.local/share/flatpak/{ref}/{commit}/files/bin', 'x')
+        os.symlink(commit, f'{self.store}/{ref}/active')
+        os.symlink(f'{arch}/{branch}', f'{self.store}/{kind}/{name}/current')
+
+    def test_the_link_to_the_current_branch_is_never_taken_for_a_leftover(self):
+        self.installed()
+        self.installed('app/org.z.Z/x86_64/stable')
+        before = sorted((folder, sorted(dirs), sorted(files)) for folder, dirs, files in os.walk(self.store))
+        out = self.run_it(Fake())
+        self.assertEqual((out['there'], out['installed']), (1, []))
+        self.assertEqual(sorted((f, sorted(d), sorted(n)) for f, d, n in os.walk(self.store)), before)
+
+    def test_nothing_reached_through_a_link_is_removed(self):
+        self.installed('app/org.z.Z/x86_64/stable')
+        os.makedirs(f'{self.home}/precious/x86_64/stable')
+        os.symlink(f'{self.home}/precious', f'{self.store}/app/org.linked')
+        self.run_it(Fake())
+        self.assertTrue(os.path.isdir(f'{self.home}/precious/x86_64/stable'))
+
+    def test_nothing_that_holds_a_file_is_ever_removed(self):
+        for rel in ('app/org.half/x86_64/stable/c/files/data', 'repo/objects/ab/object.file'):
+            self.put(f'.local/share/flatpak/{rel}', 'x')
+            self.run_it(Fake())
+            self.assertTrue(os.path.isfile(f'{self.store}/{rel}'), rel)
+            __import__('shutil').rmtree(self.store)
+            self.put('.local/share/flatpak/repo/config', CONFIG)
+
+    def test_a_store_with_linked_folders_is_left_alone(self):
+        os.makedirs(f'{self.home}/elsewhere')
+        os.symlink(f'{self.home}/elsewhere', f'{self.store}/app')
+        fake = Fake()
+        self.assertEqual(self.run_it(fake)['failed'], [[REF, flatpaks.SETTINGS]])
+        self.assertEqual((fake.calls, os.path.islink(f'{self.store}/app')), ([], True))
+
     def test_beside_something_installed_only_the_empty_leftovers_go(self):
         self.skeleton()
         self.put('.local/share/flatpak/app/org.z.Z/x86_64/stable/active/metadata', 'x')
