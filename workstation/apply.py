@@ -7,7 +7,7 @@ import secrets
 import time
 from dataclasses import replace
 
-from .config import TIMEZONE_RE, VOLUMES, Config, ConfigError, Workstation
+from .config import TIMEZONE_RE, VOLUMES, Config, ConfigError, Workstation, displaced_characters
 from . import backup, retention, schedule, snapshot
 from .proxmox import PveError
 from .ssh import RemoteError
@@ -138,6 +138,9 @@ def _run_step(cfg: Config, step: Step, pve, host, guest_factory, results: dict, 
                             **({'workspace': r['workspace']} if r.get('workspace') else {}),
                             **{k: r[k] for k in ('library', 'library_note') if r.get(k)}}
         results[ws.name]['bookmarks'] = refresh_bookmarks(cfg, ws, guest)
+        lost = displaced_characters(ws.browser.extra_characters)
+        if lost and (ws.one_desktop or ws.browser.mirror_console):
+            results[ws.name]['characters_without_key'] = lost
     elif step.kind == 'kiosk_pair':
         ws = cfg.workstation(d['workstation'])
         pin = f'{secrets.randbelow(10000):04d}'

@@ -1,11 +1,77 @@
-#!/bin/sh
-# usage: ws-keys DISPLAY...   (with XAUTHORITY for them)
-# The browser view of the console (kasmxproxy) passes key *codes* on, not characters. A character
-# the US layout lacks arrives only when both X servers have it on the same free key.
-for display in "$@"; do
-    DISPLAY="$display" xmodmap -pke 2>/dev/null | grep -q '^keycode 219 = adiaeresis' && continue
-    DISPLAY="$display" xmodmap \
-        -e 'keycode 219 = adiaeresis Adiaeresis' -e 'keycode 222 = odiaeresis Odiaeresis' \
-        -e 'keycode 230 = udiaeresis Udiaeresis' -e 'keycode 248 = ssharp ssharp' \
-        -e 'keycode 197 = EuroSign EuroSign' -e 'keycode 217 = section degree' 2>/dev/null
-done
+#!/usr/bin/env python3
+"""usage: ws-keys DISPLAY...   (with XAUTHORITY for them)
+
+The browser view of the console (kasmxproxy) passes key *codes* on, not characters. A character the US
+layout lacks arrives only when both X servers have it on the same free key: the fixed six first, then what
+/etc/workstation/keys names, as far as keys are free on all of them. Keys in use are never changed.
+"""
+import os
+import re
+import subprocess
+import sys
+
+FIXED = ('keycode 219 = adiaeresis Adiaeresis', 'keycode 222 = odiaeresis Odiaeresis',
+         'keycode 230 = udiaeresis Udiaeresis', 'keycode 248 = ssharp ssharp',
+         'keycode 197 = EuroSign EuroSign', 'keycode 217 = section degree')
+MARK = (219, 0xe4)  # the fixed six are there
+
+
+def xmodmap(display: str, *args: str) -> str | None:
+    done = subprocess.run(['xmodmap', *args], env=dict(os.environ, DISPLAY=display), capture_output=True,
+                          text=True, check=False)
+    return done.stdout if done.returncode == 0 else None
+
+
+def keymap(display: str) -> dict[int, tuple] | None:
+    """{key code: its first two symbols; () for a free key}"""
+    out = xmodmap(display, '-pk')
+    if out is None:
+        return None
+    lines = (re.match(r'\s*(\d+)\s*(.*)', line) for line in out.splitlines())
+    return {int(m[1]): tuple(int(s, 16) for s in re.findall(r'0x([0-9a-f]+)', m[2]))[:2] for m in lines if m}
+
+
+def pair(character: str) -> tuple[int, int]:
+    """The symbols of a key with a character and its capital (Latin-1: its code point; œ has its own)."""
+    def symbol(c: str) -> int:
+        return {'œ': 0x13bd, 'Œ': 0x13bc, '€': 0x20ac}.get(c, ord(c))
+    capital = character.upper()
+    if len(capital) != 1 or (ord(capital) > 0xff and capital != 'Œ'):
+        capital = character  # µ, ÿ, ß have no capital a key could carry
+    return symbol(character), symbol(capital)
+
+
+def main(displays: list[str]) -> None:
+    for display in displays:
+        keys = keymap(display)
+        if keys is not None and keys.get(MARK[0], ())[:1] != (MARK[1],):
+            xmodmap(display, *[a for line in FIXED for a in ('-e', line)])
+    try:
+        with open(os.environ.get('WS_KEYS_FILE', '/etc/workstation/keys'), encoding='utf-8') as f:
+            wanted = f.read().strip()
+    except OSError:
+        return
+    maps = {d: keymap(d) for d in displays}
+    if any(m is None for m in maps.values()):
+        return  # a screen that is not up yet: the keys must be the same on all of them
+    todo = {d: [] for d in displays}
+    for character in wanted:
+        symbols = pair(character)
+        fits = [code for code in sorted(set.intersection(*(set(m) for m in maps.values())))
+                if all(m[code] in ((), symbols) for m in maps.values())]
+        # the key that carries it somewhere already, else the first free one
+        code = next((c for c in fits if any(m[c] == symbols for m in maps.values())),
+                    next(iter(fits), None))
+        if code is None:
+            continue
+        for display, m in maps.items():
+            if m[code] != symbols:
+                todo[display] += ['-e', f'keycode {code} = 0x{symbols[0]:04x} 0x{symbols[1]:04x}']
+                m[code] = symbols
+    for display, args in todo.items():
+        if args:
+            xmodmap(display, *args)
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

@@ -540,6 +540,7 @@
               "tls_key": {
                 "$ref": "#/$defs/secret"
               },
+              "extra_characters": {"type": "string", "default": "", "description": "own characters for the mirrored console (docs/operations/fernzugriff.md); they come before the standard set é è à ç ñ ê â î ô û ù µ, at most 12"},
               "mirror_console": {
                 "type": "boolean",
                 "default": false,
