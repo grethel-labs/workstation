@@ -1,4 +1,5 @@
 """With several network cards a request is answered through the card it came in on."""
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -57,10 +58,58 @@ class Apply(unittest.TestCase):
                 left[argv[-1]] -= 1
                 return '' if left[argv[-1]] >= 0 else None  # None: nothing left to delete
             return ''
-        routes.apply(run)
+        routes.apply(run, clear=True)
         deleted = [a for a in asked if a[2:4] == ['rule', 'del']]
         self.assertEqual({a[-1] for a in deleted}, {'20000', '20001'})
         self.assertEqual({a[1] for a in deleted}, {'-4', '-6'})
+
+    def kernel(self, rules, routes_in_tables):
+        """run() of a guest with two cards; rules and routes as `ip -j` shows them."""
+        asked = []
+
+        def run(argv):
+            asked.append(argv)
+            if argv[1] == '-j':
+                if argv[2] == '-6':
+                    return '[]'
+                if argv[3] == 'addr':
+                    return json.dumps(ADDRS)
+                if argv[3] == 'rule':
+                    return json.dumps(rules)
+                return json.dumps(TWO if 'main' in argv else routes_in_tables)
+            return None if argv[2:4] == ['rule', 'del'] else ''
+        return run, asked
+
+    RULES = [{'priority': 0, 'src': 'all', 'table': 'local'},
+             *[{'priority': 20000, 'src': a, 'table': 'main', 'suppress_prefixlen': 0}
+               for a in ('10.0.0.5', '192.168.1.7')],
+             {'priority': 20001, 'src': '10.0.0.5', 'table': '202'},
+             {'priority': 20001, 'src': '192.168.1.7', 'table': '203'},
+             {'priority': 32766, 'src': 'all', 'table': 'main'}]
+    TABLES = [{'dst': 'default', 'gateway': '10.0.0.1', 'dev': 'eth0', 'table': '202'},
+              {'dst': 'default', 'gateway': '192.168.1.1', 'dev': 'eth1', 'table': '203'}, *TWO]
+
+    def test_nothing_is_touched_when_everything_is_already_so(self):
+        # the hook also runs on a lease renewal: a running stream must not see a gap
+        run, asked = self.kernel(self.RULES, self.TABLES)
+        routes.apply(run)
+        self.assertEqual([a for a in asked if a[1] != '-j'], [])
+
+    def test_a_changed_address_or_gateway_sets_them_anew(self):
+        stale = [dict(r, src='192.168.1.9') if r.get('src') == '192.168.1.7' else r for r in self.RULES]
+        moved = [dict(r, gateway='192.168.1.254') if r.get('table') == '203' else r for r in self.TABLES]
+        for rules, tables in ((stale, self.TABLES), (self.RULES, moved), (self.RULES[:1], [])):
+            run, asked = self.kernel(rules, tables)
+            routes.apply(run)
+            self.assertIn(['ip', '-4', 'rule', 'add', 'from', '192.168.1.7', 'lookup', '203', 'priority', '20001'], asked)
+
+    def test_rules_left_from_a_second_card_that_is_gone_are_removed(self):
+        run, asked = self.kernel(self.RULES, [])
+
+        def one_card(argv):
+            return json.dumps(TWO[:1]) if argv[1] == '-j' and 'main' in argv else run(argv)
+        routes.apply(one_card)
+        self.assertIn(['ip', '-4', 'rule', 'del', 'priority', '20001'], asked)
 
 
 if __name__ == '__main__':

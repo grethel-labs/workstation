@@ -42,17 +42,43 @@ def plan(family: str, addresses: list[dict], routes: list[dict]) -> list[list[st
     return out
 
 
+def _wanted(commands: list[list[str]]) -> tuple[list, list]:
+    """What the commands of plan() make: (rules, routes of the cards' tables), each sorted."""
+    rules, routes = [], []
+    for c in commands:
+        if c[2] == 'rule':
+            rules.append((int(c[-1]), c[5], c[7]))
+        else:
+            routes.append((c[-1], c[6], c[8]))
+    return sorted(rules), sorted(routes)
+
+
+def _there(run, family: str, tables: set[str]) -> tuple[list, list]:
+    """The same of what the kernel holds now: our rules, and the default routes of these tables."""
+    rules = json.loads(run(['ip', '-j', family, 'rule', 'show']) or '[]')
+    routes = json.loads(run(['ip', '-j', family, 'route', 'show', 'table', 'all', 'default']) or '[]')
+    return (sorted((r['priority'], r.get('src'), str(r.get('table'))) for r in rules
+                   if str(r.get('priority')) in (SPECIFIC, PER_CARD)),
+            sorted((str(r.get('table')), r.get('gateway'), r.get('dev')) for r in routes
+                   if str(r.get('table')) in tables))
+
+
 def apply(run, clear: bool = False) -> None:
-    """run(argv) gives the output, None when the command failed."""
+    """run(argv) gives the output, None when the command failed. What is already so is not touched: the hook
+    also runs when nothing changed, and removing the rules would let a running stream leave the wrong way."""
     for family in ('-4', '-6'):
+        commands = []
+        if not clear:
+            addresses = json.loads(run(['ip', '-j', family, 'addr', 'show']) or '[]')
+            defaults = json.loads(run(['ip', '-j', family, 'route', 'show', 'table', 'main', 'default']) or '[]')
+            commands = plan(family, addresses, defaults)
+            rules, tables = _wanted(commands)
+            if _there(run, family, {t for t, _, _ in tables}) == (rules, tables):
+                continue
         for priority in (SPECIFIC, PER_CARD):
             while run(['ip', family, 'rule', 'del', 'priority', priority]) is not None:
                 pass
-        if clear:
-            continue
-        addresses = json.loads(run(['ip', '-j', family, 'addr', 'show']) or '[]')
-        routes = json.loads(run(['ip', '-j', family, 'route', 'show', 'table', 'main', 'default']) or '[]')
-        for argv in plan(family, addresses, routes):
+        for argv in commands:
             run(argv)
 
 
