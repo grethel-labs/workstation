@@ -1,7 +1,7 @@
 # Service contract
 
 `./bin/service OPERATION --config PATH [--format human|json] [--only NAME] [--yes] [--set MOOD]`
-(`restore` also takes `--point`, `--what`, `--beside`, `--undo`, `--without-safety-point`; `backup` takes `--scheduled` or `--due`)
+(`restore` also takes `--point`, `--what`, `--beside`, `--undo`, `--without-safety-point`; `backup` takes `--scheduled` or `--due`; `check` takes `--restore-test` and `--point`)
 
 | Operation | What it does | Exit code |
 | --- | --- | --- |
