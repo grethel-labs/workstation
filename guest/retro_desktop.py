@@ -444,6 +444,8 @@ def main() -> int:
 
     area.connect('draw', on_draw)
     Gdk.Screen.get_default().connect('size-changed', lambda *_: GLib.idle_add(rebuild))
+    # scaling by two (the phone format) starts after the screen has its new size, and that size stays the same
+    win.connect('notify::scale-factor', lambda *_: GLib.idle_add(rebuild))
     win.connect('delete-event', lambda *_: True)  # Alt+F4 on the empty desktop must not end the desktop
     win.connect('destroy', Gtk.main_quit)
     rebuild()

@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -185,6 +186,36 @@ class Resolve(unittest.TestCase):
         full = themes.apt([themes.resolve({'theme': 'retro-space', 'widgets': ['visualizer', 'bonsai']})])
         for pkg in ('python3-gi-cairo', 'pulseaudio-utils', 'cbonsai', 'fastfetch', 'python3-numpy'):
             self.assertIn(pkg, full)
+
+
+class DesktopSize(unittest.TestCase):
+    """retro_desktop.py with stand-ins for GTK: the window follows the screen's logical size."""
+
+    def test_a_scaling_change_without_another_screen_size_rebuilds_the_window(self):
+        import retro_desktop
+        screen = mock.MagicMock()
+        screen.get_width.return_value, screen.get_height.return_value = 1080, 1926
+        connected, sizes = {}, []
+        win = mock.MagicMock()
+        win.connect.side_effect = lambda signal, handler: connected.__setitem__(signal, handler)
+        win.resize.side_effect = lambda w, h: sizes.append((w, h))
+        repo = mock.MagicMock()
+        repo.Gtk.Window.return_value = win
+        repo.Gdk.Screen.get_default.return_value = screen
+        repo.GLib.idle_add.side_effect = lambda f: f()
+        gi = mock.MagicMock(repository=repo)
+        with tempfile.TemporaryDirectory() as home:
+            config = Path(home) / 'theme.json'
+            config.write_text(json.dumps({'theme': 'retro-space', 'widgets': [],
+                                          'wallpaper': {'scene': 'space', 'animated': False, 'fps': 4}}))
+            with mock.patch.dict(sys.modules, {'gi': gi, 'gi.repository': repo, 'cairo': mock.MagicMock()}), \
+                    mock.patch.dict(os.environ, {'HOME': home}), \
+                    mock.patch.object(sys, 'argv', ['retro_desktop.py', '--config', str(config)]):
+                self.assertEqual(retro_desktop.main(), 0)
+                # Xfce scales by two only after the screen has its new size: the logical size halves
+                screen.get_width.return_value, screen.get_height.return_value = 540, 963
+                connected['notify::scale-factor'](win, None)
+        self.assertEqual(sizes, [(1080, 1926), (540, 963)])
 
 
 class SkyMotion(unittest.TestCase):
