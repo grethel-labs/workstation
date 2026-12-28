@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from dataclasses import replace
@@ -1231,10 +1232,41 @@ class OneDesktopModuleTest(unittest.TestCase):
             def read(self):
                 return self.text.encode()
         for state, expected in (('SUNSHINE_SERVER_BUSY', True), ('SUNSHINE_SERVER_FREE', False)):
-            with mock.patch.object(self.mod.urllib.request, 'urlopen', lambda *a, **k: Resp(f'<root><state>{state}</state></root>')):
+            with mock.patch.object(self.mod.urllib.request, 'urlopen', lambda *a, **k: Resp(f'<root><state>{state}</state></root>')), \
+                    mock.patch.object(self.mod, 'run', return_value=''):
                 self.assertEqual(self.mod.sunshine_busy(), expected)
         with mock.patch.object(self.mod.urllib.request, 'urlopen', side_effect=OSError('refused')):
             self.assertFalse(self.mod.sunshine_busy())  # Sunshine down: nobody is streaming
+
+    def busy_app(self, sockets='', disconnected=None, fails=None):
+        """Sunshine's app runs: is someone streaming? sockets: what ss shows for the stream's ports;
+        disconnected: seconds since a client last left, as the journal has it."""
+        def run(argv, **kw):
+            if argv[0] == fails:
+                raise RuntimeError(f'{fails} failed')
+            if argv[0] == 'ss':
+                return sockets
+            return '' if disconnected is None else \
+                f'{time.time() - disconnected:.6f} ws sunshine[1]: Info: CLIENT DISCONNECTED\n'
+        resp = mock.MagicMock()
+        resp.__enter__.return_value.read.return_value = b'<root><state>SUNSHINE_SERVER_BUSY</state></root>'
+        with mock.patch.object(self.mod.urllib.request, 'urlopen', return_value=resp), \
+                mock.patch.object(self.mod, 'run', run), mock.patch.object(self.mod, 'DRYRUN', False):
+            return self.mod.sunshine_busy()
+
+    def test_a_connected_client_streams(self):
+        self.assertTrue(self.busy_app(sockets='UNCONN 0 0 0.0.0.0:47999 0.0.0.0:*\n', disconnected=3600))
+
+    def test_a_dropped_connection_still_counts_for_a_while(self):
+        self.assertTrue(self.busy_app(disconnected=9 * 60))
+
+    def test_a_stream_left_disconnected_counts_no_longer(self):
+        self.assertFalse(self.busy_app(disconnected=11 * 60))
+
+    def test_what_cannot_be_told_counts_as_streaming(self):
+        self.assertTrue(self.busy_app())  # the journal says nothing
+        self.assertTrue(self.busy_app(disconnected=3600, fails='ss'))
+        self.assertTrue(self.busy_app(fails='journalctl'))
 
     def test_who_is_busy_moonlight_and_open_browser_desktops(self):
         sessions = {'kasm': {'anna': {'port': 8444}, 'ben': {'port': 8444, 'local_port': 8446}}}

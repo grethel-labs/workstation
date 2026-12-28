@@ -1240,11 +1240,14 @@ def setup_console_switch(holders: list[str], follow: bool) -> None:
 GRACE_SECONDS = 10  # what a person's programs get to close (or to save) before the session ends
 CONSOLE_LOCK = '/run/workstation-console.lock'
 SERVERINFO = 'http://127.0.0.1:47989/serverinfo'
+STREAM_PORTS = '( sport >= :47998 and sport <= :48000 )'  # video, control and audio of a running stream
+STREAM_AWAY_SECONDS = 600
 
 
 def sunshine_busy(strict: bool = False) -> bool:
-    """True while someone streams the console with Moonlight (Sunshine reports it in /serverinfo). strict: a
-    Sunshine that runs but does not answer is an error instead of "nobody"."""
+    """True while someone streams the console with Moonlight. strict: a Sunshine that runs but does not answer
+    is an error instead of "nobody". Sunshine says it is busy for as long as the streamed app runs, also after
+    the client only disconnected: whether one is still there is asked separately."""
     if DRYRUN:
         return p('/run/workstation-sunshine-busy').exists()
     try:
@@ -1255,7 +1258,20 @@ def sunshine_busy(strict: bool = False) -> bool:
             raise RuntimeError(f'Sunshine runs but does not answer: {exc}') from None
         return False  # Sunshine is down: nobody streams
     m = re.search(r'<state>(\w+)</state>', text)
-    return bool(m and m.group(1) == 'SUNSHINE_SERVER_BUSY')
+    return bool(m and m.group(1) == 'SUNSHINE_SERVER_BUSY') and stream_client_lately()
+
+
+def stream_client_lately() -> bool:
+    """A Moonlight client is connected, or left a short while ago (a network that drops for a moment must not
+    hand the screen to someone else). What cannot be told counts as connected."""
+    try:
+        if run(['ss', '-Huan', STREAM_PORTS]).strip():  # Sunshine holds these only while a client is there
+            return True
+        last = run(['journalctl', '-b', '-q', '-o', 'short-unix', '_COMM=sunshine', '-g', 'CLIENT DISCONNECTED',
+                    '--reverse', '-n', '1']).split()
+        return time.time() - float(last[0]) < STREAM_AWAY_SECONDS
+    except (RuntimeError, OSError, IndexError, ValueError):
+        return True
 
 
 def seat_session_id(name: str) -> str | None:

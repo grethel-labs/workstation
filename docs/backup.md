@@ -327,7 +327,7 @@ workstations with `backup.schedule`:
 | due | no complete point since the last `at` (local time of the machine with the timer); a missed time is caught up at the next run |
 | stopped VM | is backed up as it is |
 | after a failure | the next try is 4 hours later |
-| someone streams | waits while a Moonlight stream runs or a browser desktop is open (a forgotten tab counts too; the desktop the host's kiosk shows does not). After 36 hours without a complete point it backs up anyway and says `while_in_use`. If the guest cannot be asked, it backs up |
+| someone streams | waits while someone [streams with Moonlight](contract.md#who-is-streaming) or a browser desktop is open (a forgotten tab counts too; the desktop the host's kiosk shows does not). After 36 hours without a complete point it backs up anyway and says `while_in_use`. If the guest cannot be asked, it backs up |
 | not noticed | games played on a screen attached to the host, without a stream |
 | retention | only with `retention: true`: once a week, from 7 complete scheduled points on. **It removes without asking** |
 | check | once a month, from 3 complete scheduled points on |
