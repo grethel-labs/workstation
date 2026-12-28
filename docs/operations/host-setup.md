@@ -47,7 +47,8 @@ For backups (helper 0.4.0) it has three more verbs; they take numbers and a snap
 | `snap-detach READER` | takes every snapshot disk from the reader and deactivates it; refused while the reader runs (Proxmox would unplug a mounted disk) |
 | `snap-recover VMID` | releases a workstation that a backup snapshot left locked: unlock, resume, thaw, remove the half-made snapshot. Only for its own snapshot names and only when no snapshot task runs. It names volumes the removal left behind |
 
-Updating from 0.3.x only replaces the helper's file; `prepare` is not run again for it.
+Updating from 0.3.x only replaces the helper's file; `prepare` is not run again for it. Backups need 0.4.3 or newer:
+older ones do not find the data disks and refuse (`holds no data disk`).
 
 **Cluster note:** on Proxmox VE `/root/.ssh/authorized_keys` is a link to
 `/etc/pve/priv/authorized_keys`, which every node of a cluster shares. The key is
