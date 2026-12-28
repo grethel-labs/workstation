@@ -118,7 +118,13 @@ every backup is lost.** Workstations that share a repository need the same `pass
 does. It is the VM `backup_reader.vmid`, tagged `ws-reader` (another VM at that number is never touched). Every
 run makes its system disk anew from `defaults.image` and deletes it afterwards. A small cache disk without
 secrets stays with the stopped VM. Its firewall drops everything except SSH from `provisioning.source_network`,
-name resolution at `dns`, and the repository; it forwards nothing. The caller loads `restic` (and `rclone` when
+name resolution at `dns`, and the repository; it forwards nothing. Before anything is sent to it, the caller
+checks that the machine at that address is the VM it just made (a mark in its `authorized_keys`), so a
+workstation on the same network cannot pose as the reader. The caller loads `restic` (and `rclone` when
 needed) in a fixed release, checks its SHA-256 and copies it in. The secrets go in on standard input and are in
 restic's environment and in memory only for that call. Whoever is root on the Proxmox host can read the memory
 of this VM, as of every VM.
+
+A server with a certificate of its own authority (`rest:`, `s3:`, WebDAV through `rclone:`) cannot be used yet:
+the certificate must be one the reader's system trusts. A token that `rclone` renews during a run is not written
+back to `rclone_config`.

@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -103,6 +104,9 @@ def setup(**repository):
     return cfg, cfg.workstations[0].repository
 
 
+LSBLK = json.dumps({'blockdevices': [{'path': '/dev/sda', 'serial': 'drive-scsi0'}, {'path': '/dev/sdb', 'serial': 'ws-cache'}]})
+
+
 class SealTest(unittest.TestCase):
     def test_only_the_repository_the_dns_server_and_ssh_from_the_caller(self):
         rules = reader.nft_rules([('192.0.2.7', 8000), ('0.0.0.0/0', 443)], ['192.0.2.53'], '198.51.100.0/24')
@@ -126,10 +130,16 @@ class LifeTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.cfg, self.repository = setup()
-        self.runner = FakeRunner({'getent': '192.0.2.7 STREAM backup.example\n192.0.2.7 DGRAM\n'})
+        self.runner = FakeRunner({'getent': '192.0.2.7 STREAM backup.example\n192.0.2.7 DGRAM\n', 'lsblk': LSBLK})
         self.pve = FakePve()
+        self.runner.answers['authorized_keys'] = lambda stdin: self.keys(self.pve)
+
+    def keys(self, pve):
+        return urllib.parse.unquote(pve.vms[self.cfg.backup_reader.vmid]['config']['sshkeys'])
 
     def session(self, pve=None):
+        if pve is not None:
+            self.runner.answers['authorized_keys'] = lambda stdin: self.keys(pve)
         return reader.session(self.cfg, self.pve if pve is None else pve, self.repository, self.runner,
                               Path(self.tmp.name), tools_fetch=lambda names, cache: {n: Path(self.tmp.name) / n for n in names})
 
@@ -188,6 +198,36 @@ class LifeTest(unittest.TestCase):
                 raise RuntimeError('boom')
         conf = self.pve.vms[self.cfg.backup_reader.vmid]['config']
         self.assertNotIn('scsi0', conf)
+
+    def test_the_cache_disk_is_found_by_its_serial_and_formatted_only_when_new(self):
+        with self.session():
+            pass
+        self.assertNotIn('mkfs', str(self.runner.commands))
+        self.assertIn('/dev/sdb', next(c for c, _ in self.runner.commands if 'mount' in c))
+        self.runner.commands.clear()
+        self.runner.answers['blkid'] = RemoteError('no file system')
+        with self.session():
+            pass
+        self.assertIn('/dev/sdb', next(c for c, _ in self.runner.commands if 'mkfs.ext4' in c))
+
+    def test_a_machine_that_only_took_the_address_gets_nothing(self):
+        self.runner.answers['authorized_keys'] = 'ssh-ed25519 AAAA somebody-else\n'
+        with self.assertRaises(reader.ReaderError):
+            with self.session():
+                self.fail('no session with an impostor')
+        self.assertFalse([c for c, stdin in self.runner.commands if stdin or c[0] == 'copy'])
+
+    def test_a_start_that_fails_is_the_error_and_the_system_disk_still_goes(self):
+        def start(vmid):
+            raise RuntimeError('start failed')
+
+        def shutdown(vmid, timeout=0):
+            raise AssertionError('a stopped VM is not shut down')
+        self.pve.start, self.pve.shutdown = start, shutdown
+        with self.assertRaisesRegex(RuntimeError, 'start failed'):
+            with self.session():
+                pass
+        self.assertNotIn('scsi0', self.pve.vms[self.cfg.backup_reader.vmid]['config'])
 
     def test_secrets_travel_on_stdin_only(self):
         os.environ.update(WS_REPO_PW='pw-SECRET', WS_KEY='key-SECRET')

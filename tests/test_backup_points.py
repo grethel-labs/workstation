@@ -112,6 +112,13 @@ class PointsTest(unittest.TestCase):
         with self.assertRaisesRegex(backup.BackupError, '--create-repository'):
             backup.points(self.ws, FakeSession())
 
+    def test_a_message_of_restic_is_shown_as_text(self):
+        session = mock.Mock()
+        session.restic.return_value = {'code': 1, 'stdout': '',
+                                       'stderr': '{"message_type":"exit_error","code":1,"message":"Fatal: no route"}\n'}
+        with self.assertRaisesRegex(backup.BackupError, r'exit 1\): Fatal: no route$'):
+            backup.points(self.ws, session)
+
     def test_errors_of_restic_do_not_repeat_the_password(self):
         session = mock.Mock()
         session.restic.return_value = {'code': 1, 'stdout': '', 'stderr': 'bad thing pw'}

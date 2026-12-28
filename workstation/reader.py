@@ -9,6 +9,7 @@ import contextlib
 import fcntl
 import ipaddress
 import json
+import secrets
 import urllib.parse
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from .guest import Guest
 from .ssh import RemoteError, SshRunner
 
 TAG = 'ws-reader'
-CACHE_DEVICE = '/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_ws-cache'
+CACHE_SERIAL = 'ws-cache'
 SCRIPT = Path(__file__).resolve().parents[1] / 'reader' / 'run.py'
 INSTALL = '/usr/local/lib/ws-reader/run.py'
 SYSTEM_GIB, CACHE_GIB, MEMORY_MIB, CORES = 8, 8, 2048, 2
@@ -82,8 +83,8 @@ def _drop_system(pve, vmid: int) -> None:
             pve.set_config(vmid, delete=key)
 
 
-def _prepare_vm(cfg: Config, pve) -> None:
-    """A stopped reader VM with a fresh system disk from the cloud image."""
+def _prepare_vm(cfg: Config, pve) -> str:
+    """A stopped reader VM with a fresh system disk from the cloud image; returns the mark written into it."""
     r, d = cfg.backup_reader, cfg.defaults
     status = pve.vm(r.vmid)
     if status is not None:
@@ -95,9 +96,10 @@ def _prepare_vm(cfg: Config, pve) -> None:
         _drop_system(pve, r.vmid)
     net = f'virtio,bridge={r.bridge}' + (f',tag={r.vlan}' if r.vlan else '')
     system = f'{d.storage}:0,import-from={d.image}'
+    mark = f'ws-reader-{secrets.token_hex(16)}'  # only the VM Proxmox makes now learns it
     settings = {'memory': MEMORY_MIB, 'cores': CORES, 'cpu': 'host', 'ostype': 'l26', 'scsihw': 'virtio-scsi-pci',
                 'net0': net, 'ipconfig0': f'ip={r.ip},gw={r.gateway}', 'nameserver': ' '.join(r.dns),
-                'ciuser': 'wsadmin', 'sshkeys': urllib.parse.quote(cfg.provisioning.ssh_public_key, safe=''),
+                'ciuser': 'wsadmin', 'sshkeys': urllib.parse.quote(f'{cfg.provisioning.ssh_public_key.strip()} {mark}', safe=''),
                 'ciupgrade': 0, 'serial0': 'socket', 'onboot': 0, 'tags': TAG}
     if status is None:
         pve.create(vmid=r.vmid, name=TAG, scsi0=system, scsi1=f'{d.storage}:{CACHE_GIB},serial=ws-cache',
@@ -105,6 +107,7 @@ def _prepare_vm(cfg: Config, pve) -> None:
     else:
         pve.set_config(r.vmid, **settings, scsi0=system, boot='order=scsi0')
     pve.resize_disk(r.vmid, 'scsi0', SYSTEM_GIB)
+    return mark
 
 
 def _prepare_guest(cfg: Config, repository: Repository, runner, programs: dict[str, Path]) -> None:
@@ -127,11 +130,15 @@ def _prepare_guest(cfg: Config, repository: Repository, runner, programs: dict[s
         runner.run(['sudo', 'install', '-m', '0755', f'/tmp/{name}', f'/usr/local/bin/{name}'])
     runner.copy(SCRIPT, '/tmp/run.py')
     runner.run(['sudo', 'install', '-D', '-m', '0644', '/tmp/run.py', INSTALL])
+    disks = json.loads(runner.run(['lsblk', '-J', '-d', '-o', 'PATH,SERIAL']) or '{}').get('blockdevices', [])
+    device = next((d['path'] for d in disks if d.get('serial') == CACHE_SERIAL), None)
+    if device is None:
+        raise ReaderError(f'the reader has no disk with serial {CACHE_SERIAL}; remove VM {cfg.backup_reader.vmid} and run again')
     try:
-        runner.run(['sudo', 'blkid', CACHE_DEVICE])
+        runner.run(['sudo', 'blkid', device])
     except RemoteError:  # a new cache disk
-        runner.run(['sudo', 'mkfs.ext4', '-q', '-L', 'ws-cache', CACHE_DEVICE])
-    runner.run(['sudo', 'mount', '-m', '-o', 'nosuid,nodev,noexec', CACHE_DEVICE, '/cache'])
+        runner.run(['sudo', 'mkfs.ext4', '-q', '-L', CACHE_SERIAL, device])
+    runner.run(['sudo', 'mount', '-m', '-o', 'nosuid,nodev,noexec', device, '/cache'])
 
 
 @contextlib.contextmanager
@@ -145,16 +152,21 @@ def session(cfg: Config, pve, repository: Repository, runner, state: Path, tools
             raise ReaderError('another run is using the reader VM') from None
         names = ['restic', 'rclone'] if repository.kind == 'rclone' else ['restic']
         programs = tools_fetch(names, state / 'tools')
-        _prepare_vm(cfg, pve)
+        mark = _prepare_vm(cfg, pve)
         vmid = cfg.backup_reader.vmid
         try:
             pve.start(vmid)
             runner.forget_host_key()
             Guest(runner).wait_ready()
+            # The host key was trusted on first use, and another machine could have taken the address. It cannot
+            # know the mark, and it cannot log in to the real reader to ask for it.
+            if mark not in runner.run(['cat', '.ssh/authorized_keys'], timeout=60):
+                raise ReaderError(f'{cfg.backup_reader.ip}: this is not the reader VM that was just made; nothing was sent')
             _prepare_guest(cfg, repository, runner, programs)
             yield Session(runner, repository)
         finally:
-            pve.shutdown(vmid)
+            if (pve.vm(vmid) or {}).get('status') == 'running':
+                pve.shutdown(vmid)
             _drop_system(pve, vmid)
 
 

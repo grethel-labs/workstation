@@ -22,7 +22,12 @@ def open_sessions(cfg: Config, pve, ws: Workstation, state: Path):
 
 def _failed(ws: Workstation, what: str, answer: dict, password: str) -> BackupError:
     lines = answer.get('stderr', '').replace(password, '***').strip().splitlines()
-    return BackupError(f'{ws.name}: {what} failed (restic exit {answer.get("code")}): {lines[-1][:300] if lines else ""}')
+    last = lines[-1] if lines else ''
+    try:
+        last = json.loads(last)['message']
+    except (ValueError, KeyError, TypeError):
+        pass
+    return BackupError(f'{ws.name}: {what} failed (restic exit {answer.get("code")}): {str(last)[:300]}')
 
 
 def create_repository(ws: Workstation, session) -> dict:
