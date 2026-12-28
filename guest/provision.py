@@ -1953,13 +1953,31 @@ def setup_client_defaults(quality: str, phone: str = 'controls') -> bool:
     return changed
 
 
+def _read_owned(path: str, owner: str) -> str:
+    """A file in a user's home, read as root without following anything the user may have linked."""
+    fd, name = _open_parent(path, owner, create=True)
+    try:
+        with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)) as f:
+            return f.read(1 << 16)
+    except OSError:
+        return ''  # not there; a link is refused by the write that follows
+    finally:
+        os.close(fd)
+
+
+def _without_pem(yaml: str) -> str:
+    return ''.join(line for line in yaml.splitlines(True) if not line.lstrip().startswith(('pem_certificate:', 'pem_key:')))
+
+
 def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = False) -> list[dict]:
     """Set up a KasmVNC session per browser user; restart a session only when something it uses changed."""
     unit = KASM_UNIT
     if 'library' in (doc.get('volumes') or []):
         unit = unit.replace('EnvironmentFile=/etc/workstation/kasm/%i.env\n',
                             'EnvironmentFile=/etc/workstation/kasm/%i.env\nEnvironmentFile=-/etc/workstation/library/%i.env\n')
-    shared = write('/etc/systemd/system/workstation-kasm@.service', unit) | tls_changed
+    # Behind a gate a session speaks plain HTTP: no certificate concerns it, so none restarts it.
+    gated = bool(doc['browser'].get('sign_in'))
+    shared = write('/etc/systemd/system/workstation-kasm@.service', unit) | (tls_changed and not gated)
     # KasmVNC adds a screen for each extra browser window. Left alone, Xfce's display daemon
     # asks about each one and may save a profile that later switches the first screen off.
     shared |= write('/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/displays.xml', DISPLAYS_XML)
@@ -1982,7 +2000,6 @@ def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = F
         browser_users.append(dict(console, mirror=True))
     # Behind a sign-in, the gate takes the browser port and checks the person; each session then
     # listens inside the guest only and asks for no password of its own.
-    gated = bool(doc['browser'].get('sign_in'))
     for i, u in enumerate(browser_users):
         name, display = u['name'], KASM_BASE_DISPLAY + i
         port = KASM_BASE_PORT + i + (1 if gated else 0)
@@ -1992,11 +2009,15 @@ def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = F
         changed = write(f'/etc/workstation/kasm/{name}.env', f'WS_DISPLAY={display}\n{extra}')
         w, h = doc.get('console_resolution', '1920x1080').split('x')
         desktop = KASM_MIRROR_DESKTOP.format(w=w, h=h) if u.get('mirror') else KASM_DESKTOP
-        changed |= write(f'{vnc}/kasmvnc.yaml', KASM_YAML.format(
+        yaml = KASM_YAML.format(
             port=port, cert=f'{TLS_DIR}/local.pem' if gated else cert,
             key=f'{TLS_DIR}/local-key.pem' if gated else f'{TLS_DIR}/key.pem', desktop=desktop,
             interface='  interface: 127.0.0.1\n' if gated else '', ssl='false' if gated else 'true',
-            httpd=httpd), 0o644, owner=name)
+            httpd=httpd)
+        relevant = _without_pem if gated else str  # behind the gate the certificate lines do not matter
+        before = relevant(_read_owned(f'{vnc}/kasmvnc.yaml', name))
+        write(f'{vnc}/kasmvnc.yaml', yaml, 0o644, owner=name)
+        changed |= before != relevant(yaml)
         changed |= write(f'{vnc}/xstartup', MIRROR_XSTARTUP if u.get('mirror') else XSTARTUP, 0o755, owner=name)
         changed |= write(f'{vnc}/.de-was-selected', '', 0o644, owner=name)
         run(['kasmvncpasswd', '-u', name, '-w', f'{home(name)}/.kasmpasswd'], stdin=f'{u["password"]}\n{u["password"]}\n',
