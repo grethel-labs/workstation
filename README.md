@@ -185,6 +185,8 @@ Configuration, planner, apply and CLI against in-memory fakes; the Proxmox clien
 local HTTPS server; the host helper, the GPU guard and the guest provisioner in dry-run
 roots; the guest firewall in throwaway network namespaces where `nft` and unprivileged user
 namespaces exist (skipped elsewhere); the diagrams against their sources. CI runs them on every push and pull request.
+CI also looks up in the pinned KasmVNC package every name of its web client that the phone controls use
+(`WS_KASM_DEB=/path/to/the.deb` runs that locally).
 
 ## Diagrams
 
