@@ -198,6 +198,19 @@ class CliTest(unittest.TestCase):
                                 factories=lambda cfg: (None, mock.Mock(), lambda ws: None))
         return code, json.loads(out.getvalue())
 
+    def test_only_a_backup_from_a_schedule_is_marked_as_one(self):
+        for argv, tags in ((['backup'], ()), (['backup', '--scheduled'], ('scheduled',))):
+            seen = []
+            with tempfile.NamedTemporaryFile('w', suffix='.json') as f:
+                json.dump(config(repo()), f)
+                f.flush()
+                with contextlib.redirect_stdout(io.StringIO()), mock.patch.dict('os.environ', {'WS_REPO_PW': 'pw'}), \
+                        mock.patch('workstation.backup.run',
+                                   lambda *a, **kw: seen.append(kw.get('tags', ())) or {'result': 'complete'}):
+                    cli.main([*argv, '--config', f.name, '--format', 'json'],
+                             factories=lambda cfg: (None, mock.Mock(), lambda ws: None))
+            self.assertEqual(seen, [tags])
+
     def test_retention_deletes_only_with_yes_and_a_damaged_check_fails(self):
         for argv, applied in ((('retention',), False), (('retention', '--yes'), True)):
             code, out = self.run_cli(*argv)

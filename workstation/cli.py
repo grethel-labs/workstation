@@ -293,7 +293,8 @@ def main(argv: list[str] | None = None, factories=None) -> int:
             out, failed = {}, []
             for ws in cfg.workstations:
                 try:
-                    out[ws.name] = backups.run(cfg, pve, host, ws, guest(ws), state_dir(cfg))
+                    out[ws.name] = backups.run(cfg, pve, host, ws, guest(ws), state_dir(cfg),
+                                               tags=('scheduled',) if args.scheduled else ())
                 except (PveError, RemoteError, ConfigError, backups.BackupError, ReaderError, SnapshotError) as exc:
                     failed.append(f'{ws.name}: {exc}')
                 else:
