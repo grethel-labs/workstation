@@ -295,6 +295,9 @@ is deleted afterwards. When the thin pool has no room for all of it, only the sa
 result says `sample_only`. `points` shows `tested` for a point that passed; this is kept in the state directory of
 the caller. `health` names a test that failed, and says when none passed for 14 days.
 
+A point that holds files passes only if at least one file of its sample was checked; otherwise the test fails. A
+point without any file is answered with `empty` and is not marked as tested.
+
 A failed test can also mean that a file was already damaged in the workstation when the point was made.
 
 ## The check of the repository

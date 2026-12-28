@@ -22,8 +22,9 @@ CHECKED = {'ok': True, 'sample': {'checked': 1, 'bad': []}, 'sqlite': {'checked'
 
 
 class Session:
-    def __init__(self, log, size=3 * 1024 ** 3, checked=CHECKED, restic_code=0):
+    def __init__(self, log, size=3 * 1024 ** 3, checked=CHECKED, restic_code=0, document=None):
         self.log, self.size, self.checked, self.code = log, size, checked, restic_code
+        self.document = {'disks': ['home', 'workspace'], 'sample': SAMPLE, 'files': 3, **(document or {})}
         self.included = self.request = None
 
     def restic(self, args, password, timeout=0, **kw):
@@ -35,7 +36,7 @@ class Session:
             return {'code': 0, 'stderr': '', 'stdout': '', 'files': 1 if sample else 3,
                     'bytes': 5 if sample else self.size}
         if args[0] == 'dump':
-            return {'code': 0, 'stderr': '', 'stdout': json.dumps({'disks': ['home', 'workspace'], 'sample': SAMPLE})}
+            return {'code': 0, 'stderr': '', 'stdout': json.dumps(self.document)}
         self.log.append(f'restic {args[0]}')
         return {'code': self.code, 'stderr': 'broken', 'stdout': ''}
 
@@ -76,6 +77,25 @@ class RunTest(unittest.TestCase):
 
     def kept(self):
         return verify.record(self.state, self.ws.name)
+
+    def test_a_point_with_files_but_no_sample_checked_is_not_proven(self):
+        nothing = {**CHECKED, **{k: {'checked': 0, 'bad': []} for k in ('sample', 'sqlite', 'git', 'minecraft')}}
+        out = self.run_test(Session(self.log, checked=nothing, document={'sample': {}}))
+        self.assertEqual(out['result'], 'failed')
+        self.assertIn('no file of the sample was checked', out['error'])
+        self.assertEqual(self.kept()['tested'], {})
+
+    def test_an_empty_point_is_said_to_be_empty_and_is_not_tested(self):
+        nothing = {**CHECKED, 'sample': {'checked': 0, 'bad': []}, 'sqlite': {'checked': 0, 'bad': []}}
+        out = self.run_test(Session(self.log, checked=nothing, document={'sample': {}, 'files': 0}))
+        self.assertEqual(out['result'], 'empty')
+        self.assertEqual((self.kept()['tested'], self.kept()['passed']), ({}, None))
+
+    def test_a_run_that_breaks_keeps_the_last_passed_time(self):
+        passed = self.run_test()['time']
+        with self.assertRaises(Exception):
+            self.run_test(Session(self.log, restic_code=1))
+        self.assertEqual((self.kept()['result'], self.kept()['passed']), ('failed', passed))
 
     def test_the_newest_complete_point_goes_to_a_throwaway_disk_and_is_checked(self):
         session = Session(self.log)

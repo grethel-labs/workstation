@@ -110,7 +110,7 @@ def _back_up(ws, memory: dict, out: dict, now: datetime, backup, retention, chec
         except Exception as exc:
             out['failed'].append(f'{name}: {exc}')
             continue
-        if done.get('refused') or done.get('still_damaged') or done.get('result', 'ok') != 'ok':
+        if done.get('refused') or done.get('still_damaged') or done.get('result', 'ok') not in ('ok', 'empty'):
             out['failed'].append(f'{name}: {done.get("refused") or done.get("error") or "the repository is damaged"}')
         if not done.get('refused'):
             memory[f'last_{name}'] = now.isoformat()

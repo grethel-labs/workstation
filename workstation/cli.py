@@ -309,7 +309,7 @@ def main(argv: list[str] | None = None, factories=None) -> int:
                 out[ws.name] = verify.run(cfg, pve, ws, state_dir(cfg), spec=args.point) if args.restore_test else \
                     retention.check(cfg, pve, ws, state_dir(cfg)) if args.operation == 'check' else \
                     retention.run(cfg, pve, ws, state_dir(cfg), apply=args.yes)
-            good = all(o.get('result', 'ok') == 'ok' and not o.get('still_damaged') and not o.get('refused')
+            good = all(o.get('result', 'ok') in ('ok', 'empty') and not o.get('still_damaged') and not o.get('refused')
                        for o in out.values())
             done = 'listed' if args.operation == 'retention' and not args.yes else 'applied'
             emit({**base, 'result': done if good else 'failed', 'workstations': out}, args.format)

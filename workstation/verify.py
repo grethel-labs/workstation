@@ -50,17 +50,23 @@ def run(cfg: Config, pve, ws: Workstation, state: Path, *, spec: str = 'latest',
             point = choose(found, spec)
             done = _check(cfg, pve, ws, session, password, point, reader)
         except Exception as exc:
-            _keep(path, {'result': 'failed', 'time': _now(), 'error': str(exc)[:500], 'tested': tested})
+            _keep(path, {'result': 'failed', 'time': _now(), 'error': str(exc)[:500], 'tested': tested,
+                         'passed': before.get('passed')})
             raise
         here = {p['id'] for p in found}
     tested = {k: v for k, v in tested.items() if k in here and k != point['id']}
-    out = {'result': 'ok' if done.pop('ok') else 'failed', 'time': _now(), 'point': point['id'],
+    has_files, good = done.pop('has_files'), done.pop('ok')
+    out = {'result': 'ok' if good else 'failed', 'time': _now(), 'point': point['id'],
            'point_time': point['time'], **done}
-    if out['result'] == 'ok':
-        tested[point['id']] = {'time': out['time'], 'sample_only': out['sample_only']}
-    else:
+    if not good:
         bad = [f'{k}: {name}' for k in KINDS for name in out[k]['bad']]
         out['error'] = f'{len(bad)} did not check out: {", ".join(bad[:5])}'
+    elif not has_files:
+        out['result'] = 'empty'  # nothing to prove: not a failure, and not a tested point either
+    elif not out['sample']['checked']:
+        out.update(result='failed', error='no file of the sample was checked, so the point is not proven')
+    else:
+        tested[point['id']] = {'time': out['time'], 'sample_only': out['sample_only']}
     _keep(path, {**out, 'tested': tested, **({'passed': out['time']} if out['result'] == 'ok'
                                              else {'passed': before.get('passed')})})
     return out
@@ -92,4 +98,4 @@ def _check(cfg, pve, ws, session, password, point, reader: int) -> dict:
     finally:
         with contextlib.suppress(PveError, RemoteError):
             _drop(pve, reader)
-    return {**done, 'sample_only': sample_only}
+    return {**done, 'sample_only': sample_only, 'has_files': document.get('files') != 0}
