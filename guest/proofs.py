@@ -489,13 +489,17 @@ def images(ctx: Context) -> dict[str, Claim]:
 
 
 def _references(store: str, listed: list) -> list[dict]:
-    """Each name of each image in the store, as a pull by digest needs it."""
+    """Each name of each image in the store, as a pull by digest needs it; `also`: its other names (localhost/...),
+    which a pull does not give back."""
     out = {}
     for image in listed:
         digest = str(image.get('digest', ''))
-        for name in image.get('names') or []:
-            if found := podman.parse(str(name)):
-                out[(*found, digest)] = {'store': store, 'name': found[0], 'tag': found[1], 'digest': digest}
+        names = [str(n) for n in image.get('names') or []]
+        others = [n for n in names if not podman.parse(n)]
+        for name in names:
+            if found := podman.parse(name):
+                out[(*found, digest)] = {'store': store, 'name': found[0], 'tag': found[1], 'digest': digest,
+                                         **({'also': others} if others else {})}
     return list(out.values())
 
 

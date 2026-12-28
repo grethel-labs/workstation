@@ -191,6 +191,17 @@ def _images(document: dict, items: list[str]) -> dict:
     return out
 
 
+def _other_names(document: dict) -> dict:
+    """{'person: image': its other names}, as the pull reports images."""
+    out = {}
+    for name, report in document.get('stocktake', {}).get('people', {}).items():
+        for x in report.get('images', []):
+            if x.get('also'):
+                label = f'{x["name"]}:{x["tag"]}' if x['tag'] else f'{x["name"]}@{x["digest"]}'
+                out[f'{name}: {label}'] = [f'{name}: {other}' for other in x['also']]
+    return out
+
+
 def _install_again(document: dict, items: list[str], installed: dict, pulled: dict) -> dict:
     """Left out programs, images and games a person has to install again, by name. `installed` and `pulled`:
     the programs and images the restore fetches itself, per person."""
@@ -209,14 +220,18 @@ def _install_again(document: dict, items: list[str], installed: dict, pulled: di
     return {kind: sorted(names) for kind, names in out.items()}
 
 
-def _fetch_again(guest, files: list, programs: dict, images: dict) -> dict:
+def _fetch_again(guest, files: list, programs: dict, images: dict, other_names: dict) -> dict:
     """Fetch [[path, size, source, old copy or None]], install programs and pull images in the workstation; what
     fails is said, not raised."""
     if not files and not programs and not images:
         return {}
     try:
-        return {'loaded': guest.reload({'files': files, **({'programs': programs} if programs else {}),
-                                        **({'images': images} if images else {})})}
+        loaded = guest.reload({'files': files, **({'programs': programs} if programs else {}),
+                               **({'images': images} if images else {})})
+        lost = sorted({n for image in loaded.get('images', {}).get('pulled', []) for n in other_names.get(image, [])})
+        if lost:
+            loaded['images']['names_not_given_back'] = lost
+        return {'loaded': loaded}
     except RemoteError as exc:
         return {'loaded': {'error': f'nothing was fetched again ({str(exc)[:200]}); '
                                     f'restore --reload-only tries once more'}}
@@ -265,7 +280,8 @@ def run(cfg: Config, pve, ws: Workstation, guest, state: Path, *, what: str, spe
             _keep(record, {'result': 'failed', 'time': _now(), 'error': str(exc)[:500]})
             raise
     # after the reader is gone: downloads can take long and need neither the repository nor its password
-    out.update(_fetch_again(guest, out.pop('fetch'), out.pop('programs'), out.pop('images')))
+    out.update(_fetch_again(guest, out.pop('fetch'), out.pop('programs'), out.pop('images'),
+                            out.pop('other_names')))
     _keep(record, {'result': 'done', 'time': _now()})
     return {**out, 'safety_point': kept}
 
@@ -284,7 +300,8 @@ def _reload_only(cfg, pve, ws, guest, state, what, spec, open_session) -> dict:
     return {'point': point['id'], 'point_time': point['time'], 'what': what,
             'not_in_point': _missing(left_out, items, programs, images),
             **({'install_again': again} if again else {}),
-            **_fetch_again(guest, [[*f, None] for f in _fetchable(left_out, items)], programs, images)}
+            **_fetch_again(guest, [[*f, None] for f in _fetchable(left_out, items)], programs, images,
+                           _other_names(document))}
 
 
 def _noted(ws, session, password, short: str) -> tuple[dict, list]:
@@ -346,7 +363,7 @@ def _restore(cfg, pve, ws, guest, session, password, found, what, spec, beside, 
     programs = {} if beside else _programs(document, items)  # beside: today's installation stays as it is
     images = {} if beside else _images(document, items)
     again = _install_again(document, items, programs, images)
-    return {'fetch': fetch, 'programs': programs, 'images': images, **({'install_again': again} if again else {}),
+    return {'fetch': fetch, 'programs': programs, 'images': images, 'other_names': _other_names(document), **({'install_again': again} if again else {}),
             'point': short, 'point_time': point['time'], 'what': what, **done, 'files': total['files'],
             'bytes': total['bytes'], 'not_in_point': _missing(left_out, items, programs, images),
             **({'old_copies_not_restored': old} if old else {}),
