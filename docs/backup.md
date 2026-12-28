@@ -239,6 +239,9 @@ needs no repository and no password, and the reader VM is already gone.
   sign-in is fetched, and a point holds no token.
 - What lies there is never overwritten, and no link is followed. When the folder kept beside still holds the same
   file, it is linked instead of fetched.
+- Such a linked file is one file with two names (hard link), also with `--beside`, then with today's file. A program
+  that changes it in place changes it under both names. Models and game files are normally replaced, not changed;
+  copy the file first when you mean to edit it.
 - A file that cannot be fetched is named with the reason in `loaded.failed`; the restore itself succeeded.
   `restore --only NAME --point … --what … --reload-only` tries again. It replaces nothing and needs no `--yes`.
 - The downloads go out through the workstation's network. The sources see which public files it asks for.
