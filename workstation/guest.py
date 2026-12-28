@@ -39,6 +39,7 @@ def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str 
                    'desktop': u.desktop, 'vault_unlock': u.vault_unlock}
                   for u in ws.users],
         'screens': ws.screens,
+        'restart_force_days': ws.restart_force_days,
         'egress': {'blocked': ws.egress_blocked, 'users': [u.name for u in ws.users if not u.full_egress]}
                   if ws.egress_blocked else {},
         'browser': {'enabled': ws.browser.enabled, 'allowed_networks': ws.browser.allowed_networks,
@@ -211,6 +212,10 @@ class Guest:
 
     def sunshine_accept(self, pin: str, name: str) -> dict:
         return self._plain(['sunshine-accept', name], stdin=pin + '\n')
+
+    def restart_pending(self) -> dict:
+        """Restart everything an upgrade left waiting, whoever is connected."""
+        return self._plain(['restart-pending'], timeout=600)
 
     def moonlight_list(self) -> dict:
         """Paired Moonlight clients, the console holder and whether Sunshine runs (answers while it is down)."""

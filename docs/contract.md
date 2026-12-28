@@ -13,6 +13,7 @@
 | `mood` | `--set MOOD` shows a mood of [`guest/moods.json`](../guest/moods.json) now on every running workstation (wallpaper, colours, TV launcher); a stopped VM is skipped; the next `apply` keeps it until the configured `mood` changes. An unknown mood is refused before any connection | 0, 1, 2 unknown mood |
 | `console` | `--set USER` gives the GPU console to USER now on every running workstation that lists them (`console_users`, or as console user); the current console session ends, browser sessions keep running; Sunshine's pairing stays (shared state), so Moonlight need not pair again. With `one_desktop` the switch is refused while the current holder streams with Moonlight (exit 1) unless `--force`; the old session gets 10 s to close its apps. `apply` keeps the person who holds the console. A user no workstation lists is refused before any connection | 0, 1, 2 |
 | `moonlight` | `--only NAME` plus one of `--list` (paired clients, console holder, whether the holder has a console session and Sunshine runs, the guest's addresses; answers while Sunshine is down), `--pair NAME` (accepts the pending Moonlight pairing as NAME; the four-digit PIN comes on stdin, never as an argument) or `--unpair NAME`. Plain errors: `Sunshine is not running: console has no session`, `no pending pairing: start pairing in Moonlight first`. `status` and `health` report `console: no session` and `sunshine: down` | 0, 1 failed, 2 bad arguments |
+| `restarts` | lists what an update left waiting for a restart in every running workstation (unit, since when, whether a security update, and whether the VM waits for a reboot); `--only NAME --now` restarts it at once, whoever is connected ([Updates](#updates)) | 0, 1 failed, 2 `--now` without `--only` |
 | `destroy` | turns off a kiosk showing the VM, stops and deletes the VM with its disks; needs `--yes`; refuses a VM not tagged `workstation` | 0, 1, 2 without `--yes` |
 | `backup --dry-run` | what a backup of the data disks would take and leave out, and why ([backup](backup.md)): sums per person, public names of what can be loaded again, chosen paths and unknown folders over 5 GiB. Reads only; needs the VM running. No backup is made | 0, 1 if a VM is not running |
 | `backup --create-repository` | makes the restic repository of `backup.repository`, and its password in OpenBao when none is kept ([backup](backup.md)); never overwrites either | 0, 1 failed, 2 none configured |
@@ -37,3 +38,19 @@ new instance, applies the network at that boot and makes new host keys, which th
 connection trusts on first use, as after `create_vm`. A stopped VM is changed without a
 restart and then started by `start_vm`. Nothing else is changed by this step, and like every
 step it touches only VMs tagged `workstation` with the configuration's own VMIDs.
+
+## Updates
+
+The guest installs security updates by itself. An update does not restart a browser desktop, the
+sign-in gate or the network name service: that would end what people have open. They are noted as
+waiting instead, and a timer in the guest restarts them:
+
+- the gate and the name service at night (02:00 to 06:00 guest time) while nobody is connected,
+- a browser or console desktop at night while nobody is connected, it has no open window and no
+  `tmux` or `screen` runs for that person,
+- with `restart_force_days: N` also a desktop that has something open, once it has waited N days
+  (default 0: never).
+
+What waits shows in `status`; `health` names a security update at once and any other after a day.
+The person at a waiting desktop is told once a day. A new kernel is only reported: the VM is never
+rebooted by itself.

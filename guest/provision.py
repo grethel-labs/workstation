@@ -49,7 +49,8 @@ SUNSHINE_UNIT = 'app-dev.lizardbyte.app.Sunshine.service'  # the package's user 
 PACKAGES = ('xfce4', 'xfce4-terminal', 'xfce4-goodies', 'dbus-x11', 'lightdm', 'lightdm-gtk-greeter', 'xserver-xorg-core',
             'xserver-xorg-input-libinput', 'mesa-utils', 'mesa-utils-bin', 'vulkan-tools', 'mesa-vulkan-drivers',
             'pipewire', 'pipewire-pulse', 'wireplumber', 'nftables', 'qemu-guest-agent', 'openssl', 'curl',
-            'ca-certificates', 'ssl-cert', 'git', 'rsync', 'acl', 'e2fsprogs', 'wmctrl', 'x11-xserver-utils')
+            'ca-certificates', 'ssl-cert', 'git', 'rsync', 'acl', 'e2fsprogs', 'wmctrl', 'x11-xserver-utils',
+            'x11-utils', 'libnotify-bin', 'needrestart')
 PINS = {
     'kasmvnc': {
         'version': '1.5.2',
@@ -370,6 +371,9 @@ def validate(doc: dict) -> dict:
             raise Invalid('egress: bad port')
     if not all(USER_RE.fullmatch(str(x)) for x in egress.get('users', [])):
         raise Invalid('egress: bad user name')
+    days = doc.setdefault('restart_force_days', 0)
+    if type(days) is not int or not 0 <= days <= 365:
+        raise Invalid('restart_force_days: expected 0 to 365')
     if not isinstance(doc.setdefault('reverse_path_filter', False), bool):
         raise Invalid('reverse_path_filter: expected true or false')
     doc['browser'].setdefault('mirror_console', False)
@@ -1138,6 +1142,39 @@ def setup_console_watch(enabled: bool) -> None:
     run(['systemctl', 'enable', '--now', 'workstation-console-watch.timer'])
 
 
+RESTARTS_UNIT = '/etc/systemd/system/workstation-restarts'
+RESTARTS_SERVICE = f"""[Unit]
+Description=Restart what an upgrade left running old code, when it costs nobody their work (workstation)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B {LIB}/restarts.py check
+"""
+RESTARTS_TIMER = """[Unit]
+Description=Look for services that wait for a restart (workstation)
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=30min
+
+[Install]
+WantedBy=timers.target
+"""
+
+
+def setup_restarts(doc: dict) -> None:
+    """Upgrades leave the desktops and the gate running; restarts.py restarts them at a fitting time."""
+    install_lib()
+    import restarts
+    write('/etc/needrestart/conf.d/50-workstation.conf', restarts.NEEDRESTART)
+    write('/etc/workstation/restarts.json', json.dumps({'force_days': doc.get('restart_force_days', 0)}))
+    changed = write(RESTARTS_UNIT + '.service', RESTARTS_SERVICE)
+    changed |= write(RESTARTS_UNIT + '.timer', RESTARTS_TIMER)
+    if changed:
+        run(['systemctl', 'daemon-reload'])
+    run(['systemctl', 'enable', '--now', 'workstation-restarts.timer'])
+
+
 def setup_console_switch(holders: list[str], follow: bool) -> None:
     """The root helper a Moonlight desktop entry calls (follow_console), and who may call it."""
     if not follow:
@@ -1471,11 +1508,9 @@ def setup_console(console: dict | None, doc: dict) -> bool:
             changed |= remove_owned(autostart, name)
         else:
             changed |= write(f'{home(name)}/.config/sunshine/sunshine.conf', sunshine_conf(name, multi, doc['stream'], doc['browser'].get('phone') == 'format'), 0o600, owner=name)
-            # With several holders the same user also has a browser session: only the console (:0) starts Sunshine.
-            run_sunshine = (f'systemctl --user reset-failed {SUNSHINE_UNIT}; '  # many switches in a row: start limit
+            # The same user may also have a browser session: only the console (:0) starts Sunshine.
+            run_sunshine = console_only(f'systemctl --user reset-failed {SUNSHINE_UNIT}; '  # many switches in a row: start limit
                             f'systemctl --user import-environment DISPLAY XAUTHORITY && systemctl --user restart {SUNSHINE_UNIT}')
-            if multi:
-                run_sunshine = console_only(run_sunshine)
             changed |= write(autostart,
                              '[Desktop Entry]\nType=Application\nName=Sunshine (workstation)\n'
                              f'Exec=sh -c "{run_sunshine}"\n'
@@ -1485,7 +1520,7 @@ def setup_console(console: dict | None, doc: dict) -> bool:
         if tv and name == console['name']:
             changed |= setup_tv_session(name, doc, stream)
         elif multi or (console is not None and name == console['name']):
-            changed |= setup_console_session(name, doc.get('console_resolution', '1920x1080'), stream, multi)
+            changed |= setup_console_session(name, doc.get('console_resolution', '1920x1080'), stream)
     if multi:
         prepare_shared_sunshine(console['name'])
         changed |= write(CONSOLE_USERS, ''.join(f'{n}\n' for n in holders))
@@ -1523,7 +1558,7 @@ POWER_XML = '''<?xml version="1.0" encoding="UTF-8"?>
 '''
 
 
-def setup_console_session(name: str, resolution: str, streamed: bool, multi: bool = False) -> bool:
+def setup_console_session(name: str, resolution: str, streamed: bool) -> bool:
     """A streamed console must never lock or blank, and it uses the kiosk's resolution.
 
     A locked console switches lightdm to a greeter on another VT; the session's X server then
@@ -1536,7 +1571,7 @@ def setup_console_session(name: str, resolution: str, streamed: bool, multi: boo
         f'{autostart}/light-locker.desktop': '[Desktop Entry]\nType=Application\nName=Light Locker\nHidden=true\n',
         f'{autostart}/workstation-console.desktop':
             '[Desktop Entry]\nType=Application\nName=Workstation console\n'
-            f'Exec=sh -c "{console_only(f"xset s off -dpms; xrandr -s {resolution}") if multi else f"xset s off -dpms; xrandr -s {resolution}"}"\n'
+            f'Exec=sh -c "{console_only(f"xset s off -dpms; xrandr -s {resolution}")}"\n'
             'X-GNOME-Autostart-enabled=true\nNoDisplay=true\n',
         f'{home(name)}/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml': POWER_XML,
     }
@@ -1556,7 +1591,7 @@ def install_lib() -> bool:
     here = Path(__file__).resolve().parent
     changed = False
     for name, mode in (('provision.py', 0o644), ('bundles.py', 0o644), ('apps.py', 0o644), ('volumes.py', 0o644), ('library.py', 0o644),
-                       ('console_watch.py', 0o755), ('desktop_watch.py', 0o755),
+                       ('console_watch.py', 0o755), ('desktop_watch.py', 0o755), ('restarts.py', 0o755),
                        ('phone_format.py', 0o755), ('phone_watch.py', 0o644), ('tvhome.py', 0o755), ('mood.py', 0o644), ('moods.json', 0o644), ('ambilight.py', 0o755),
                        ('retro_desktop.py', 0o755), ('dock.py', 0o755), ('phone_home.py', 0o755), ('tvcec.py', 0o755), ('tvhome/index.html', 0o644)):
         changed |= write(f'{LIB}/{name}', (here / name).read_text(), mode)
@@ -2191,6 +2226,7 @@ def apply(doc: dict) -> dict:
     setup_gate(doc, sessions, cert, tls_changed)
     setup_usbip(doc)
     setup_firewall(doc, sessions, sunshine)
+    setup_restarts(doc)
     if doc.get('mood') is not None:
         apply_mood_live(mood_users(users, doc))
     apply_theme_live(themed_changed, list(theme_users(doc)))
@@ -2293,6 +2329,9 @@ def health() -> dict:
         out['mood'] = None
     if egress := egress_health():
         out['egress'] = egress
+    import restarts
+    if waiting := restarts.report(p('/var/lib/workstation/restarts.json'), p('/run/reboot-required')):
+        out['restarts'] = waiting
     if copies := kept_copies():
         out['old_copies'] = copies  # what restores left beside; they use room until a person deletes them
     conf_text = p('/etc/lightdm/lightdm.conf.d/50-workstation.conf').read_text() if p('/etc/lightdm/lightdm.conf.d/50-workstation.conf').exists() else ''
@@ -2587,6 +2626,9 @@ def main(argv: list[str]) -> int:
             result = health()
         elif cmd == 'busy' and len(argv) == 2:
             result = busy()
+        elif cmd == 'restart-pending':
+            install_lib()
+            result = json.loads(run(['python3', '-B', f'{LIB}/restarts.py', 'now']) or '{}')
         elif cmd == 'mood':
             result = mood_command(json.loads(sys.stdin.read()))
         elif cmd == 'console' and 3 <= len(argv) <= 5:

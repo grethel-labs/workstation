@@ -224,6 +224,12 @@ class ProvisionDryRun(unittest.TestCase):
         self.assertIn('app-dev.lizardbyte.app.Sunshine.service', self.read('/home/anna/.config/autostart/workstation-sunshine.desktop'))
         self.assertFalse(self.exists('/etc/workstation/kasm/anna.env'))
 
+    def test_a_browser_session_of_the_console_user_leaves_sunshine_and_the_screen_alone(self):
+        # found when an update restarted the browser desktop: its autostart moved Sunshine to it
+        self.run_provision(document())
+        for name in ('workstation-sunshine', 'workstation-console'):
+            self.assertIn('case $DISPLAY in :0|:0.*)', self.read(f'/home/anna/.config/autostart/{name}.desktop'))
+
     def test_software_encoder_settings(self):
         self.run_provision(document())
         sun = self.read('/home/anna/.config/sunshine/sunshine.conf')
@@ -885,6 +891,15 @@ class ProvisionDryRun(unittest.TestCase):
         # a dry run asks nft nothing: what was kept at apply and what is there now differ
         (self.root / 'etc/workstation/egress.json').write_text(json.dumps({'chain': 'as applied', 'users': ['anna', 'ben']}))
         self.assertEqual(self.run_provision({}, 'health')['egress'], {'ok': False, 'can_lift': ['ben']})
+
+    def test_upgrades_leave_the_desktops_running_and_a_timer_restarts_them(self):
+        self.run_provision(document())
+        conf = self.read('/etc/needrestart/conf.d/50-workstation.conf')
+        self.assertIn('workstation-kasm@', conf)
+        self.assertIn('workstation-gate', conf)
+        self.assertIn('restarts.py check', self.read('/etc/systemd/system/workstation-restarts.service'))
+        self.assertIn(['systemctl', 'enable', '--now', 'workstation-restarts.timer'], [c['argv'] for c in self.commands()])
+        self.assertEqual(json.loads(self.read('/etc/workstation/restarts.json')), {'force_days': 0})
 
     def test_stream_off_no_sunshine(self):
         doc = document(stream={'enabled': False, 'allowed_networks': []})

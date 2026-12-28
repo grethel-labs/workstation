@@ -743,6 +743,7 @@
             "description": "Moonlight lists one desktop per holder; starting another person's entry hands the console over (that launch fails once, connect again)"
           },
           "egress": {"type": "object", "additionalProperties": false, "required": ["blocked"], "description": "targets the desktop users may not open (docs/egress.md); without it nothing going out is limited", "properties": {"blocked": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"type": "object", "additionalProperties": false, "required": ["to"], "properties": {"to": {"type": "string", "description": "an IPv4 or IPv6 address or network, never a name"}, "ports": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"type": "integer", "minimum": 1, "maximum": 65535}, "description": "TCP and UDP ports; without them the target is closed altogether"}}}}}},
+          "restart_force_days": {"type": "integer", "minimum": 0, "maximum": 365, "default": 0, "description": "after an update, a desktop with something open is restarted at night only when the restart has waited this many days; 0 never (docs/contract.md, Updates)"},
           "one_desktop": {
             "type": "boolean",
             "default": false,
