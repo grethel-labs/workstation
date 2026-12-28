@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 
 from test_backup_repo import BAO, config, repo  # noqa: E402
 from workstation import backup, cli  # noqa: E402
-from workstation.config import ConfigError, parse_config  # noqa: E402
+from workstation.config import ConfigError, SecretMissing, parse_config  # noqa: E402
 
 
 class FakeSession:
@@ -43,7 +43,7 @@ class Store:
 
     def read(self, bao, ref):
         if self.value is None:
-            raise ConfigError(f'OpenBao GET x: HTTP 404')
+            raise SecretMissing('no such secret')
         return self.value
 
     def write(self, bao, ref, value):

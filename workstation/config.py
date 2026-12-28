@@ -98,6 +98,10 @@ class ConfigError(ValueError):
     """The configuration is invalid or a secret reference cannot be resolved."""
 
 
+class SecretMissing(ConfigError):
+    """The store answered that there is no such secret or field (not: that it cannot say)."""
+
+
 @dataclass(frozen=True)
 class OpenBao:
     url: str

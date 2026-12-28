@@ -13,6 +13,9 @@ Verbs:
     usb VMID none|VID:PID[,VID:PID...]
     kiosk set ADDRESS CONNECTORS RESOLUTION FPS [direct VMID]
     kiosk off | kiosk status | kiosk pair ADDRESS PIN | kiosk pair-status ADDRESS
+    snap-attach VMID READER SNAPSHOT
+    snap-detach READER
+    snap-recover VMID
 """
 from __future__ import annotations
 
@@ -26,9 +29,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 from pathlib import Path
 
-VERSION = '0.3.2'
+VERSION = '0.4.0'
+PREPARED_VERSION = '0.3.2'  # the last version that changed what `prepare` installs
 ROOT = os.environ.get('WS_HOST_ROOT', '')
 HERE = Path(__file__).resolve().parent
 
@@ -56,6 +61,12 @@ RESOLUTION_RE = re.compile(r'^[0-9]{3,4}x[0-9]{3,4}$')
 PIN_RE = re.compile(r'^[0-9]{4}$')
 USB_ID_RE = re.compile(r'^[0-9a-f]{4}:[0-9a-f]{4}$')
 SPICE_AUDIO = 'device=ich9-intel-hda,driver=spice'
+# Backups: only snapshots this service names are attached or removed, and only the data disks of a workstation.
+SNAPSHOT_RE = re.compile(r'^ws-backup-[0-9a-f]{16}$')
+SNAPSHOT_PATH_RE = re.compile(r'^/dev/([A-Za-z0-9+_.-]+)/(snap_vm-[0-9]+-disk-[0-9]+_ws-backup-[0-9a-f]{16})$')
+DATA_DISKS = {'ws-home': (2, 'home'), 'ws-workspace': (3, 'workspace'), 'ws-library': (4, 'library')}  # scsi slot
+MARK_RE = re.compile(r'ws-reader-([0-9a-f]{32})')
+DRIVE_RE = re.compile(r'^(scsi|virtio|sata|ide|unused|efidisk|tpmstate)[0-9]+$')
 
 
 def spice_socket(vmid: int) -> str:
@@ -186,7 +197,161 @@ def prepared(packages: dict) -> bool:
         data = json.loads(stamp.read_text())
     except ValueError:
         return False
-    return data.get('helper') == VERSION and data.get('moonlight') == load_pins()['moonlight']['version']
+    return data.get('helper') == PREPARED_VERSION and data.get('moonlight') == load_pins()['moonlight']['version']
+
+
+# --- snapshots for backups -----------------------------------------------------------
+
+def vm_snapshots(vmid: int) -> dict[str, dict[str, str]]:
+    """The snapshot sections of the VM's configuration."""
+    out: dict[str, dict[str, str]] = {}
+    section = None
+    for line in path(f'/etc/pve/qemu-server/{vmid}.conf').read_text().splitlines():
+        if line.startswith('[') and line.endswith(']'):
+            section = out.setdefault(line[1:-1], {}) if line != '[PENDING]' else None
+        elif section is not None:
+            key, sep, value = line.partition(':')
+            if sep and not key.startswith('#'):
+                section[key.strip()] = value.strip()
+    return out
+
+
+def tags(conf: dict) -> set[str]:
+    return {t for t in re.split(r'[;, ]+', conf.get('tags', '')) if t}
+
+
+def reader_config(vmid: int) -> dict[str, str]:
+    conf = vm_config(vmid)
+    if 'ws-reader' not in tags(conf) or tags(conf) & {'workstation', 'workstation-data'}:
+        raise Refused(f'VM {vmid} is not a backup reader')
+    return conf
+
+
+def volume_group(storage: str) -> str:
+    kind, found = None, {}
+    for line in path('/etc/pve/storage.cfg').read_text().splitlines():
+        if line and not line[0].isspace():
+            head, _, name = line.partition(':')
+            kind = head if name.strip() == storage else None
+        elif kind:
+            key, _, value = line.strip().partition(' ')
+            found[key] = value.strip()
+            found['type'] = kind
+    if found.get('type') != 'lvmthin' or not re.fullmatch(r'[A-Za-z0-9+_.-]+', found.get('vgname', '')):
+        raise Refused(f'storage {storage} is not LVM-thin; snapshots of it cannot be read')
+    return found['vgname']
+
+
+def snapshot_disks(reader: dict) -> list[tuple[str, str, str]]:
+    """(slot, volume group, logical volume) of the snapshot disks the reader holds."""
+    out = []
+    for key, value in reader.items():
+        match = SNAPSHOT_PATH_RE.fullmatch(value.split(',')[0]) if DRIVE_RE.fullmatch(key) else None
+        if match:
+            out.append((key, match[1], match[2]))
+    return sorted(out)
+
+
+def do_snap_attach(vmid: int, reader_vmid: int, name: str) -> dict:
+    """Attach the data disks of one snapshot of a workstation to the backup reader, read-only."""
+    if not SNAPSHOT_RE.fullmatch(name):
+        raise Refused('SNAPSHOT must be a backup snapshot name')
+    if vmid == reader_vmid:
+        raise Refused('the reader cannot read itself')
+    source = tagged(vmid)
+    if 'ws-restoring' in tags(source):
+        raise Refused(f'VM {vmid} is being restored')
+    if 'lock' in source:
+        raise Refused(f'VM {vmid} is locked')
+    reader = reader_config(reader_vmid)
+    mark = MARK_RE.search(urllib.parse.unquote(reader.get('sshkeys', '')))
+    if mark is None or name != f'ws-backup-{mark[1][:16]}':
+        raise Refused(f'snapshot {name} is not the one of the run that made this reader')
+    snapshot = vm_snapshots(vmid).get(name)
+    if snapshot is None or 'snapstate' in snapshot:
+        raise Refused(f'VM {vmid} has no finished snapshot {name}')
+    wanted = []
+    for key, value in snapshot.items():
+        if not DRIVE_RE.fullmatch(key):
+            continue
+        volume, *options = value.split(',')
+        serial = next((o[7:] for o in options if o.startswith('serial=')), None)
+        if serial not in DATA_DISKS:
+            continue
+        storage, _, disk = volume.partition(':')
+        if not re.fullmatch(r'vm-[0-9]+-disk-[0-9]+', disk):
+            raise Refused(f'{volume} is not a disk of a VM')
+        slot, short = DATA_DISKS[serial]
+        wanted.append((slot, short, volume_group(storage), f'snap_{disk}_{name}'))
+    if not wanted:
+        raise Refused(f'snapshot {name} of VM {vmid} holds no data disk')
+    paths = {f'/dev/{vg}/{lv}' for _, _, vg, lv in wanted}
+    own = re.compile(rf'^[A-Za-z0-9_.-]+:vm-{reader_vmid}-(disk-[0-9]+|cloudinit)$')
+    for key, value in reader.items():
+        if not DRIVE_RE.fullmatch(key):
+            continue
+        volume = value.split(',')[0]
+        if volume in paths or (key in ('scsi0', 'scsi1', 'ide2') and own.match(volume)):
+            continue
+        raise Refused(f'the reader holds another disk in {key}; nothing was attached')
+    for slot, short, vg, lv in sorted(wanted):
+        if reader.get(f'scsi{slot}', '').split(',')[0] == f'/dev/{vg}/{lv}':
+            continue
+        run(['lvchange', '-ay', '-K', f'{vg}/{lv}'])
+        run(['qm', 'set', str(reader_vmid), f'--scsi{slot}', f'/dev/{vg}/{lv},ro=1,backup=0,serial=ws-snap-{short}'])
+    return {'vmid': vmid, 'reader': reader_vmid, 'attached': [short for _, short, _, _ in sorted(wanted)]}
+
+
+def do_snap_detach(reader_vmid: int) -> dict:
+    """Take every snapshot disk from the backup reader and deactivate it."""
+    if not path(f'/etc/pve/qemu-server/{reader_vmid}.conf').exists():
+        return {'detached': []}
+    done = []
+    for slot, vg, lv in snapshot_disks(reader_config(reader_vmid)):
+        run(['qm', 'set', str(reader_vmid), '--delete', slot])
+        if slot in vm_config(reader_vmid):
+            raise Failed(f'the reader still holds {slot} (is it still mounted there?)')
+        run(['lvchange', '-an', f'{vg}/{lv}'])
+        done.append(slot)
+    return {'detached': done}
+
+
+def qm_status(vmid: int) -> dict[str, str]:
+    out = run(['qm', 'status', str(vmid), '--verbose']).stdout
+    return dict(x.split(': ', 1) for x in out.splitlines() if ': ' in x and not x.startswith(' '))
+
+
+def do_snap_recover(vmid: int) -> dict:
+    """Release a workstation that a backup snapshot left locked, halted or frozen, once its task is gone."""
+    conf = tagged(vmid)
+    if conf.get('lock') not in ('snapshot', 'snapshot-delete'):
+        return {'vmid': vmid, 'recovered': False, 'reason': 'not locked by a snapshot'}
+    unfinished = [n for n, s in vm_snapshots(vmid).items() if 'snapstate' in s]
+    if len(unfinished) != 1 or not SNAPSHOT_RE.fullmatch(unfinished[0]):
+        raise Refused(f'VM {vmid} is locked, but not by a backup snapshot; not touched')
+    name = unfinished[0]
+    tasks = json.loads(run(['pvesh', 'get', f'/nodes/{os.uname().nodename.split(".")[0]}/tasks', '--vmid', str(vmid),
+                            '--source', 'active', '--output-format', 'json']).stdout or '[]')
+    if any(t.get('type') in ('qmsnapshot', 'qmdelsnapshot') for t in tasks):
+        return {'vmid': vmid, 'recovered': False, 'reason': 'a task is still running'}
+    out = {'vmid': vmid, 'recovered': True, 'snapshot': name, 'resumed': False, 'thawed': False}
+    run(['qm', 'unlock', str(vmid)])
+    status = qm_status(vmid)
+    if status.get('status') != 'stopped':
+        if status.get('qmpstatus') not in (None, 'running'):
+            run(['qm', 'resume', str(vmid)])
+            out['resumed'] = True
+        try:
+            if 'frozen' in run(['qm', 'guest', 'cmd', str(vmid), 'fsfreeze-status']).stdout.split():
+                run(['qm', 'guest', 'cmd', str(vmid), 'fsfreeze-thaw'])
+                out['thawed'] = True
+        except Failed as exc:  # the guest agent does not answer; the snapshot still has to go
+            out['thaw_error'] = str(exc)
+    try:
+        run(['qm', 'delsnapshot', str(vmid), name, '--force'])
+    except Failed:  # seen once after a killed snapshot: the clean-up of the first try makes the second work
+        run(['qm', 'delsnapshot', str(vmid), name, '--force'])
+    return out
 
 
 # --- verbs ---------------------------------------------------------------------------
@@ -313,7 +478,7 @@ def do_prepare() -> dict:
     run(['systemctl', 'try-restart', KIOSK_UNIT])  # a running kiosk picks up the new files
     stamp = path(STAMP)
     stamp.parent.mkdir(parents=True, exist_ok=True)
-    stamp.write_text(json.dumps({'helper': VERSION, 'moonlight': pins['moonlight']['version']}) + '\n')
+    stamp.write_text(json.dumps({'helper': PREPARED_VERSION, 'moonlight': pins['moonlight']['version']}) + '\n')
     return {'installed': list(PACKAGES), 'moonlight': pins['moonlight']['version'], 'snippets': True}
 
 
@@ -467,6 +632,12 @@ def dispatch(argv: list[str]) -> dict:
         return do_usb(vmid_arg(rest[0]), rest[1])
     if verb == 'kiosk':
         return do_kiosk(rest)
+    if verb == 'snap-attach' and len(rest) == 3:
+        return do_snap_attach(vmid_arg(rest[0]), vmid_arg(rest[1]), rest[2])
+    if verb == 'snap-detach' and len(rest) == 1:
+        return do_snap_detach(vmid_arg(rest[0]))
+    if verb == 'snap-recover' and len(rest) == 1:
+        return do_snap_recover(vmid_arg(rest[0]))
     raise Refused('unknown command')
 
 

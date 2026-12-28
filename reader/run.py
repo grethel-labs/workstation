@@ -12,6 +12,30 @@ from pathlib import Path
 RESTIC = '/usr/local/bin/restic'
 
 
+PUBLIC = ('RESTIC_REPOSITORY', 'RESTIC_CACHE_DIR', 'RCLONE_CONFIG', 'AWS_DEFAULT_REGION')
+
+
+def secrets_of(request: dict) -> list[str]:
+    """Every value of the request that must not show in an error text, longest first."""
+    found = {v for k, v in request['env'].items() if k not in PUBLIC}
+    for name, text in request['files'].items():
+        if name == 'known_hosts':
+            continue
+        for line in text.splitlines():
+            if name == 'rclone.conf':
+                key, sep, value = line.partition('=')
+                if not sep or key.strip() in ('type', 'url', 'vendor', 'user', 'provider', 'endpoint', 'region'):
+                    continue
+                line = value
+                try:  # a token is a JSON object; its strings are secrets of their own
+                    found.update(v for v in json.loads(value).values() if isinstance(v, str))
+                except (ValueError, AttributeError):
+                    pass
+            if not line.startswith('-----'):
+                found.add(line.strip())
+    return sorted((v for v in found if len(v) >= 4), key=len, reverse=True)
+
+
 def run(request: dict, base: str = '/run/ws-backup', call=subprocess.run) -> dict:
     os.makedirs(base, mode=0o700, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=base) as folder:
@@ -25,7 +49,10 @@ def run(request: dict, base: str = '/run/ws-backup', call=subprocess.run) -> dic
                **{k: v.replace('{dir}', folder) for k, v in request['env'].items()}}
         argv = [RESTIC, *(a.replace('{dir}', folder) for a in request['args'])]
         p = call(argv, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    return {'code': p.returncode, 'stdout': p.stdout, 'stderr': p.stderr[-2000:]}
+    stderr = p.stderr
+    for value in secrets_of(request):  # blanked first: cutting could leave half of one
+        stderr = stderr.replace(value, '***')
+    return {'code': p.returncode, 'stdout': p.stdout, 'stderr': stderr[-2000:]}
 
 
 if __name__ == '__main__':

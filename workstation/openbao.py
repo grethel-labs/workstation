@@ -13,10 +13,16 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .config import ConfigError, OpenBao
+from .config import ConfigError, OpenBao, SecretMissing
 from .proxmox import _fingerprint
 
 _TOKENS: dict[int, str] = {}  # AppRole tokens per configuration, for this process only
+
+
+class HttpError(ConfigError):
+    def __init__(self, message: str, code: int) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def _context(bao: OpenBao) -> ssl.SSLContext:
@@ -47,7 +53,7 @@ def _call(bao: OpenBao, method: str, path: str, token: str | None = None, body: 
         with urllib.request.urlopen(req, context=_context(bao), timeout=15) as resp:  # noqa: S310 (configured https URL)
             return json.loads(resp.read() or b'{}')
     except urllib.error.HTTPError as exc:
-        raise ConfigError(f'OpenBao {method} {path.split("?")[0]}: HTTP {exc.code}') from None
+        raise HttpError(f'OpenBao {method} {path.split("?")[0]}: HTTP {exc.code}', exc.code) from None
     except (urllib.error.URLError, socket.timeout, ssl.SSLError, ConnectionError, ValueError) as exc:
         raise ConfigError(f'OpenBao {method} {path.split("?")[0]}: {getattr(exc, "reason", exc)}') from None
 
@@ -86,10 +92,15 @@ def read_secret(bao: OpenBao | None, ref: str) -> str:
         raise ConfigError(f'secret <secret openbao:{ref}>: no openbao section')
     location, _, field = ref.partition('#')
     mount, _, path = location.partition('/')
-    data = _call(bao, 'GET', f'{urllib.parse.quote(mount)}/data/{urllib.parse.quote(path)}', token=_token(bao))
+    try:
+        data = _call(bao, 'GET', f'{urllib.parse.quote(mount)}/data/{urllib.parse.quote(path)}', token=_token(bao))
+    except HttpError as exc:
+        if exc.code != 404:
+            raise
+        raise SecretMissing(str(exc)) from None
     values = (data.get('data') or {}).get('data') or {}
     if not isinstance(values.get(field), str):
-        raise ConfigError(f'secret <secret openbao:{ref}>: field {field} is missing')
+        raise SecretMissing(f'secret <secret openbao:{ref}>: field {field} is missing')
     return values[field]
 
 
@@ -105,8 +116,8 @@ def write_secret_field(bao: OpenBao | None, ref: str, value: str) -> None:
     url = f'{urllib.parse.quote(mount)}/data/{urllib.parse.quote(path)}'
     try:
         current = (_call(bao, 'GET', url, token=_token(bao)).get('data') or {}).get('data') or {}
-    except ConfigError as exc:
-        if 'HTTP 404' not in str(exc):
+    except HttpError as exc:
+        if exc.code != 404:
             raise
         current = {}
     _call(bao, 'POST', url, token=_writer_token(bao), body={'data': {**current, field: value}})
