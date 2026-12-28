@@ -16,7 +16,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import tools
+from . import stop, tools
 from .config import Config, Repository
 from .guest import Guest
 from .ssh import RemoteError, SshRunner
@@ -271,9 +271,10 @@ def session(cfg: Config, pve, repository: Repository, runner, state: Path, tools
             _prepare_guest(cfg, repository, runner, programs)
             yield Session(runner, repository, mark, state)
         finally:
-            if (pve.vm(vmid) or {}).get('status') == 'running':
-                pve.shutdown(vmid)
-            drop_system(pve, vmid)
+            with stop.finishing():
+                if (pve.vm(vmid) or {}).get('status') == 'running':
+                    pve.shutdown(vmid)
+                drop_system(pve, vmid)
     finally:
         held.__exit__(None, None, None)
 

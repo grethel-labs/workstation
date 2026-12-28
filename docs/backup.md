@@ -169,6 +169,12 @@ and removes the snapshot, so that it does not keep growing. It acts only when th
 nothing holds the reader's lock: a run that is slow or stopped is left alone. What the dead run had uploaded
 already is reused by the next one; its stale lock in the repository is removed (`restic unlock`).
 
+**A run that is stopped** (SIGTERM: `systemctl stop`, the machine shutting down) cleans up before it ends: it
+stops the reader, takes the disks from it and removes the snapshot, which can take two minutes while the reader is
+still starting. A cleanup already under way is finished first. A stopped run records no complete point. Only a run
+that is killed (SIGKILL, power) leaves all of this to the second process, which exists beside a snapshot only:
+without one, a reader left running is removed by the next run that uses it.
+
 **Two callers.** One state directory runs one backup at a time. The reader VM names its caller, and another one
 (another machine or state directory) leaves a running reader alone. This check is not atomic: do not schedule two
 callers for one `backup_reader.vmid` at the same moment.

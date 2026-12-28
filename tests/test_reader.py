@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import signal
 import sys
 import tempfile
 import unittest
@@ -18,6 +19,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'reader'))
 
 import run as runscript  # noqa: E402  (reader/run.py)
+from listening import listen_for_stop  # noqa: E402
 from test_backup_repo import config, repo  # noqa: E402
 from workstation import reader, tools  # noqa: E402
 from workstation.config import parse_config  # noqa: E402
@@ -158,6 +160,21 @@ class LifeTest(unittest.TestCase):
         lines = [' '.join(c) for c, _ in self.runner.commands]
         seal = next(i for i, x in enumerate(lines) if 'nft -f -' in x)
         self.assertLess(lines.index('forget'), seal)
+
+    def test_sigterm_during_the_cleanup_still_leaves_the_reader_without_a_system(self):
+        vmid = self.cfg.backup_reader.vmid
+        real = self.pve.shutdown
+
+        def shutdown(vmid, timeout=0):
+            os.kill(os.getpid(), signal.SIGTERM)
+            real(vmid)
+        self.pve.shutdown = shutdown
+        listen_for_stop(self)
+        with self.assertRaises(SystemExit):
+            with self.session():
+                pass
+        self.assertEqual(self.pve.vms[vmid]['status'], 'stopped')
+        self.assertNotIn('scsi0', self.pve.vms[vmid]['config'])
 
     def test_the_cache_disk_stays_and_the_old_system_disk_goes(self):
         vmid = self.cfg.backup_reader.vmid

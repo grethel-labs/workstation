@@ -13,6 +13,8 @@ Environment=XDG_STATE_HOME=/var/lib/workstation-backup
 ExecStart=/opt/workstation/bin/service backup --due --config /etc/workstation-backup/config.json --format json
 # The process that releases a snapshot when a run dies must outlive the run.
 KillMode=process
+# Stopped, the run stops its reader and removes its snapshot first.
+TimeoutStopSec=10min
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

@@ -2,6 +2,8 @@
 import contextlib
 import io
 import json
+import os
+import signal
 import sys
 import tempfile
 import unittest
@@ -14,6 +16,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'guest'))
 
 import quiesce  # noqa: E402
+from listening import listen_for_stop  # noqa: E402
 from test_backup_repo import config, repo  # noqa: E402
 from workstation import apply as ops, reader, snapshot, watch  # noqa: E402
 from workstation.config import parse_config  # noqa: E402
@@ -138,6 +141,21 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(self.log.done, [
             'watch', 'quiesce prepare', f'snapshot {NAME}', 'quiesce restore', f'attach {NAME}', 'mount home,workspace',
             'read', 'unmount', 'reader off', 'detach', f'delete {NAME}', 'watch done'])
+
+    def test_sigterm_during_the_cleanup_does_not_break_it_off(self):
+        pve = Pve(self.log)
+        real = pve.shutdown
+
+        def shutdown(vmid, timeout=0):
+            os.kill(os.getpid(), signal.SIGTERM)
+            real(vmid)
+        pve.shutdown = shutdown
+        listen_for_stop(self)
+        with self.assertRaises(SystemExit) as stopped:
+            with self.disks(pve):
+                pass
+        self.assertEqual(stopped.exception.code, 143)
+        self.assertEqual(self.log.done[-5:], ['unmount', 'reader off', 'detach', f'delete {NAME}', 'watch done'])
 
     def test_everything_is_given_back_when_reading_fails(self):
         with self.assertRaises(RuntimeError):
