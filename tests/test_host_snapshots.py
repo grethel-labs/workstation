@@ -11,6 +11,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_host_helper import HELPER, HostEnv  # noqa: E402
 
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / 'guest'))
+
+from volumes import VOLUMES as GUEST_VOLUMES  # noqa: E402
+from workstation.config import VOLUMES  # noqa: E402
+
+HOME, WORKSPACE = VOLUMES['home'][1], VOLUMES['workspace'][1]  # the serials `apply` gives the data disks
+
 MARK = 'ws-reader-' + '0123456789abcdef' * 2
 SNAP = 'ws-backup-0123456789abcdef'
 
@@ -77,8 +86,8 @@ class Env(HostEnv):
 
     def source(self, tags='workstation', lock=None, state=None, storage='local-lvm', name=SNAP):
         disks = [f'scsi0: {storage}:vm-9490-disk-0,size=32G',
-                 f'scsi1: {storage}:vm-9490-disk-1,serial=ws-home,size=20G',
-                 f'scsi2: {storage}:vm-109490-disk-2,serial=ws-workspace,size=20G',
+                 f'scsi1: {storage}:vm-9490-disk-1,serial={HOME},size=20G',
+                 f'scsi2: {storage}:vm-109490-disk-2,serial={WORKSPACE},size=20G',
                  f'scsi4: {storage}:vm-9490-disk-9,serial=mine,size=1G']
         current = [f'tags: {tags}', *disks] + ([f'lock: {lock}'] if lock else [])
         self.conf(9490, current, {name: disks + ([f'snapstate: {state}'] if state else [])})
@@ -105,6 +114,21 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.h = Env()
         self.addCleanup(self.h.tmp.cleanup)
+
+
+class SerialsTest(Base):
+    def test_the_helper_looks_for_the_serials_apply_gives(self):
+        text = HELPER.read_text()
+        found = eval(text.split('DATA_DISKS = ', 1)[1].split('  #', 1)[0])  # noqa: S307 (our own file)
+        self.assertEqual({serial: name for serial, (_, name) in found.items()},
+                         {serial: name for name, (_, serial, _) in VOLUMES.items()})
+        self.assertEqual({name: v[0] for name, v in GUEST_VOLUMES.items()}, {name: v[1] for name, v in VOLUMES.items()})
+
+    def test_a_file_system_label_is_not_a_serial(self):
+        self.h.conf(9490, ['tags: workstation'], {SNAP: ['scsi1: local-lvm:vm-9490-disk-1,serial=ws-home,size=20G']})
+        code, out = self.h.run('snap-attach', '9490', '9700', SNAP)
+        self.assertNotEqual(code, 0)
+        self.assertIn('holds no data disk', out['error'])
 
 
 class AttachTest(Base):
@@ -140,7 +164,7 @@ class AttachTest(Base):
                 ('reader is not a reader', lambda: self.h.reader(tags='workstation')),
                 ('reader is also a workstation', lambda: self.h.reader(tags='ws-reader;workstation')),
                 ('snapshot of another run', lambda: self.h.reader(mark='ws-reader-' + 'f' * 32)),
-                ('reader holds a workstation disk', lambda: self.h.reader('scsi2: local-lvm:vm-9490-disk-1,serial=ws-home')),
+                ('reader holds a workstation disk', lambda: self.h.reader(f'scsi2: local-lvm:vm-9490-disk-1,serial={HOME}')),
                 ('reader holds a detached disk', lambda: self.h.reader('unused0: local-lvm:vm-9490-disk-1')),
                 ('reader holds another snapshot', lambda: self.h.reader(
                     'scsi2: /dev/pve/snap_vm-9999-disk-1_ws-backup-0123456789abcdef,ro=1'))):

@@ -32,7 +32,7 @@ import tempfile
 import urllib.parse
 from pathlib import Path
 
-VERSION = '0.4.2'
+VERSION = '0.4.3'
 PREPARED_VERSION = '0.3.2'  # the last version that changed what `prepare` installs
 ROOT = os.environ.get('WS_HOST_ROOT', '')
 HERE = Path(__file__).resolve().parent
@@ -64,7 +64,7 @@ SPICE_AUDIO = 'device=ich9-intel-hda,driver=spice'
 # Backups: only snapshots this service names are attached or removed, and only the data disks of a workstation.
 SNAPSHOT_RE = re.compile(r'^ws-backup-[0-9a-f]{16}$')
 SNAPSHOT_PATH_RE = re.compile(r'^/dev/([A-Za-z0-9+_.-]+)/(snap_vm-[0-9]+-disk-[0-9]+_ws-backup-[0-9a-f]{16})$')
-DATA_DISKS = {'ws-home': (2, 'home'), 'ws-workspace': (3, 'workspace'), 'ws-library': (4, 'library')}  # scsi slot
+DATA_DISKS = {'WSHOME': (2, 'home'), 'WSWORKSPACE': (3, 'workspace'), 'WSLIBRARY': (4, 'library')}  # serial: reader slot
 MARK_RE = re.compile(r'ws-reader-([0-9a-f]{32})')
 DRIVE_RE = re.compile(r'^(scsi|virtio|sata|ide|unused|efidisk|tpmstate)[0-9]+$')
 
