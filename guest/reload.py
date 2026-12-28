@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import hashlib
+import http.client
 import json
 import os
 import pwd
@@ -144,6 +145,8 @@ def fetch(request: dict, get=web_get) -> dict:
             return path, size, _one(request['roots'], path, size, source, old, get)
         except Unavailable as exc:
             return path, size, str(exc)
+        except http.client.HTTPException:  # a broken answer, which is no OSError
+            return path, size, UNREACHABLE
         except OSError as exc:
             if exc.errno in (errno.ENOSPC, errno.EDQUOT):
                 return path, size, NO_ROOM

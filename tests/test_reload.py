@@ -1,5 +1,6 @@
 """Fetching left out files again after a restore: the person's own rights, fixed hosts, a checked file or none."""
 import hashlib
+import http.client
 import io
 import os
 import sys
@@ -78,6 +79,19 @@ class Fetch(unittest.TestCase):
         self.assertEqual(len(self.left()), 1)
         self.fetch()
         self.assertEqual(self.left(), ['m'])
+
+    def test_a_broken_http_answer_costs_only_that_file(self):
+        other = f'{self.home}/hub/blobs/n'
+
+        def get(kind, url):
+            if url.endswith('broken'):
+                raise http.client.IncompleteRead(b'half')
+            return io.BytesIO(BODY)
+        out = reload.fetch({'roots': [self.home], 'files': [
+            [self.path, len(BODY), source(url='https://huggingface.co/broken'), None],
+            [other, len(BODY), source(), None]]}, get=get)
+        self.assertEqual((out['loaded'], out['failed']), (1, [[self.path, reload.UNREACHABLE]]))
+        self.assertEqual(self.left(), ['n'])
 
     def test_what_lies_there_is_never_overwritten(self):
         os.makedirs(os.path.dirname(self.path))
