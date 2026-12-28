@@ -34,6 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import proofs  # noqa: E402
 import saves  # noqa: E402
+import sources  # noqa: E402
 
 CACHE_PROOF_OVER = 100 * 1024 * 1024
 LARGE = 5 * 1024 ** 3
@@ -172,7 +173,7 @@ def scan(request: dict, fetch=proofs.web_fetch, rules: saves.Saves | None = None
     for path, (size, mtime, _) in files.items():
         root = next(r for r in roots if path.startswith(r['path'] + '/'))
         rel = path[len(root['path']) + 1:]
-        reason = None
+        reason = source = None
         game = GAME_RE.search(rel)
         saved = (root['kind'] != 'shared' and rules.matches_home(rel)) or bool(game and rules.matches_game(*game.groups()))
         if saved or _below(path, always):
@@ -185,6 +186,9 @@ def scan(request: dict, fetch=proofs.web_fetch, rules: saves.Saves | None = None
             proof = claim and claim.expected()
             if proof and (claim.algo is None or hashes(path, claim.algo) == proof):
                 reason = 'loadable'
+                url = claim.url()
+                if url and sources.valid([claim.kind, url, claim.algo, proof]):
+                    source = [claim.kind, url, claim.algo, proof]
                 count(listed.setdefault((claim.kind, tidy(claim.name), claim.evidence), [0, 0]), size)
             elif (claim is None and size <= CACHE_PROOF_OVER and not MODEL_RE.search(rel)
                   and (CACHE_RE.search(rel) or _tagged(path, root['path'], tagged))):
@@ -194,7 +198,7 @@ def scan(request: dict, fetch=proofs.web_fetch, rules: saves.Saves | None = None
                 folders[folder] = folders.get(folder, 0) + size
         count(totals[reason or 'backup'], size)
         if reason:
-            excluded.append([path, size, mtime, reason])
+            excluded.append([path, size, mtime, reason, *([source] if source else [])])
 
     return {'excluded': excluded, 'totals': totals, 'large': _large(folders, [r['path'] for r in roots]),
             'listed': [{'kind': k, 'name': n, 'evidence': e, 'bytes': b, 'files': f}
@@ -251,7 +255,7 @@ def check(result: dict, roots: list[str]) -> dict:
             raise Unusable('a path outside the own folders')
         return path
 
-    out = {'excluded': [[own(p), _number(s), _number(m), r] for p, s, m, r in result['excluded']
+    out = {'excluded': [[own(p), _number(s), _number(m), r, *_source(rest)] for p, s, m, r, *rest in result['excluded']
                         if r in REASONS or _fail()],
            'totals': {k: [_number(result['totals'][k][0]), _number(result['totals'][k][1])] for k in ('backup', *REASONS)},
            'large': [{'path': own(x['path'], True), 'bytes': _number(x['bytes'])} for x in result['large']],
@@ -269,6 +273,12 @@ def check(result: dict, roots: list[str]) -> dict:
                              and re.fullmatch(r'[0-9a-f]{40,128}', h)}]
     out['cache'] = cache
     return out
+
+
+def _source(rest: list) -> list:
+    if rest and not (len(rest) == 1 and sources.valid(rest[0])):
+        _fail()
+    return rest
 
 
 def _fail():

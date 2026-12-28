@@ -57,6 +57,13 @@ class PointTest(unittest.TestCase):
         left = json.loads((self.meta / 'left-out.json').read_text())
         self.assertEqual(left, [['/home/anna/same', 1, 'cache']])
 
+    def test_the_source_of_a_left_out_file_goes_into_the_point(self):
+        source = ['ollama', 'https://registry.ollama.ai/v2/x', 'sha256', 'a' * 64]
+        model = [*self.excluded('model', 'loadable'), source]
+        self.prepare([model])
+        self.assertEqual(json.loads((self.meta / 'left-out.json').read_text()),
+                         [['/home/anna/model', 1, 'loadable', source]])
+
     def test_paths_outside_the_disks_are_never_excluded(self):
         write(self.base / 'secret', b'x')
         (self.ws / 'home').mkdir(parents=True)

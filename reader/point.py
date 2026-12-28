@@ -74,7 +74,7 @@ def include(paths: list[str], meta: str = '/ws-meta') -> None:
 def prepare(request: dict, ws: str = '/ws', meta: str = '/ws-meta') -> dict:
     disks = request['disks']
     lines, left_out, skip, back = [], [], set(), 0
-    for path, size, mtime_ns, reason in request['excluded']:
+    for path, size, mtime_ns, reason, *source in request['excluded']:
         full = ws + path
         inside = os.path.normpath(path) == path and any(path.startswith(f'/{d}/') for d in disks)
         line = pattern(full) if inside else None
@@ -83,7 +83,7 @@ def prepare(request: dict, ws: str = '/ws', meta: str = '/ws-meta') -> dict:
             continue
         lines.append(line)
         skip.add(full)
-        left_out.append([path, size, reason])
+        left_out.append([path, size, reason, *source])
 
     owners, sample, files, total = {}, [], 0, 0
     for disk in disks:
