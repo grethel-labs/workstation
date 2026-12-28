@@ -10,6 +10,7 @@ import tempfile
 import unittest
 import urllib.parse
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -196,6 +197,46 @@ class LifeTest(unittest.TestCase):
                             leftovers=lambda: seen.append((pve.vms[vmid]['status'], [c[0] for c in pve.calls]))):
             pass
         self.assertEqual(seen, [('stopped', ['shutdown'])])
+
+    def test_a_running_reader_of_another_caller_is_left_alone(self):
+        vmid = self.cfg.backup_reader.vmid
+        pve = FakePve({vmid: {'status': 'running', 'config': {'tags': 'ws-reader', 'description': 'owner 0123456789abcdef\n'}}})
+        with self.assertRaisesRegex(reader.ReaderError, 'another caller'):
+            with self.session(pve):
+                pass
+        self.assertEqual(pve.calls, [])
+
+    def test_the_reader_names_its_caller_and_the_same_caller_takes_it_over(self):
+        vmid = self.cfg.backup_reader.vmid
+        with self.session():
+            written = self.pve.vms[vmid]['config']['description']
+        self.assertEqual(written, f'owner {reader.owner(Path(self.tmp.name))}')
+        self.pve.vms[vmid]['status'] = 'running'
+        with self.session():
+            pass
+
+    def test_both_programs_are_installed_and_the_point_is_prepared_with_them(self):
+        self.runner.answers['point.py'] = lambda stdin: '{"files": 1}' if stdin else ''
+        with self.session() as session:
+            self.assertEqual(session.prepare_point({'disks': ['home']}), {'files': 1})
+        lines = [' '.join(c) for c, _ in self.runner.commands]
+        self.assertTrue([x for x in lines if x.endswith('/tmp/point.py ' + reader.POINT)])
+
+    def test_an_own_certificate_authority_reaches_restic_and_rclone(self):
+        sent = {}
+        self.runner.answers['run.py'] = lambda stdin: sent.update(json.loads(stdin or '{}')) or '{"code": 0}'
+        with tempfile.NamedTemporaryFile('w') as ca:
+            ca.write('CA')
+            ca.flush()
+            with mock.patch.dict(os.environ, {'WS_REPO_PW': 'pw'}):
+                cfg, repository = setup(ca_cert={'ref': f'file:{ca.name}'})
+                reader.Session(self.runner, repository, 'ws-reader-' + '0' * 32).restic(['snapshots'], 'pw')
+                self.assertEqual(sent['args'], ['--cacert', '{dir}/ca.pem', 'snapshots'])
+                self.assertEqual(sent['files'], {'ca.pem': 'CA'})
+                cfg, repository = setup(url='rclone:cloud:ws', rclone_config={'ref': f'file:{ca.name}'},
+                                        allow=['0.0.0.0/0:443'], ca_cert={'ref': f'file:{ca.name}'})
+                reader.Session(self.runner, repository, 'ws-reader-' + '0' * 32).restic(['snapshots'], 'pw')
+                self.assertEqual(sent['env']['RCLONE_CA_CERT'], '{dir}/ca.pem')
 
     def test_a_second_run_at_the_same_time_is_refused(self):
         with self.session():

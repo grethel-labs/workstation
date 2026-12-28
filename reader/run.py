@@ -19,7 +19,7 @@ def secrets_of(request: dict) -> list[str]:
     """Every value of the request that must not show in an error text, longest first."""
     found = {v for k, v in request['env'].items() if k not in PUBLIC}
     for name, text in request['files'].items():
-        if name == 'known_hosts':
+        if name in ('known_hosts', 'ca.pem'):  # public
             continue
         for line in text.splitlines():
             if name == 'rclone.conf':
@@ -34,6 +34,19 @@ def secrets_of(request: dict) -> list[str]:
             if not line.startswith('-----'):
                 found.add(line.strip())
     return sorted((v for v in found if len(v) >= 4), key=len, reverse=True)
+
+
+def unreadable(stderr: str) -> list[str]:
+    """The files restic said it could not read (its --json errors on stderr)."""
+    found = []
+    for line in stderr.splitlines():
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(message, dict) and message.get('message_type') == 'error' and message.get('item'):
+            found.append(str(message['item']))
+    return found
 
 
 def run(request: dict, base: str = '/run/ws-backup', call=subprocess.run) -> dict:
@@ -52,7 +65,9 @@ def run(request: dict, base: str = '/run/ws-backup', call=subprocess.run) -> dic
     stderr = p.stderr
     for value in secrets_of(request):  # blanked first: cutting could leave half of one
         stderr = stderr.replace(value, '***')
-    return {'code': p.returncode, 'stdout': p.stdout, 'stderr': stderr[-2000:]}
+    failed = unreadable(stderr)
+    return {'code': p.returncode, 'stdout': p.stdout, 'stderr': stderr[-2000:],
+            **({'unreadable': failed[:20], 'unreadable_count': len(failed)} if failed else {})}
 
 
 if __name__ == '__main__':

@@ -79,6 +79,16 @@ class RepositoryConfigTest(unittest.TestCase):
             with self.subTest(env), self.assertRaises(ConfigError):
                 self.parsed(repo(env=env))
 
+    def test_an_own_certificate_authority_for_https_and_rclone_only(self):
+        ca = {'ca_cert': {'ref': 'file:/ca.pem'}}
+        for value in (repo(**ca), repo('s3:https://s3.example/b/ws', **ca),
+                      repo('rclone:cloud:ws', rclone_config={'ref': 'file:/r'}, allow=['0.0.0.0/0:443'], **ca)):
+            with self.subTest(value['url']):
+                self.assertEqual(self.parsed(value).workstations[0].repository.ca_cert.value, '/ca.pem')
+        key = {'ssh_key': {'ref': 'file:/k'}, 'known_host': 'backup.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKfake'}
+        with self.assertRaises(ConfigError):
+            self.parsed(repo('sftp:ws@backup.example:/srv/ws', **key, **ca))
+
     def test_a_repository_needs_the_reader(self):
         with self.assertRaises(ConfigError):
             self.parsed(repo(), reader=None)

@@ -294,6 +294,7 @@ class Repository:
     known_host: str | None
     rclone_config: SecretRef | None
     targets: list[tuple[str, int]]  # (host or network, port): all the reader VM may connect to
+    ca_cert: SecretRef | None = None  # the storage's own certificate authority, for https
 
 
 @dataclass(frozen=True)
@@ -801,7 +802,7 @@ KNOWN_HOST_RE = re.compile(r'[A-Za-z0-9.\[\]:_-]+ (ssh-ed25519|ssh-rsa|ecdsa-sha
 
 
 def _repository(value: Any, where: str, name: str) -> Repository:
-    d = _obj(value, where, {'url'}, {'password', 'env', 'ssh_key', 'known_host', 'rclone_config', 'allow'})
+    d = _obj(value, where, {'url'}, {'password', 'env', 'ssh_key', 'known_host', 'rclone_config', 'allow', 'ca_cert'})
     url = _str(d['url'], f'{where}.url')
     kind = url.partition(':')[0]
     match = next((m for p in REPOSITORY_URLS.get(kind, ()) if (m := p.fullmatch(url))), None)
@@ -839,7 +840,10 @@ def _repository(value: Any, where: str, name: str) -> Repository:
         raise ConfigError(f'{where}: sftp needs ssh_key and known_host (the host key line of the server)')
     if kind == 'rclone' and (rclone is None or not targets):
         raise ConfigError(f'{where}: rclone needs rclone_config and allow (what it may connect to)')
-    return Repository(kind, url, password, env, ssh_key, known, rclone, targets)
+    ca = _secret(d['ca_cert'], f'{where}.ca_cert') if 'ca_cert' in d else None
+    if ca is not None and kind == 'sftp':
+        raise ConfigError(f'{where}.ca_cert: sftp has no certificates; it pins the host key (known_host)')
+    return Repository(kind, url, password, env, ssh_key, known, rclone, targets, ca)
 
 
 def _reader(value: Any) -> BackupReader:

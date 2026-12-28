@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import hashlib
 import ipaddress
 import json
 import secrets
+import socket
 import time
 import urllib.parse
 from pathlib import Path
@@ -23,6 +25,7 @@ TAG = 'ws-reader'
 CACHE_SERIAL = 'ws-cache'
 SCRIPT = Path(__file__).resolve().parents[1] / 'reader' / 'run.py'
 INSTALL = '/usr/local/lib/ws-reader/run.py'
+POINT = '/usr/local/lib/ws-reader/point.py'
 SYSTEM_GIB, CACHE_GIB, MEMORY_MIB, CORES = 8, 8, 2048, 2
 
 
@@ -45,6 +48,30 @@ def nft_rules(targets: list[tuple[str, int]], dns: list[str], ssh_from: str) -> 
              *(f'    {x}' for x in out), '  }',
              '  chain forward {', '    type filter hook forward priority 0; policy drop;', '  }', '}']
     return '\n'.join(lines) + '\n'
+
+
+def owner(state: Path) -> str:
+    """Who a reader VM belongs to: this machine and this state directory."""
+    try:
+        machine = Path('/etc/machine-id').read_text().strip()
+    except OSError:
+        machine = socket.gethostname()
+    return hashlib.sha256(f'{machine}:{state.resolve()}'.encode()).hexdigest()[:16]
+
+
+def owner_of(conf: dict) -> str | None:
+    """The caller named in a reader VM's description; None on one made before that was written."""
+    words = urllib.parse.unquote(str(conf.get('description', ''))).split()
+    return words[1] if len(words) == 2 and words[0] == 'owner' else None
+
+
+@contextlib.contextmanager
+def lock(state: Path):
+    """Held while a run of this state directory uses the reader VM; raises BlockingIOError when another does."""
+    state.mkdir(parents=True, exist_ok=True)
+    with open(state / 'reader.lock', 'w') as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
 
 
 class Session:
@@ -78,6 +105,14 @@ class Session:
             self.runner.run(['sudo', 'umount', f'/ws/{self._mounted[-1]}'])
             self._mounted.pop()
 
+    def prepare_point(self, request: dict) -> dict:
+        """Verify the exclusions against the mounted snapshot and write /ws-meta (reader/point.py)."""
+        out = self.runner.run(['sudo', 'python3', '-B', POINT], stdin=json.dumps(request), timeout=3600)
+        try:
+            return json.loads(out.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise RemoteError('reader: the answer is not JSON') from None
+
     def restic(self, args: list[str], password: str, timeout: float = 1800) -> dict:
         """One restic call: {'code', 'stdout', 'stderr'}. Everything secret goes on stdin."""
         r = self.repository
@@ -91,6 +126,12 @@ class Session:
         if r.kind == 'rclone':
             files = {'rclone.conf': r.rclone_config.resolve()}
             env['RCLONE_CONFIG'] = '{dir}/rclone.conf'
+        if r.ca_cert is not None:
+            files['ca.pem'] = r.ca_cert.resolve()
+            if r.kind == 'rclone':
+                env['RCLONE_CA_CERT'] = '{dir}/ca.pem'
+            else:
+                options = ['--cacert', '{dir}/ca.pem']
         out = self.runner.run(['sudo', 'python3', '-B', INSTALL],
                               stdin=json.dumps({'env': env, 'files': files, 'args': [*options, *args]}), timeout=timeout)
         try:
@@ -110,15 +151,18 @@ def _drop_system(pve, vmid: int) -> None:
             pve.set_config(vmid, delete=key)
 
 
-def _prepare_vm(cfg: Config, pve, leftovers=None) -> str:
+def _prepare_vm(cfg: Config, pve, me: str, leftovers=None) -> str:
     """A stopped reader VM with a fresh system disk from the cloud image; returns the mark written into it."""
     r, d = cfg.backup_reader, cfg.defaults
     status = pve.vm(r.vmid)
     if status is not None:
-        tags = pve.vm_config(r.vmid).get('tags', '').replace(';', ',').split(',')
-        if TAG not in tags:
+        conf = pve.vm_config(r.vmid)
+        if TAG not in conf.get('tags', '').replace(';', ',').split(','):
             raise ReaderError(f'VM {r.vmid} (backup_reader.vmid) is not a backup reader (tag {TAG}); not touched')
-        if status.get('status') == 'running':  # we hold the lock, so this is what a killed run left
+        if status.get('status') == 'running':  # we hold the lock, so this is what a killed run of ours left
+            if owner_of(conf) not in (None, me):
+                raise ReaderError(f'VM {r.vmid} runs for another caller of this service and is left alone; if its run '
+                                  f'is over for certain, stop the VM and run again')
             pve.shutdown(r.vmid)
     if leftovers is not None:  # under the lock, with the reader off: what a killed run left attached
         leftovers()
@@ -130,7 +174,7 @@ def _prepare_vm(cfg: Config, pve, leftovers=None) -> str:
     settings = {'memory': MEMORY_MIB, 'cores': CORES, 'cpu': 'host', 'ostype': 'l26', 'scsihw': 'virtio-scsi-pci',
                 'net0': net, 'ipconfig0': f'ip={r.ip},gw={r.gateway}', 'nameserver': ' '.join(r.dns),
                 'ciuser': 'wsadmin', 'sshkeys': urllib.parse.quote(f'{cfg.provisioning.ssh_public_key.strip()} {mark}', safe=''),
-                'ciupgrade': 0, 'serial0': 'socket', 'onboot': 0, 'tags': TAG}
+                'ciupgrade': 0, 'serial0': 'socket', 'onboot': 0, 'tags': TAG, 'description': f'owner {me}'}
     if status is None:
         pve.create(vmid=r.vmid, name=TAG, scsi0=system, scsi1=f'{d.storage}:{CACHE_GIB},serial=ws-cache',
                    ide2=f'{d.storage}:cloudinit', boot='order=scsi0', **settings)
@@ -158,8 +202,9 @@ def _prepare_guest(cfg: Config, repository: Repository, runner, programs: dict[s
     for name, path in programs.items():
         runner.copy(path, f'/tmp/{name}', timeout=900)
         runner.run(['sudo', 'install', '-m', '0755', f'/tmp/{name}', f'/usr/local/bin/{name}'])
-    runner.copy(SCRIPT, '/tmp/run.py')
-    runner.run(['sudo', 'install', '-D', '-m', '0644', '/tmp/run.py', INSTALL])
+    for script, target in ((SCRIPT, INSTALL), (SCRIPT.with_name('point.py'), POINT)):
+        runner.copy(script, f'/tmp/{script.name}')
+        runner.run(['sudo', 'install', '-D', '-m', '0644', f'/tmp/{script.name}', target])
     disks = json.loads(runner.run(['lsblk', '-J', '-d', '-o', 'PATH,SERIAL']) or '{}').get('blockdevices', [])
     device = next((d['path'] for d in disks if d.get('serial') == CACHE_SERIAL), None)
     if device is None:
@@ -174,15 +219,15 @@ def _prepare_guest(cfg: Config, repository: Repository, runner, programs: dict[s
 @contextlib.contextmanager
 def session(cfg: Config, pve, repository: Repository, runner, state: Path, tools_fetch=tools.fetch, leftovers=None):
     """A sealed reader VM for one repository; its system disk is deleted afterwards, whatever happens."""
-    state.mkdir(parents=True, exist_ok=True)
-    with open(state / 'reader.lock', 'w') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ReaderError('another run is using the reader VM') from None
+    held = lock(state)
+    try:
+        held.__enter__()
+    except BlockingIOError:
+        raise ReaderError('another run is using the reader VM') from None
+    try:
         names = ['restic', 'rclone'] if repository.kind == 'rclone' else ['restic']
         programs = tools_fetch(names, state / 'tools')
-        mark = _prepare_vm(cfg, pve, leftovers)
+        mark = _prepare_vm(cfg, pve, owner(state), leftovers)
         vmid = cfg.backup_reader.vmid
         try:
             pve.start(vmid)
@@ -198,6 +243,8 @@ def session(cfg: Config, pve, repository: Repository, runner, state: Path, tools
             if (pve.vm(vmid) or {}).get('status') == 'running':
                 pve.shutdown(vmid)
             _drop_system(pve, vmid)
+    finally:
+        held.__exit__(None, None, None)
 
 
 def runner_for(cfg: Config, state: Path) -> SshRunner:
