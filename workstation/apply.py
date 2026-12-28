@@ -6,7 +6,7 @@ import time
 from dataclasses import replace
 
 from .config import TIMEZONE_RE, VOLUMES, Config, ConfigError, Workstation
-from . import snapshot
+from . import backup, snapshot
 from .proxmox import PveError
 from .ssh import RemoteError
 from .plan import Plan, Step, make_plan, virgl_vga, _tags, unused_disks
@@ -157,7 +157,7 @@ def _run_step(cfg: Config, step: Step, pve, host, guest_factory, results: dict, 
         raise ApplyError(f'unknown step {step.kind}')
 
 
-def status(cfg: Config, pve, host, guest_factory, kiosk_in_scope: bool) -> dict:
+def status(cfg: Config, pve, host, guest_factory, kiosk_in_scope: bool, state=None) -> dict:
     out = {'workstations': {}, 'kiosk': None}
     for ws in cfg.workstations:
         st = pve.vm(ws.vmid)
@@ -166,6 +166,8 @@ def status(cfg: Config, pve, host, guest_factory, kiosk_in_scope: bool) -> dict:
             left = snapshot.names(pve, ws.vmid)  # an unfinished one is listed too
             if left:
                 entry['backup_snapshot'] = {'lock': st.get('lock'), 'left': left}
+        if ws.repository and state is not None and (last := backup.last_run(state, ws.name)):
+            entry['last_backup'] = last
         if st and st.get('status') == 'running':
             try:
                 h = guest_factory(ws).health()
@@ -191,6 +193,13 @@ def health_problems(cfg: Config, st: dict) -> list[str]:
     problems = []
     for ws in cfg.workstations:
         e = st['workstations'][ws.name]
+        last = e.get('last_backup') or {}
+        since = f'; the last complete one is from {last["last_complete"]}' if last.get('last_complete') else ''
+        if last.get('result') == 'failed':
+            problems.append(f'{ws.name}: the last backup failed: {last.get("error")}{since}')
+        elif last.get('result') == 'incomplete':
+            problems.append(f'{ws.name}: the last backup is incomplete ({last.get("unreadable_count", 0)} files could '
+                            f'not be read){since}')
         snap = e.get('backup_snapshot')
         if snap and str(snap['lock']).startswith('snapshot'):
             problems.append(f'{ws.name}: the VM is locked by a backup snapshot; unless a backup is running now, the '

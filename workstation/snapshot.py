@@ -78,7 +78,7 @@ def disks(cfg: Config, pve, host, ws: Workstation, session, guest, watcher=watch
     """A snapshot of the data disks, mounted read-only in the reader as /ws/<name>."""
     name, vmid = session.snapshot_name, ws.vmid
     running = (pve.vm(vmid) or {}).get('status') == 'running'
-    watching = watcher(cfg, ws)
+    watching = watcher(cfg, ws, name, session.state)
     try:
         if running:
             guest.quiesce('prepare')
@@ -102,5 +102,5 @@ def disks(cfg: Config, pve, host, ws: Workstation, session, guest, watcher=watch
             if name in names(pve, vmid):
                 pve.delete_snapshot(vmid, name)
     finally:
-        if not _locked(pve, vmid):
+        if not _locked(pve, vmid) and name not in names(pve, vmid):  # else the watcher finishes the work
             watching.done()

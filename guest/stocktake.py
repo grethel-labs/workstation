@@ -448,7 +448,8 @@ def main(argv: list[str]) -> int:
         if stat.S_ISFIFO(os.fstat(1).st_mode) or stat.S_ISSOCK(os.fstat(1).st_mode):
             watch_caller(1, stop_run)
         out = collect(request)
-        del out['excluded']  # the list of single files is for the backup itself (design 5.3)
+        if not request.get('full'):
+            del out['excluded']  # the list of single files is for the backup itself (design 5.3)
         print(json.dumps(out))
     else:
         return 2

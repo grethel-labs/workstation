@@ -105,8 +105,8 @@ class PointsTest(unittest.TestCase):
             {'short_id': 'bbbb', 'time': '2026-12-02T01:00:00Z', 'hostname': self.ws.name, 'tags': ['tested']},
             {'short_id': 'aaaa', 'time': '2026-12-01T01:00:00Z', 'hostname': self.ws.name}])
         self.assertEqual(backup.points(self.ws, session), [
-            {'id': 'aaaa', 'time': '2026-12-01T01:00:00Z', 'tags': []},
-            {'id': 'bbbb', 'time': '2026-12-02T01:00:00Z', 'tags': ['tested']}])
+            {'id': 'aaaa', 'time': '2026-12-01T01:00:00Z', 'tags': [], 'complete': False},
+            {'id': 'bbbb', 'time': '2026-12-02T01:00:00Z', 'tags': ['tested'], 'complete': False}])
 
     def test_a_repository_that_was_not_created_says_how(self):
         with self.assertRaisesRegex(backup.BackupError, '--create-repository'):
@@ -137,7 +137,7 @@ class CliTest(unittest.TestCase):
             with contextlib.redirect_stdout(out), mock.patch('workstation.backup.open_sessions') as sessions:
                 sessions.return_value = contextlib.nullcontext(FakeSession('pw', []))
                 code = cli.main([argv[0], '--config', f.name, '--format', 'json', *argv[1:]],
-                                factories=lambda cfg: (None, None, None))
+                                factories=lambda cfg: (None, mock.Mock(), lambda ws: None))
         return code, json.loads(out.getvalue())
 
     def setUp(self):
@@ -153,9 +153,12 @@ class CliTest(unittest.TestCase):
         self.assertEqual((code, out['result']), (0, 'applied'))
         self.assertEqual(list(out['workstations'].values())[0]['repository'], 'exists already')
 
-    def test_backup_alone_stays_not_implemented(self):
-        code, out = self.run_cli('backup')
-        self.assertEqual((code, out['result']), (3, 'not_implemented'))
+    def test_backup_runs_for_every_workstation_with_a_repository_and_says_when_one_is_not_complete(self):
+        for result, code, word in (('complete', 0, 'applied'), ('incomplete', 1, 'failed')):
+            with mock.patch.object(backup, 'run', lambda *a, **kw: {'result': result}):
+                got, out = self.run_cli('backup')
+            self.assertEqual((got, out['result']), (code, word))
+            self.assertEqual(list(out['workstations'].values()), [{'result': result}])
 
     def test_without_a_repository(self):
         data = config(None)

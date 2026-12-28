@@ -75,7 +75,8 @@ def lock(state: Path):
 
 
 class Session:
-    def __init__(self, runner, repository: Repository, mark: str) -> None:
+    def __init__(self, runner, repository: Repository, mark: str, state: Path | None = None) -> None:
+        self.state = state  # of this caller; the recovery process beside a snapshot needs it
         self.runner = runner
         self.repository = repository
         self.snapshot_name = f'ws-backup-{mark.removeprefix("ws-reader-")[:16]}'  # the helper checks this pair
@@ -238,7 +239,7 @@ def session(cfg: Config, pve, repository: Repository, runner, state: Path, tools
             if mark not in runner.run(['cat', '.ssh/authorized_keys'], timeout=60):
                 raise ReaderError(f'{cfg.backup_reader.ip}: this is not the reader VM that was just made; nothing was sent')
             _prepare_guest(cfg, repository, runner, programs)
-            yield Session(runner, repository, mark)
+            yield Session(runner, repository, mark, state)
         finally:
             if (pve.vm(vmid) or {}).get('status') == 'running':
                 pve.shutdown(vmid)

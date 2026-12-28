@@ -12,7 +12,7 @@ class ContractTest(unittest.TestCase):
                               capture_output=True, text=True)
 
     def test_unimplemented_fails(self):
-        for op in ('backup', 'restore', 'upgrade'):
+        for op in ('restore', 'upgrade'):
             p = self.run_service(op)
             self.assertEqual(p.returncode, 3)
             self.assertEqual(json.loads(p.stdout)['result'], 'not_implemented')

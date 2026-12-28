@@ -185,6 +185,13 @@ class ProxmoxClient:
     def destroy(self, vmid: int) -> None:
         self._task(self.delete(self._vm(vmid), purge=1, **{'destroy-unreferenced-disks': 1}))
 
+    def storages(self) -> list[dict]:
+        return self.get('/storage') or []
+
+    def thin_pools(self) -> list[dict]:
+        """The LVM thin pools of the node with their data and metadata use (needs Sys.Audit)."""
+        return self.get(f'/nodes/{self.cfg.node}/disks/lvmthin') or []
+
     # --- snapshots for backups ---------------------------------------------------------
 
     def snapshots(self, vmid: int) -> list[dict]:
