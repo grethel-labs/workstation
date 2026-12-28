@@ -186,6 +186,8 @@ def status(cfg: Config, pve, host, guest_factory, kiosk_in_scope: bool, state=No
                     entry['old_copies'] = h['old_copies']
                 if h.get('volumes'):
                     entry['volumes'] = h['volumes']
+                if h.get('egress'):
+                    entry['egress'] = h['egress']
                 entry.update(renderer=h.get('renderer'), vulkan=h.get('vulkan'), sunshine=h.get('sunshine'),
                              console=h.get('console'), console_user=h.get('console_user'),
                              console_session=h.get('console_session'), browser=browser_entries(ws, sessions))
@@ -251,6 +253,13 @@ def health_problems(cfg: Config, st: dict) -> list[str]:
                 problems.append(f'{ws.name}: the {vol} volume is not mounted')
         if e.get('console') is False:
             problems.append(f'{ws.name}: the GPU console (LightDM) is not running')
+        if ws.egress_blocked and any(not u.full_egress for u in ws.users):
+            egress = e.get('egress') or {}
+            if not egress.get('ok'):
+                problems.append(f'{ws.name}: the egress block is missing or was changed (apply puts it back)')
+            if egress.get('can_lift'):
+                problems.append(f'{ws.name}: {", ".join(egress["can_lift"])}: with administrator rights the egress '
+                                f'block can be lifted')
     d = cfg.host_display
     k = st.get('kiosk')
     if d is not None and k is not None:

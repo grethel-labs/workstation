@@ -39,6 +39,8 @@ def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str 
                    'desktop': u.desktop, 'vault_unlock': u.vault_unlock}
                   for u in ws.users],
         'screens': ws.screens,
+        'egress': {'blocked': ws.egress_blocked, 'users': [u.name for u in ws.users if not u.full_egress]}
+                  if ws.egress_blocked else {},
         'browser': {'enabled': ws.browser.enabled, 'allowed_networks': ws.browser.allowed_networks,
                     'tls_cert': ws.browser.tls_cert.resolve() if ws.browser.tls_cert else None,
                     'tls_key': ws.browser.tls_key.resolve() if ws.browser.tls_key else None,

@@ -169,6 +169,29 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaises(ConfigError):  # nothing to hand over with one holder
             load_dict(d)
 
+    def test_egress_names_networks_and_ports_and_who_is_not_limited(self):
+        d = copy.deepcopy(EXAMPLE)
+        w = d['workstations'][0]
+        w['egress'] = {'blocked': [{'to': '10.0.0.1', 'ports': [22, 8006]}, {'to': 'fd00:1::/64'}]}
+        w['users'][0]['full_egress'] = True
+        ws = load_dict(d).workstations[0]
+        self.assertEqual(ws.egress_blocked, [{'to': '10.0.0.1/32', 'ports': [22, 8006]}, {'to': 'fd00:1::/64', 'ports': []}])
+        self.assertEqual([u.full_egress for u in ws.users][:2], [True, False])
+        self.assertEqual(load_dict(EXAMPLE).workstations[0].egress_blocked, [])
+
+    def test_egress_takes_no_names_and_nothing_half_written(self):
+        for bad in ({'to': 'pve.example.org'}, {'to': '10.0.0.1/24'}, {'to': '10.0.0.1', 'ports': []},
+                    {'to': '10.0.0.1', 'ports': [0]}, {'to': '10.0.0.1', 'ports': ['22']}, {'to': 'fe80::1%eth0'},
+                    {'ports': [22]}, {'to': '10.0.0.1', 'port': 22}):
+            d = copy.deepcopy(EXAMPLE)
+            d['workstations'][0]['egress'] = {'blocked': [bad]}
+            with self.subTest(bad=bad), self.assertRaises(ConfigError):
+                load_dict(d)
+        d = copy.deepcopy(EXAMPLE)
+        d['workstations'][0]['users'][0]['full_egress'] = True
+        with self.assertRaises(ConfigError):  # without a list there is nothing to be excepted from
+            load_dict(d)
+
     def test_one_desktop_needs_the_browser(self):
         d = copy.deepcopy(EXAMPLE)
         w = d['workstations'][0]

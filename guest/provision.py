@@ -363,6 +363,13 @@ def validate(doc: dict) -> dict:
                 ('left_to_right', 'right_to_left', 'top_to_bottom', 'bottom_to_top') for e in amb['edges']):
             raise Invalid('bad ambilight settings')
     doc['cec'] = bool(doc.get('cec', False))
+    egress = doc.setdefault('egress', {})
+    for entry in egress.get('blocked', []):
+        ipaddress.ip_network(entry['to'])
+        if not all(type(x) is int and 1 <= x <= 65535 for x in entry.get('ports', [])):
+            raise Invalid('egress: bad port')
+    if not all(USER_RE.fullmatch(str(x)) for x in egress.get('users', [])):
+        raise Invalid('egress: bad user name')
     if not isinstance(doc.setdefault('reverse_path_filter', False), bool):
         raise Invalid('reverse_path_filter: expected true or false')
     doc['browser'].setdefault('mirror_console', False)
@@ -2069,6 +2076,50 @@ def rule(nets: list[str], proto: str, ports: str) -> list[str]:
     return out
 
 
+EGRESS_KEPT = '/etc/workstation/egress.json'  # the output chain as it was loaded and whom it limits
+ADMIN_GROUPS = ('sudo', 'admin', 'wheel', 'docker', 'lxd', 'incus-admin', 'libvirt', 'disk')
+NAMED_RE = re.compile(r'[0-9]+(-[0-9]+)?')
+
+
+def _lines(path: str) -> list[list[str]]:
+    f = p(path)
+    return [x.split(':') for x in f.read_text().splitlines()] if f.exists() else []
+
+
+def egress_who(names: list[str]) -> list[str]:
+    """The user ids these people's programs run under: their own, and those of the accounts their containers use
+    (a container on the host's network connects under one of these)."""
+    uids = [x[2] for x in _lines('/etc/passwd') if x[0] in names]
+    ranges = [f'{x[1]}-{int(x[1]) + int(x[2]) - 1}' for x in _lines('/etc/subuid') if x[0] in names and int(x[2]) > 0]
+    return [x for x in [*uids, *ranges] if NAMED_RE.fullmatch(x)]
+
+
+def egress_chain(egress: dict) -> str:
+    """Closes the listed targets to what these people start. Answers to connections that came in stay."""
+    who = egress_who(egress.get('users') or [])
+    if not egress.get('blocked') or not who:
+        return ''
+    lines = ['    chain output {', '        type filter hook output priority 0; policy accept;',
+             '        ct state established,related accept', '        oif lo accept']
+    for entry in egress['blocked']:
+        net = ipaddress.ip_network(entry['to'])
+        ports = ', '.join(str(int(x)) for x in entry.get('ports') or [])
+        lines.append(f'        meta skuid {{ {", ".join(who)} }} {"ip6" if net.version == 6 else "ip"} daddr {net} '
+                     + (f'meta l4proto {{ tcp, udp }} th dport {{ {ports} }} ' if ports else '') + 'reject')
+    return '\n'.join([*lines, '    }']) + '\n'
+
+
+def egress_health() -> dict | None:
+    """Whether the block is still as apply loaded it, and who of the limited people could lift it."""
+    kept = p(EGRESS_KEPT)
+    if not kept.exists():
+        return None
+    now = run(['nft', 'list', 'chain', 'inet', 'workstation', 'output'], check=False)
+    was = json.loads(kept.read_text())
+    admins = {m for x in _lines('/etc/group') if x[0] in ADMIN_GROUPS and len(x) == 4 for m in x[3].split(',')}
+    return {'ok': now.strip() == was['chain'].strip(), 'can_lift': sorted(set(was['users']) & admins)}
+
+
 def setup_firewall(doc: dict, sessions: list[dict], sunshine: bool) -> None:
     ssh = [doc['source_network']]
     if doc.get('usb_remote') == 'usbip':  # users open their USB/IP tunnel from where they work
@@ -2082,9 +2133,15 @@ def setup_firewall(doc: dict, sessions: list[dict], sunshine: bool) -> None:
         lines += rule(doc['stream']['allowed_networks'], 'tcp', '{ ' + ', '.join(map(str, SUNSHINE_TCP)) + ' }')
         lines += rule(doc['stream']['allowed_networks'], 'udp', '{ ' + ', '.join(SUNSHINE_UDP) + ' }')
     prerouting = PREROUTING if doc.get('reverse_path_filter') else ''
-    write('/etc/nftables.conf', NFT.format(rules='\n'.join(lines), prerouting=prerouting), 0o755)
+    output = egress_chain(doc.get('egress') or {})
+    write('/etc/nftables.conf', NFT.format(rules='\n'.join(lines), prerouting=prerouting, output=output), 0o755)
     run(['systemctl', 'enable', 'nftables.service'])
     run(['nft', '-f', '/etc/nftables.conf'])
+    if output:  # nft writes it back in its own words
+        listed = run(['nft', 'list', 'chain', 'inet', 'workstation', 'output'])
+        write(EGRESS_KEPT, json.dumps({'chain': listed, 'users': doc['egress']['users']}), 0o600)
+    else:
+        p(EGRESS_KEPT).unlink(missing_ok=True)
 
 
 def gpu_report() -> dict:
@@ -2234,6 +2291,8 @@ def health() -> dict:
         out['mood'] = json.loads(p(moodlib.MOOD_FILE).read_text()).get('id')
     except (OSError, ValueError):
         out['mood'] = None
+    if egress := egress_health():
+        out['egress'] = egress
     if copies := kept_copies():
         out['old_copies'] = copies  # what restores left beside; they use room until a person deletes them
     conf_text = p('/etc/lightdm/lightdm.conf.d/50-workstation.conf').read_text() if p('/etc/lightdm/lightdm.conf.d/50-workstation.conf').exists() else ''
@@ -2514,7 +2573,7 @@ table inet workstation {{
     chain forward {{
         type filter hook forward priority 0; policy drop;
     }}
-}}
+{output}}}
 """
 
 
