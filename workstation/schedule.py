@@ -9,11 +9,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .backup import _keep, _load, last_run
+from .verify import record as test_record
 
 RETRY = timedelta(hours=4)          # after a backup that failed or was incomplete
 DEFER_LIMIT = timedelta(hours=36)   # older than this, a stream no longer puts the backup off
 SILENT = timedelta(days=1)          # no timer run for this long: health says so
 RETENTION_EVERY, CHECK_EVERY, NOTIFY_EVERY = timedelta(days=7), timedelta(days=30), timedelta(days=1)
+TEST_EVERY, TEST_MISSING = timedelta(days=7), timedelta(days=14)
 RETENTION_FROM, CHECK_FROM = 7, 3   # complete scheduled points before the first run
 MANY_OVER, GROWN = 14, 2 ** 30      # with retention off: points over the rules, or a doubled repository (and 1 GiB)
 
@@ -41,9 +43,10 @@ def overdue_days(ws, state: Path, now: datetime) -> int | None:
     return (now - since).days
 
 
-def tick(ws, state: Path, *, now: datetime, backup, busy, retention, check, post) -> dict:
+def tick(ws, state: Path, *, now: datetime, backup, busy, retention, check, restore_test, post) -> dict:
     """One run of the timer for one workstation. `backup` makes a scheduled point, `busy` says whether someone
-    streams, `retention` and `check` look after the repository, `post(url, body)` reaches the webhook."""
+    streams, `retention` and `check` look after the repository, `restore_test` proves the newest point,
+    `post(url, body)` reaches the webhook."""
     plan, path = ws.backup_schedule, _record(state, ws.name)
     memory = _load(path)
     memory.setdefault('first_seen', now.isoformat())
@@ -67,7 +70,7 @@ def tick(ws, state: Path, *, now: datetime, backup, busy, retention, check, post
         else:
             if in_use:
                 out['while_in_use'] = True
-            _back_up(ws, memory, out, now, backup, retention, check)
+            _back_up(ws, memory, out, now, backup, retention, check, restore_test)
     if days := overdue_days(ws, state, now):
         out['overdue_days'] = days
     if 'webhook' in plan:
@@ -76,7 +79,7 @@ def tick(ws, state: Path, *, now: datetime, backup, busy, retention, check, post
     return out
 
 
-def _back_up(ws, memory: dict, out: dict, now: datetime, backup, retention, check) -> None:
+def _back_up(ws, memory: dict, out: dict, now: datetime, backup, retention, check, restore_test) -> None:
     try:
         made = backup()
     except Exception as exc:
@@ -94,8 +97,11 @@ def _back_up(ws, memory: dict, out: dict, now: datetime, backup, retention, chec
         memory.setdefault('first_bytes', made['repository_bytes'])
     points = memory.get('scheduled_points', 0)
     due = [('retention', retention, RETENTION_EVERY, RETENTION_FROM if ws.backup_schedule['retention'] else None),
-           ('check', check, CHECK_EVERY, CHECK_FROM)]
+           ('check', check, CHECK_EVERY, CHECK_FROM),
+           ('restore_test', restore_test, TEST_EVERY, 1 if ws.backup_schedule['restore_test'] else None)]
     for name, work, every, needed in due:
+        if name == 'restore_test' and 'retention' in out:  # not in the run that removes points
+            continue
         last = _time(memory.get(f'last_{name}'))
         if needed is None or points < needed or (last and now - last < every):
             continue
@@ -154,6 +160,13 @@ def problems(ws, state: Path, now: datetime | None = None) -> list[str]:
         out.append(f'{ws.name}: no complete backup for {days} days')
     if now - _time(memory['checked']) > SILENT:
         out.append(f'{ws.name}: the backup timer has not run since {memory["checked"][:16]}Z')
+    if ws.backup_schedule['restore_test']:
+        test = test_record(state, ws.name)
+        passed = _time(test.get('passed')) or _time(memory.get('first_seen'))
+        if test.get('result') == 'failed':
+            out.append(f'{ws.name}: the last restore test failed: {test.get("error")}')
+        elif passed and now - passed > TEST_MISSING:
+            out.append(f'{ws.name}: no restore test passed for {(now - passed).days} days')
     if not ws.backup_schedule['retention']:
         over, size, first = (memory.get(k, 0) for k in ('over_rules', 'repository_bytes', 'first_bytes'))
         grown = first and size >= 2 * first and size - first >= GROWN

@@ -18,7 +18,7 @@ from .proxmox import ProxmoxClient, PveError
 from .reader import ReaderError
 from .snapshot import SnapshotError
 from . import restore as restores
-from . import retention, schedule
+from . import retention, schedule, verify
 from .ssh import HostHelper, RemoteError, SshRunner
 
 NAME = 'workstation'
@@ -131,7 +131,8 @@ def _due(cfg, pve, host, guest, args, base) -> int:
             ws, state, now=datetime.now(timezone.utc), busy=busy, post=schedule.post,
             backup=lambda ws=ws: backups.run(cfg, pve, host, ws, guest(ws), state, tags=('scheduled',)),
             retention=lambda ws=ws: retention.run(cfg, pve, ws, state, apply=True),
-            check=lambda ws=ws: retention.check(cfg, pve, ws, state))
+            check=lambda ws=ws: retention.check(cfg, pve, ws, state),
+            restore_test=lambda ws=ws: verify.run(cfg, pve, ws, state))
         if 'retention' in done:  # the list of points is long; what a timer's log needs is how many went
             done['retention'] = {k: v for k, v in done['retention'].items() if k in ('removed', 'refused')}
         out[ws.name] = done
@@ -163,6 +164,8 @@ def main(argv: list[str] | None = None, factories=None) -> int:
     parser.add_argument('--undo', action='store_true', help='restore: swap the last restore back')
     parser.add_argument('--scheduled', action='store_true',
                         help='backup: this point comes from a schedule, so retention may remove it later')
+    parser.add_argument('--restore-test', action='store_true',
+                        help='check: restore the point to a throwaway disk and check what comes back (--point)')
     parser.add_argument('--due', action='store_true',
                         help='backup: what a timer runs: make a scheduled point if one is due (backup.schedule)')
     parser.add_argument('--without-safety-point', action='store_true',
@@ -202,6 +205,9 @@ def main(argv: list[str] | None = None, factories=None) -> int:
         return OK
     create = args.operation == 'backup' and args.create_repository and not args.dry_run
     make = args.operation == 'backup' and not args.dry_run and not create
+    if args.restore_test and args.operation != 'check':
+        emit({**base, 'result': 'invalid_config', 'error': '--restore-test goes with check'}, args.format)
+        return INVALID
     if args.due and (not make or args.scheduled):
         emit({**base, 'result': 'invalid_config', 'error': '--due goes with backup alone'}, args.format)
         return INVALID
@@ -294,13 +300,14 @@ def main(argv: list[str] | None = None, factories=None) -> int:
             for ws in cfg.workstations:
                 with backups.open_sessions(cfg, pve, ws, state_dir(cfg)) as session:
                     out[ws.name] = backups.create_repository(ws, session) if create \
-                        else {'points': backups.points(ws, session)}
+                        else {'points': verify.mark(backups.points(ws, session), state_dir(cfg), ws.name)}
             emit({**base, 'result': 'applied' if create else 'listed', 'workstations': out}, args.format)
             return OK
         if upkeep:
             out = {}
             for ws in cfg.workstations:
-                out[ws.name] = retention.check(cfg, pve, ws, state_dir(cfg)) if args.operation == 'check' else \
+                out[ws.name] = verify.run(cfg, pve, ws, state_dir(cfg), spec=args.point) if args.restore_test else \
+                    retention.check(cfg, pve, ws, state_dir(cfg)) if args.operation == 'check' else \
                     retention.run(cfg, pve, ws, state_dir(cfg), apply=args.yes)
             good = all(o.get('result', 'ok') == 'ok' and not o.get('still_damaged') and not o.get('refused')
                        for o in out.values())

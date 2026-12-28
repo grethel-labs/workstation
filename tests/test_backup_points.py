@@ -204,6 +204,15 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertNotIn('while_in_use', list(out['workstations'].values())[0])
 
+    def test_a_restore_test_by_hand(self):
+        from workstation import verify
+        with mock.patch.object(verify, 'run', lambda *a, **kw: {'result': 'ok', 'spec': kw['spec']}):
+            code, out = self.run_cli('check', '--restore-test', '--point', 'abcd1234', pve=mock.Mock())
+        self.assertEqual((code, out['result']), (0, 'applied'), out)
+        self.assertEqual(list(out['workstations'].values()), [{'result': 'ok', 'spec': 'abcd1234'}])
+        code, out = self.run_cli('points', '--restore-test')
+        self.assertEqual(code, 2)
+
     def test_due_without_a_schedule(self):
         code, out = self.run_cli('backup', '--due')
         self.assertEqual((code, out['result']), (2, 'invalid_config'))

@@ -19,7 +19,7 @@ def stamp(t: datetime) -> str:
 
 
 def station(**plan):
-    return SimpleNamespace(name='ws-a', backup_schedule={'at': '03:00', 'max_age_days': 3, 'retention': False, **plan})
+    return SimpleNamespace(name='ws-a', backup_schedule={'at': '03:00', 'max_age_days': 3, 'retention': False, 'restore_test': False, **plan})
 
 
 class Schedule(unittest.TestCase):
@@ -34,6 +34,7 @@ class Schedule(unittest.TestCase):
         self.state = Path(tmp.name)
         self.calls, self.sent = [], []
         self.busy = False
+        self.tested = {'result': 'ok'}
         self.outcome = {'result': 'complete', 'scheduled_points': 1, 'over_rules': 0, 'repository_bytes': 100}
 
     def last(self, **record):
@@ -68,6 +69,7 @@ class Schedule(unittest.TestCase):
             return call
         return schedule.tick(ws or station(), self.state, now=now, backup=self.backup, busy=self.is_busy,
                              retention=upkeep('retention', {'removed': 0}), check=upkeep('check', {'result': 'ok'}),
+                             restore_test=upkeep('restore test', self.tested),
                              post=lambda url, body: self.sent.append((url, body)))
 
     def test_due_once_the_time_of_day_has_passed_since_the_last_complete_point(self):
@@ -142,6 +144,34 @@ class Schedule(unittest.TestCase):
             self.tick(NOW + timedelta(days=day))
         self.assertEqual(self.calls.count('check'), 2)
 
+    def test_a_restore_test_once_a_week_and_never_in_the_run_that_removes_points(self):
+        ws = station(restore_test=True, retention=True)
+        self.outcome['scheduled_points'] = 7
+        self.tick(ws=ws)
+        self.assertEqual([c for c in self.calls if c != 'backup'], ['retention', 'check'])
+        for day in (1, 2, 8):
+            self.calls.clear()
+            self.tick(NOW + timedelta(days=day), ws)
+            self.assertEqual('restore test' in self.calls, day == 1, day)  # day 8 removes points again
+        self.calls.clear()
+        self.tick(NOW + timedelta(days=9), ws)
+        self.assertIn('restore test', self.calls)
+
+    def test_a_failed_restore_test_is_reported_and_health_misses_a_passed_one(self):
+        ws = station(restore_test=True)
+        self.tested = {'result': 'failed', 'error': '1 did not check out: sqlite: /home/anna/app.db'}
+        out = self.tick(ws=ws)
+        self.assertIn('app.db', ' '.join(out['failed']))
+        (self.state / 'test-ws-a.json').write_text(json.dumps({'result': 'failed', 'error': 'boom', 'passed': None}))
+        self.assertIn('the last restore test failed: boom', ' '.join(schedule.problems(ws, self.state, NOW)))
+        (self.state / 'test-ws-a.json').write_text(json.dumps({'result': 'ok', 'passed': stamp(NOW)}))
+        self.last(result='complete', last_complete=stamp(NOW + timedelta(days=15)))
+        self.tested = {'result': 'ok'}
+        self.tick(NOW + timedelta(days=15, minutes=1), station(restore_test=False))
+        later = schedule.problems(ws, self.state, NOW + timedelta(days=15, minutes=2))
+        self.assertIn('no restore test passed for 15 days', ' '.join(later))
+        self.assertEqual(schedule.problems(station(), self.state, NOW + timedelta(days=15, minutes=2)), [])
+
     def test_overdue_is_told_once_a_day_and_recovery_once(self):
         hook = station(webhook=SecretRef('env', 'WS_TEST_HOOK'))
         with unittest.mock.patch.dict('os.environ', {'WS_TEST_HOOK': 'https://hook.example/secret-part'}):
@@ -176,7 +206,7 @@ class Schedule(unittest.TestCase):
         with unittest.mock.patch.dict('os.environ', {'WS_TEST_HOOK': 'https://hook.example/secret-part'}):
             self.now = NOW
             out = schedule.tick(hook, self.state, now=NOW, backup=self.backup, busy=self.is_busy,
-                                retention=None, check=None, post=refuse)
+                                retention=None, check=None, restore_test=None, post=refuse)
             self.assertNotIn('secret-part', json.dumps(out))
             self.assertIn('webhook', ' '.join(out['failed']))
             self.tick(NOW + timedelta(hours=1), hook)

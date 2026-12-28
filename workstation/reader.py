@@ -26,6 +26,7 @@ CACHE_SERIAL = 'ws-cache'
 SCRIPT = Path(__file__).resolve().parents[1] / 'reader' / 'run.py'
 INSTALL = '/usr/local/lib/ws-reader/run.py'
 POINT = '/usr/local/lib/ws-reader/point.py'
+VERIFY = '/usr/local/lib/ws-reader/verify.py'
 SYSTEM_GIB, CACHE_GIB, MEMORY_MIB, CORES = 8, 8, 2048, 2
 
 
@@ -111,6 +112,18 @@ class Session:
         self.runner.run(['sudo', 'mount', '-m', '-o', 'nosuid,nodev,noexec', device, '/transfer'])
         self._mounted.append('/transfer')
         self.runner.run(['sudo', 'python3', '-B', POINT], stdin=json.dumps({'include': includes}))
+
+    def verify(self, request: dict) -> dict:
+        """Check what was restored to /transfer (reader/verify.py), as nobody: the files may be hostile. Nothing
+        that needs the repository's password may follow."""
+        self.runner.run(['sudo', 'chown', '-R', '-h', 'nobody:nogroup', '/transfer/ws'], timeout=3600)
+        self.runner.run(['sudo', 'chmod', '-R', 'u+rwX', '/transfer/ws'], timeout=3600)
+        out = self.runner.run(['sudo', 'setpriv', '--reuid=nobody', '--regid=nogroup', '--clear-groups', '--no-new-privs',
+                               'python3', '-B', VERIFY], stdin=json.dumps(request), timeout=6 * 3600)
+        try:
+            return json.loads(out.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise RemoteError('reader: the answer is not JSON') from None
 
     def now(self) -> int:
         """The reader's clock: it follows the host's, not this machine's."""
@@ -219,7 +232,8 @@ def _prepare_guest(cfg: Config, repository: Repository, runner, programs: dict[s
     for name, path in programs.items():
         runner.copy(path, f'/tmp/{name}', timeout=900)
         runner.run(['sudo', 'install', '-m', '0755', f'/tmp/{name}', f'/usr/local/bin/{name}'])
-    for script, target in ((SCRIPT, INSTALL), (SCRIPT.with_name('point.py'), POINT)):
+    for script, target in ((SCRIPT, INSTALL), (SCRIPT.with_name('point.py'), POINT),
+                           (SCRIPT.with_name('verify.py'), VERIFY)):
         runner.copy(script, f'/tmp/{script.name}')
         runner.run(['sudo', 'install', '-D', '-m', '0644', f'/tmp/{script.name}', target])
     disks = json.loads(runner.run(['lsblk', '-J', '-d', '-o', 'PATH,SERIAL']) or '{}').get('blockdevices', [])

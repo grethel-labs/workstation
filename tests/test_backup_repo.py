@@ -38,7 +38,7 @@ class ScheduleConfigTest(unittest.TestCase):
             return parse_config(data).workstations[0].backup_schedule
 
     def test_the_defaults(self):
-        self.assertEqual(self.parsed({}), {'at': '03:00', 'max_age_days': 3, 'retention': False})
+        self.assertEqual(self.parsed({}), {'at': '03:00', 'max_age_days': 3, 'retention': False, 'restore_test': True})
         with mock.patch.dict('os.environ', {'WS_REPO_PW': 'pw'}):
             self.assertIsNone(parse_config(config(repo())).workstations[0].backup_schedule)
 
@@ -48,7 +48,7 @@ class ScheduleConfigTest(unittest.TestCase):
                          ('23:30', 1, True, 'HOOK'))
 
     def test_what_is_refused(self):
-        for bad in ({'at': '24:00'}, {'at': '3:00'}, {'max_age_days': 0}, {'retention': 'yes'},
+        for bad in ({'at': '24:00'}, {'at': '3:00'}, {'max_age_days': 0}, {'retention': 'yes'}, {'restore_test': 1},
                     {'webhook': 'https://hook.example/x'}, {'every': 1}):
             with self.assertRaises(ConfigError, msg=bad):
                 self.parsed(bad)
