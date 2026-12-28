@@ -184,3 +184,24 @@ class ProxmoxClient:
 
     def destroy(self, vmid: int) -> None:
         self._task(self.delete(self._vm(vmid), purge=1, **{'destroy-unreferenced-disks': 1}))
+
+    # --- snapshots for backups ---------------------------------------------------------
+
+    def snapshots(self, vmid: int) -> list[dict]:
+        return self.get(f'{self._vm(vmid)}/snapshot') or []
+
+    def snapshot(self, vmid: int, name: str, description: str) -> str:
+        """Start a snapshot of all disks without memory and return the task; the guest agent freezes the guest."""
+        return self.post(f'{self._vm(vmid)}/snapshot', snapname=name, description=description, vmstate=0)
+
+    def delete_snapshot(self, vmid: int, name: str) -> None:
+        self._task(self.delete(f'{self._vm(vmid)}/snapshot/{name}'), timeout=3600)
+
+    def _task_path(self, upid: str) -> str:
+        return f'/nodes/{self.cfg.node}/tasks/{urllib.parse.quote(upid, safe="")}'
+
+    def task_running(self, upid: str) -> bool:
+        return (self.get(f'{self._task_path(upid)}/status') or {}).get('status') != 'stopped'
+
+    def task_log(self, upid: str) -> str:
+        return '\n'.join(line.get('t', '') for line in self.get(f'{self._task_path(upid)}/log', limit=500) or [])

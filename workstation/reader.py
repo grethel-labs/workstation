@@ -10,6 +10,7 @@ import fcntl
 import ipaddress
 import json
 import secrets
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -47,9 +48,35 @@ def nft_rules(targets: list[tuple[str, int]], dns: list[str], ssh_from: str) -> 
 
 
 class Session:
-    def __init__(self, runner, repository: Repository) -> None:
+    def __init__(self, runner, repository: Repository, mark: str) -> None:
         self.runner = runner
         self.repository = repository
+        self.snapshot_name = f'ws-backup-{mark.removeprefix("ws-reader-")[:16]}'  # the helper checks this pair
+        self._mounted: list[str] = []
+
+    def mount_snapshots(self, names: list[str], tries: int = 30) -> list[str]:
+        """Mount the attached snapshot disks read-only as /ws/<name>."""
+        for attempt in range(tries):
+            disks = json.loads(self.runner.run(['lsblk', '-J', '-d', '-o', 'PATH,SERIAL']) or '{}')
+            found = {d.get('serial'): d['path'] for d in disks.get('blockdevices', [])}
+            if all(f'ws-snap-{n}' in found for n in names):
+                break
+            if attempt == tries - 1:
+                raise ReaderError('the snapshot disks did not appear in the reader')
+            time.sleep(1)
+        for name in names:
+            device, target = found[f'ws-snap-{name}'], f'/ws/{name}'
+            try:
+                self.runner.run(['sudo', 'mount', '-m', '-o', 'ro,nosuid,nodev,noexec', device, target])
+            except RemoteError:  # a snapshot without freeze has an open journal, which a read-only disk cannot replay
+                self.runner.run(['sudo', 'mount', '-m', '-o', 'ro,noload,nosuid,nodev,noexec', device, target])
+            self._mounted.append(name)
+        return names
+
+    def unmount(self) -> None:
+        while self._mounted:
+            self.runner.run(['sudo', 'umount', f'/ws/{self._mounted[-1]}'])
+            self._mounted.pop()
 
     def restic(self, args: list[str], password: str, timeout: float = 1800) -> dict:
         """One restic call: {'code', 'stdout', 'stderr'}. Everything secret goes on stdin."""
@@ -83,7 +110,7 @@ def _drop_system(pve, vmid: int) -> None:
             pve.set_config(vmid, delete=key)
 
 
-def _prepare_vm(cfg: Config, pve) -> str:
+def _prepare_vm(cfg: Config, pve, leftovers=None) -> str:
     """A stopped reader VM with a fresh system disk from the cloud image; returns the mark written into it."""
     r, d = cfg.backup_reader, cfg.defaults
     status = pve.vm(r.vmid)
@@ -93,6 +120,9 @@ def _prepare_vm(cfg: Config, pve) -> str:
             raise ReaderError(f'VM {r.vmid} (backup_reader.vmid) is not a backup reader (tag {TAG}); not touched')
         if status.get('status') == 'running':  # we hold the lock, so this is what a killed run left
             pve.shutdown(r.vmid)
+    if leftovers is not None:  # under the lock, with the reader off: what a killed run left attached
+        leftovers()
+    if status is not None:
         _drop_system(pve, r.vmid)
     net = f'virtio,bridge={r.bridge}' + (f',tag={r.vlan}' if r.vlan else '')
     system = f'{d.storage}:0,import-from={d.image}'
@@ -142,7 +172,7 @@ def _prepare_guest(cfg: Config, repository: Repository, runner, programs: dict[s
 
 
 @contextlib.contextmanager
-def session(cfg: Config, pve, repository: Repository, runner, state: Path, tools_fetch=tools.fetch):
+def session(cfg: Config, pve, repository: Repository, runner, state: Path, tools_fetch=tools.fetch, leftovers=None):
     """A sealed reader VM for one repository; its system disk is deleted afterwards, whatever happens."""
     state.mkdir(parents=True, exist_ok=True)
     with open(state / 'reader.lock', 'w') as lock:
@@ -152,7 +182,7 @@ def session(cfg: Config, pve, repository: Repository, runner, state: Path, tools
             raise ReaderError('another run is using the reader VM') from None
         names = ['restic', 'rclone'] if repository.kind == 'rclone' else ['restic']
         programs = tools_fetch(names, state / 'tools')
-        mark = _prepare_vm(cfg, pve)
+        mark = _prepare_vm(cfg, pve, leftovers)
         vmid = cfg.backup_reader.vmid
         try:
             pve.start(vmid)
@@ -163,7 +193,7 @@ def session(cfg: Config, pve, repository: Repository, runner, state: Path, tools
             if mark not in runner.run(['cat', '.ssh/authorized_keys'], timeout=60):
                 raise ReaderError(f'{cfg.backup_reader.ip}: this is not the reader VM that was just made; nothing was sent')
             _prepare_guest(cfg, repository, runner, programs)
-            yield Session(runner, repository)
+            yield Session(runner, repository, mark)
         finally:
             if (pve.vm(vmid) or {}).get('status') == 'running':
                 pve.shutdown(vmid)

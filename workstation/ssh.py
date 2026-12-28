@@ -104,6 +104,15 @@ class HostHelper:
         except ValueError:
             raise RemoteError(f'host helper: answer is not JSON: {out[-200:]}') from None
 
+    def snap_attach(self, vmid: int, reader_vmid: int, name: str) -> dict:
+        return self._call('snap-attach', str(vmid), str(reader_vmid), name)
+
+    def snap_detach(self, reader_vmid: int) -> dict:
+        return self._call('snap-detach', str(reader_vmid))
+
+    def snap_recover(self, vmid: int) -> dict:
+        return self._call('snap-recover', str(vmid))
+
     def facts(self) -> dict:
         return self._call('facts')
 

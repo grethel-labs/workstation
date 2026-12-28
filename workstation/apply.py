@@ -6,6 +6,7 @@ import time
 from dataclasses import replace
 
 from .config import TIMEZONE_RE, VOLUMES, Config, ConfigError, Workstation
+from . import snapshot
 from .proxmox import PveError
 from .ssh import RemoteError
 from .plan import Plan, Step, make_plan, virgl_vga, _tags, unused_disks
@@ -161,6 +162,10 @@ def status(cfg: Config, pve, host, guest_factory, kiosk_in_scope: bool) -> dict:
     for ws in cfg.workstations:
         st = pve.vm(ws.vmid)
         entry = {'vm': st.get('status') if st else 'missing', 'profile': ws.gpu.profile, 'address': ws.address}
+        if st and ws.repository:
+            left = snapshot.names(pve, ws.vmid)  # an unfinished one is listed too
+            if left:
+                entry['backup_snapshot'] = {'lock': st.get('lock'), 'left': left}
         if st and st.get('status') == 'running':
             try:
                 h = guest_factory(ws).health()
@@ -186,6 +191,13 @@ def health_problems(cfg: Config, st: dict) -> list[str]:
     problems = []
     for ws in cfg.workstations:
         e = st['workstations'][ws.name]
+        snap = e.get('backup_snapshot')
+        if snap and str(snap['lock']).startswith('snapshot'):
+            problems.append(f'{ws.name}: the VM is locked by a backup snapshot; unless a backup is running now, the '
+                            f'next backup run releases it')
+        elif snap and snap['left']:
+            problems.append(f'{ws.name}: a backup snapshot was left behind (or a backup is running now); the next '
+                            f'backup run removes it')
         if e['vm'] != 'running':
             problems.append(f'{ws.name}: VM is {e["vm"]}')
             continue

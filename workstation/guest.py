@@ -119,6 +119,12 @@ class Guest:
         self.runner.run(['sudo', 'rm', '-rf', f'{REMOTE_DIR}/guest'])
         self.runner.copy(GUEST_DIR, f'{REMOTE_DIR}/guest')
 
+    def quiesce(self, action: str) -> None:
+        """Before ('prepare') and after ('restore') a snapshot: see guest/quiesce.py."""
+        if action == 'prepare':
+            self._upload()
+        self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/quiesce.py', action], timeout=600)
+
     def provision(self, ws: Workstation, prov: Provisioning, console_resolution: str = '1920x1080',
                   timezone: str | None = None) -> dict:
         self._upload()

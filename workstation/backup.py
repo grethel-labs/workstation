@@ -6,7 +6,7 @@ import secrets
 from pathlib import Path
 
 from . import reader
-from .config import Config, ConfigError, Workstation
+from .config import Config, SecretMissing, Workstation
 
 # restic's exit codes
 NO_REPOSITORY, WRONG_PASSWORD = 10, 12
@@ -35,9 +35,8 @@ def create_repository(ws: Workstation, session) -> dict:
     ref, made = ws.repository.password, False
     try:
         password = ref.resolve()
-    except ConfigError as exc:
-        missing = 'HTTP 404' in str(exc) or 'is missing' in str(exc)
-        if ref.kind != 'openbao' or not missing:
+    except SecretMissing:
+        if ref.kind != 'openbao':
             raise
         password, made = secrets.token_urlsafe(32), True
     probe = session.restic(['cat', 'config'], password)

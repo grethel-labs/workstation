@@ -76,7 +76,8 @@ is not recognised; otherwise it gives sums.
 
 ## The repository
 
-**No backup is written yet.** A repository can be configured, created and listed; `backup` without `--dry-run`
+**No backup is written yet.** A repository can be configured, created and listed, and the parts that read a
+snapshot are there; `backup` without `--dry-run`
 and `restore` are not built.
 
 ```text
@@ -128,3 +129,22 @@ of this VM, as of every VM.
 A server with a certificate of its own authority (`rest:`, `s3:`, WebDAV through `rclone:`) cannot be used yet:
 the certificate must be one the reader's system trusts. A token that `rclone` renews during a run is not written
 back to `rclone_config`.
+
+## The snapshot a backup reads
+
+Proxmox takes a snapshot of the VM without memory, and the guest agent freezes the file systems for it. Before,
+the guest lowers `vm.dirty_bytes` to 64 MB and runs `sync`, so the freeze stays short; the old values come back
+right after, at the latest by a timer after 15 minutes. The data disks of the snapshot are attached to the reader
+VM read-only and mounted below `/ws`; the host never mounts them. Afterwards the reader is shut down, its disks and
+the snapshot are removed, and
+the next run removes what an interrupted one left.
+
+**If a snapshot task dies** (the host's daemon stops, memory runs out) while the guest is frozen, the VM stays
+halted and locked. The run sees it and has the host helper release it. A second process beside the run does the
+same if the run itself dies; it runs in a systemd unit of its own where it can. `health` reports a locked VM and
+a snapshot left behind.
+
+**A known limit:** when the whole machine that runs `bin/service` goes down (power, network to the host) and the
+snapshot task dies at the same time, the VM stays halted until the next backup run or a person releases it
+(`qm unlock`, `qm resume`, `qm guest cmd ID fsfreeze-thaw`, `qm delsnapshot ID NAME --force`). Without systemd
+the second process also ends when its whole session is stopped. There is no timer on the Proxmox host.
