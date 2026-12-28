@@ -1,0 +1,86 @@
+"""The snapshot a backup reads: taken by Proxmox, attached read-only to the reader VM, removed afterwards.
+
+A snapshot task is never stopped from here. If a task dies while the guest is frozen, the VM stays halted and
+locked; the host helper's snap-recover releases it, from this run or from the watcher beside it."""
+from __future__ import annotations
+
+import contextlib
+import re
+
+from . import watch
+from .config import Config, Workstation
+from .proxmox import PveError
+from .ssh import RemoteError
+
+PREFIX = 'ws-backup-'
+DESCRIPTION = 'workstation backup; removed by the run that made it'
+TAKE_TIMEOUT = 6 * 3600
+FREEZE_FAILED = re.compile(r'fsfreeze-freeze.*(fail|problem|error|timeout)|guest agent is not running', re.I)
+
+
+class SnapshotError(RuntimeError):
+    """The snapshot could not be taken or cleared."""
+
+
+def names(pve, vmid: int) -> list[str]:
+    return [s['name'] for s in pve.snapshots(vmid) if s['name'].startswith(PREFIX)]
+
+
+def _locked(pve, vmid: int) -> bool:
+    return str(pve.vm_config(vmid).get('lock', '')).startswith('snapshot')
+
+
+def clear(cfg: Config, pve, host, ws: Workstation) -> None:
+    """Remove what an earlier run left: a halted VM, disks on the reader, snapshots. Call before the reader starts."""
+    if _locked(pve, ws.vmid):
+        answer = host.snap_recover(ws.vmid)
+        if not answer.get('recovered'):
+            raise SnapshotError(f'{ws.name}: the VM is locked and was not released: {answer.get("reason")}')
+    host.snap_detach(cfg.backup_reader.vmid)
+    for name in names(pve, ws.vmid):
+        pve.delete_snapshot(ws.vmid, name)
+
+
+def _take(pve, host, ws: Workstation, name: str) -> bool:
+    """Take the snapshot; True when the guest's file systems were frozen for it (or it did not run)."""
+    upid = pve.snapshot(ws.vmid, name, DESCRIPTION)
+    try:
+        pve.wait(upid, timeout=TAKE_TIMEOUT)
+    except PveError as exc:
+        if pve.task_running(upid):
+            raise SnapshotError(f'{ws.name}: the snapshot task still runs and is left to finish: {exc}') from None
+        if _locked(pve, ws.vmid):
+            host.snap_recover(ws.vmid)
+        raise SnapshotError(f'{ws.name}: the snapshot failed: {exc}') from None
+    return not FREEZE_FAILED.search(pve.task_log(upid))
+
+
+@contextlib.contextmanager
+def disks(cfg: Config, pve, host, ws: Workstation, session, guest, watcher=watch.start):
+    """A snapshot of the data disks, mounted read-only in the reader as /ws/<name>."""
+    name, vmid = session.snapshot_name, ws.vmid
+    running = (pve.vm(vmid) or {}).get('status') == 'running'
+    watching = watcher(cfg, ws)
+    try:
+        if running:
+            guest.quiesce('prepare')
+        try:
+            frozen = _take(pve, host, ws, name)
+        finally:
+            if running:
+                with contextlib.suppress(RemoteError):  # a timer in the guest does it too
+                    guest.quiesce('restore')
+        try:
+            attached = host.snap_attach(vmid, cfg.backup_reader.vmid, name)['attached']
+            session.mount_snapshots(attached)
+            yield {'snapshot': name, 'frozen': frozen, 'disks': attached}
+        finally:
+            try:
+                session.unmount()
+            finally:
+                host.snap_detach(cfg.backup_reader.vmid)
+                if name in names(pve, vmid):
+                    pve.delete_snapshot(vmid, name)
+    finally:
+        if not _locked(pve, vmid):
+            watching.done()
