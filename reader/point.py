@@ -75,7 +75,7 @@ def prepare(request: dict, ws: str = '/ws', meta: str = '/ws-meta') -> dict:
         skip.add(full)
         left_out.append([path, size, reason])
 
-    owners, sample, files, total, regular = {}, [], 0, 0, 0
+    owners, sample, files, total = {}, [], 0, 0
     for disk in disks:
         root = f'{ws}/{disk}'
         if disk in ('home', 'library'):
@@ -85,16 +85,14 @@ def prepare(request: dict, ws: str = '/ws', meta: str = '/ws-meta') -> dict:
                         st = e.stat(follow_symlinks=False)
                         owners[f'{disk}/{e.name}'] = [st.st_uid, st.st_gid]
         for path, st in _walk(root):
-            if path in skip or stat.S_ISSOCK(st.st_mode):
+            if path in skip or not stat.S_ISREG(st.st_mode):  # restic counts regular files only
                 continue
             files += 1
-            if stat.S_ISREG(st.st_mode):
-                total += st.st_size
-                regular += 1
-                if len(sample) < SAMPLE:  # a reservoir: every file has the same chance
-                    sample.append(path)
-                elif (at := random.randrange(regular)) < SAMPLE:  # noqa: S311 (a sample, no secret)
-                    sample[at] = path
+            total += st.st_size
+            if len(sample) < SAMPLE:  # a reservoir: every file has the same chance
+                sample.append(path)
+            elif (at := random.randrange(files)) < SAMPLE:  # noqa: S311 (a sample, no secret)
+                sample[at] = path
 
     facts = {'files': files, 'bytes': total}
     hashes = {p[len(ws) + 1:]: h for p in sorted(sample) if (h := _sha256(p))}

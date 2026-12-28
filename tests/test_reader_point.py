@@ -74,14 +74,14 @@ class PointTest(unittest.TestCase):
         cache = self.excluded('cache', data=b'c' * 100)
         (self.ws / 'home/anna/link').symlink_to('a')
         out = self.prepare([cache])
-        self.assertEqual((out['files'], out['bytes']), (3, 6))  # two files and a link; the link has no size
+        self.assertEqual((out['files'], out['bytes']), (2, 6))  # regular files, as restic counts them
         kept = json.loads((self.meta / 'point.json').read_text())
         st = (self.ws / 'home/anna').stat()
         self.assertEqual(kept['owners'], {'home/anna': [st.st_uid, st.st_gid]})
         self.assertEqual(kept['sample'], {'home/anna/a': hashlib.sha256(b'aaaa').hexdigest(),
                                           'home/anna/b': hashlib.sha256(b'bb').hexdigest()})
         self.assertEqual(kept['workstation'], 'w')
-        self.assertEqual(kept['files'], 3)
+        self.assertEqual(kept['files'], 2)
 
     @unittest.skipUnless(shutil.which('restic'), 'restic is not installed')
     def test_restic_leaves_out_exactly_the_verified_files_whatever_their_names(self):
