@@ -190,11 +190,15 @@ def _unused(path: str) -> str:
     return name
 
 
-def finish(journal: str, rename=os.rename, held: _Pins | None = None) -> bool:
+def finish(journal: str, rename=os.rename, held: _Pins | None = None, sign_out=None) -> bool:
     """Carry out what the journal still lists; True when there was something to do."""
     doc = _read(journal)
     if doc.get('state') != 'swapping':
         return False
+    whole = [e['target'] for e in doc['entries'] if e['aside']]
+    if whole:
+        (sign_out or _sign_out)(whole)  # now, not before the copy: they would be back and writing by then
+    beside = []
     with contextlib.nullcontext(held) if held else _Pins() as pins:
         for e in doc['entries']:
             box, parent = os.path.dirname(e['staging']), os.path.dirname(e['target'])
@@ -208,15 +212,47 @@ def finish(journal: str, rename=os.rename, held: _Pins | None = None) -> bool:
             target = f'{folder}/{os.path.basename(e["target"])}'
             if not e['aside']:
                 target = _unused(target)
+                beside.append(f'{parent}/{os.path.basename(target)}')
             elif _lexists(target):
-                rename(target, _unused(f'{folder}/{os.path.basename(e["aside"])}'))
+                aside = _unused(f'{folder}/{os.path.basename(e["aside"])}')
+                rename(target, aside)
+                beside.append(f'{parent}/{os.path.basename(aside)}')
             rename(staged, target)
         os.sync()
         _write(journal, {**doc, 'state': 'swapped'})
         for box in {os.path.dirname(e['staging']) for e in doc['entries']}:
             with contextlib.suppress(OSError, RestoreError):
                 os.rmdir(f'{pins.folder(os.path.dirname(box))}/{os.path.basename(box)}')
+        _measure(journal, pins, beside)
     return True
+
+
+def _kept_file(journal: str) -> str:
+    return f'{os.path.dirname(journal)}/kept.json'
+
+
+def _size(path: str) -> int:
+    """Bytes this takes on the disk."""
+    total = os.lstat(path).st_blocks * 512
+    if os.path.isdir(path) and not os.path.islink(path):
+        for root, dirs, names in os.walk(path):
+            total += sum(os.lstat(os.path.join(root, n)).st_blocks * 512 for n in (*dirs, *names))
+    return total
+
+
+def _measure(journal: str, pins: _Pins, paths: list[str]) -> None:
+    """Note the size of the copies a restore keeps, once: walking them at every health check would be slow."""
+    known = {e['path']: e['bytes'] for e in kept(journal)}
+    for path in paths:
+        with contextlib.suppress(OSError, RestoreError):
+            held = f'{pins.folder(os.path.dirname(path))}/{os.path.basename(path)}'
+            known[path] = _size(held)
+    _write(_kept_file(journal), {'kept': [{'path': p, 'bytes': b} for p, b in known.items()]})
+
+
+def kept(journal: str = JOURNAL) -> list[dict]:
+    """The copies restores have left beside that are still there."""
+    return [e for e in _read(_kept_file(journal)).get('kept', []) if _lexists(e['path'])]
 
 
 def _free(path: str) -> int:
@@ -226,8 +262,8 @@ def _free(path: str) -> int:
 
 
 def apply(request: dict, source: str, journal: str = JOURNAL, base: str = '', rename=os.rename, free=_free,
-          accounts=_current, copy=_copy) -> dict:
-    finish(journal)
+          accounts=_current, copy=_copy, sign_out=None) -> dict:
+    finish(journal, sign_out=sign_out)
     items, stamp, beside = request['items'], request['stamp'], bool(request.get('beside'))
     entries, boxes, files, size, needed = [], {}, 0, 0, {}
     for item in items:
@@ -282,7 +318,7 @@ def apply(request: dict, source: str, journal: str = JOURNAL, base: str = '', re
         os.sync()
         kept = [{k: e[k] for k in ('staging', 'target', 'aside')} for e in entries]
         _write(journal, {'state': 'swapping', 'stamp': stamp, 'beside': beside, 'entries': kept})
-        finish(journal, rename, pins)  # in the very folders that were checked
+        finish(journal, rename, pins, sign_out)  # in the very folders that were checked
     shown = [e['target'][len(base):] for e in entries]
     return {'restored': list(items), 'beside': shown if beside else [],
             'replaced': [] if beside else [e['aside'][len(base):] for e in entries if _lexists(e['aside'])]}
@@ -314,7 +350,7 @@ def _remove_copies(inside: str, held: str) -> None:
 
 
 def undo(journal: str = JOURNAL, rename=os.rename, sign_out=None) -> dict:
-    finish(journal)
+    finish(journal, sign_out=sign_out)
     doc = _read(journal)
     if doc.get('state') != 'swapped' or doc.get('beside'):
         raise RestoreError('there is no restore to undo here (a restore beside today\'s version changes nothing)')
@@ -340,6 +376,7 @@ def undo(journal: str = JOURNAL, rename=os.rename, sign_out=None) -> dict:
             elif now:
                 rename(target, aside)
             back.append(e['target'])
+        _measure(journal, pins, [f'{os.path.dirname(e["target"])}/{os.path.basename(e["aside"])}' for e in doc['entries']])
     os.sync()
     return {'undone': back}
 
@@ -389,8 +426,6 @@ def _act(argv: list[str], request: dict) -> dict | None:
     os.makedirs(MOUNT, mode=0o700, exist_ok=True)
     subprocess.run(['mount', '-o', 'ro,nosuid,nodev,noexec', device, MOUNT], check=True)
     try:
-        if not request.get('beside'):
-            _sign_out(request['items'])
         return apply(request, f'{MOUNT}/ws')
     finally:
         subprocess.run(['umount', MOUNT], check=True)  # the service takes the disk away only when this works

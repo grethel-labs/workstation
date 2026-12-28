@@ -51,7 +51,7 @@ class Config(unittest.TestCase):
 
     def test_the_schema_describes_it(self):
         props = json.loads((ROOT / 'config/schema.json').read_text())['properties']['workstations']['items']['properties']
-        self.assertEqual(set(props['backup']['properties']), {'exclude', 'always', 'repository'})
+        self.assertEqual(set(props['backup']['properties']), {'exclude', 'always', 'repository', 'retention'})
 
     def test_the_request_names_the_mods_of_the_configuration_and_no_secret(self):
         data = with_backup(exclude=['/home/anna/tmp'])

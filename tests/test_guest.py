@@ -1050,6 +1050,17 @@ class MoonlightGuestTest(unittest.TestCase):
         with mock.patch.object(self.mod, 'run', self.fake_run('c2 1002 tgrethel - -\n', False)):
             out = self.mod.health()
         self.assertEqual((out['console_user'], out['console_session']), ('tgrethel', False))
+        self.assertNotIn('old_copies', out)
+
+    def test_health_names_the_copies_restores_left_beside(self):
+        folder = self.root / 'var/lib/workstation/restore'
+        folder.mkdir(parents=True)
+        (self.root / 'old').mkdir()
+        (folder / 'kept.json').write_text(json.dumps({'kept': [{'path': str(self.root / 'old'), 'bytes': 5},
+                                                              {'path': str(self.root / 'deleted'), 'bytes': 9}]}))
+        with mock.patch.object(self.mod, 'run', self.fake_run('', False)):
+            out = self.mod.health()
+        self.assertEqual(out['old_copies'], [{'path': str(self.root / 'old'), 'bytes': 5}])
 
 
 class OneDesktopModuleTest(unittest.TestCase):

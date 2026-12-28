@@ -1,7 +1,7 @@
 # Service contract
 
 `./bin/service OPERATION --config PATH [--format human|json] [--only NAME] [--yes] [--set MOOD]`
-(`restore` also takes `--point`, `--what`, `--beside`, `--undo`, `--without-safety-point`)
+(`restore` also takes `--point`, `--what`, `--beside`, `--undo`, `--without-safety-point`; `backup` takes `--scheduled`)
 
 | Operation | What it does | Exit code |
 | --- | --- | --- |
@@ -19,6 +19,8 @@
 | `backup` | makes a backup point of every workstation with a repository ([backup](backup.md)); per workstation `result` `complete` or `incomplete`, the point, files, bytes, unreadable files | 0 all complete, 1 failed or incomplete, 2 none configured |
 | `points` | the backup points in the repository, per workstation, each with `complete`; the workstation VM may be off or gone | 0, 1 failed, 2 none configured |
 | `restore` | `--only NAME --what all\|user:NAME\|project:NAME\|path:/...` puts it back from a backup point (`--point latest\|YYYY-MM-DD\|ID`) into the running VM ([backup](backup.md)); what is there now is renamed, never overwritten. Needs `--yes`, except with `--beside`, which only adds a copy beside today's version. `--only NAME --undo` swaps the last restore back | 0, 1 failed, 2 bad arguments |
+| `retention` | lists which backup points the [rules](backup.md#which-points-stay) keep and why; removes the others only with `--yes` | 0, 1 refused or failed, 2 none configured |
+| `check` | `restic check` of each repository, reading one twelfth of the data ([backup](backup.md#the-check-of-the-repository)) | 0, 1 damaged or not checked, 2 none configured |
 | `upgrade` | not implemented | 3 |
 
 Exit code 2 also means an invalid configuration or an unknown `--only` name; 4 is reserved

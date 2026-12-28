@@ -18,11 +18,12 @@ from .proxmox import ProxmoxClient, PveError
 from .reader import ReaderError
 from .snapshot import SnapshotError
 from . import restore as restores
+from . import retention
 from .ssh import HostHelper, RemoteError, SshRunner
 
 NAME = 'workstation'
 CLIENT_NAME_RE = re.compile(r'[A-Za-z0-9 ._-]{1,40}')
-OPERATIONS = ('validate', 'plan', 'apply', 'status', 'health', 'mood', 'console', 'moonlight', 'bookmarks', 'vault-password', 'backup', 'points', 'restore', 'upgrade', 'destroy')
+OPERATIONS = ('validate', 'plan', 'apply', 'status', 'health', 'mood', 'console', 'moonlight', 'bookmarks', 'vault-password', 'backup', 'points', 'restore', 'retention', 'check', 'upgrade', 'destroy')
 OK, FAILED, INVALID, NOT_IMPLEMENTED, UNSUPPORTED = 0, 1, 2, 3, 4
 
 
@@ -133,6 +134,8 @@ def main(argv: list[str] | None = None, factories=None) -> int:
     parser.add_argument('--what', help='restore: all, user:NAME, project:NAME or path:/home/...')
     parser.add_argument('--beside', action='store_true', help="restore: put it beside today's version, change nothing")
     parser.add_argument('--undo', action='store_true', help='restore: swap the last restore back')
+    parser.add_argument('--scheduled', action='store_true',
+                        help='backup: this point comes from a schedule, so retention may remove it later')
     parser.add_argument('--without-safety-point', action='store_true',
                         help="restore even when no point of today's state can be made (the old folders stay either way)")
     parser.add_argument('--force', action='store_true', help='console: switch even while the holder streams with Moonlight')
@@ -182,7 +185,8 @@ def main(argv: list[str] | None = None, factories=None) -> int:
     if args.operation == 'upgrade':
         emit({**base, 'result': 'not_implemented'}, args.format)
         return NOT_IMPLEMENTED
-    if args.operation == 'points' or create or make or (args.operation == 'restore' and not args.undo):
+    upkeep = args.operation in ('retention', 'check')
+    if args.operation == 'points' or upkeep or create or make or (args.operation == 'restore' and not args.undo):
         cfg = replace(cfg, workstations=[ws for ws in cfg.workstations if ws.repository])
         if not cfg.workstations:
             emit({**base, 'result': 'invalid_config', 'error': 'no workstation has backup.repository'}, args.format)
@@ -256,6 +260,16 @@ def main(argv: list[str] | None = None, factories=None) -> int:
                         else {'points': backups.points(ws, session)}
             emit({**base, 'result': 'applied' if create else 'listed', 'workstations': out}, args.format)
             return OK
+        if upkeep:
+            out = {}
+            for ws in cfg.workstations:
+                out[ws.name] = retention.check(cfg, pve, ws, state_dir(cfg)) if args.operation == 'check' else \
+                    retention.run(cfg, pve, ws, state_dir(cfg), apply=args.yes)
+            good = all(o.get('result', 'ok') == 'ok' and not o.get('still_damaged') and not o.get('refused')
+                       for o in out.values())
+            done = 'listed' if args.operation == 'retention' and not args.yes else 'applied'
+            emit({**base, 'result': done if good else 'failed', 'workstations': out}, args.format)
+            return OK if good else FAILED
         if args.operation == 'restore':
             ws = cfg.workstations[0]
             if args.undo:
@@ -279,7 +293,8 @@ def main(argv: list[str] | None = None, factories=None) -> int:
             out, failed = {}, []
             for ws in cfg.workstations:
                 try:
-                    out[ws.name] = backups.run(cfg, pve, host, ws, guest(ws), state_dir(cfg))
+                    out[ws.name] = backups.run(cfg, pve, host, ws, guest(ws), state_dir(cfg),
+                                               tags=('scheduled',) if args.scheduled else ())
                 except (PveError, RemoteError, ConfigError, backups.BackupError, ReaderError, SnapshotError) as exc:
                     failed.append(f'{ws.name}: {exc}')
                 else:

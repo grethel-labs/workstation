@@ -112,6 +112,10 @@ class Session:
         self._mounted.append('/transfer')
         self.runner.run(['sudo', 'python3', '-B', POINT], stdin=json.dumps({'include': includes}))
 
+    def now(self) -> int:
+        """The reader's clock: it follows the host's, not this machine's."""
+        return int(self.runner.run(['date', '+%s']))
+
     def unmount(self) -> None:
         while self._mounted:
             self.runner.run(['sudo', 'umount', self._mounted[-1]], timeout=3600)  # writes out what is still in memory

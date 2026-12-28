@@ -6,7 +6,7 @@ import time
 from dataclasses import replace
 
 from .config import TIMEZONE_RE, VOLUMES, Config, ConfigError, Workstation
-from . import backup, snapshot
+from . import backup, retention, snapshot
 from .proxmox import PveError
 from .ssh import RemoteError
 from .plan import Plan, Step, make_plan, virgl_vga, _tags, unused_disks
@@ -170,6 +170,8 @@ def status(cfg: Config, pve, host, guest_factory, kiosk_in_scope: bool, state=No
             entry['last_backup'] = last
         if ws.repository and state is not None and (last := backup.last_run(state, ws.name, 'restore')):
             entry['last_restore'] = last
+        if ws.repository and state is not None and (last := retention.last_check(state, ws)):
+            entry['last_check'] = {k: v for k, v in last.items() if k != 'parts'}
         if st and st.get('status') == 'running':
             try:
                 h = guest_factory(ws).health()
@@ -178,6 +180,8 @@ def status(cfg: Config, pve, host, guest_factory, kiosk_in_scope: bool, state=No
             else:
                 sessions = [{'user': u, 'port': v['port'], 'ok': v['ok'], 'fingerprint': h.get('fingerprint'),
                              'mirror': v.get('mirror', False)} for u, v in h.get('kasm', {}).items()]
+                if h.get('old_copies'):
+                    entry['old_copies'] = h['old_copies']
                 if h.get('volumes'):
                     entry['volumes'] = h['volumes']
                 entry.update(renderer=h.get('renderer'), vulkan=h.get('vulkan'), sunshine=h.get('sunshine'),
@@ -209,6 +213,8 @@ def health_problems(cfg: Config, st: dict) -> list[str]:
             problems.append(f'{ws.name}: the last restore did not finish; run it again, or restore --undo')
         elif restored.get('result') == 'failed':
             problems.append(f'{ws.name}: the last restore failed: {restored.get("error")}')
+        if (e.get('last_check') or {}).get('damaged'):
+            problems.append(f'{ws.name}: the backup repository is damaged: {e["last_check"].get("error")}')
         snap = e.get('backup_snapshot')
         if snap and str(snap['lock']).startswith('snapshot'):
             problems.append(f'{ws.name}: the VM is locked by a backup snapshot; unless a backup is running now, the '

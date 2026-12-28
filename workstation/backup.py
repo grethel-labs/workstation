@@ -86,7 +86,8 @@ def points(ws: Workstation, session) -> list[dict]:
     if answer['code'] != 0:
         raise _failed(ws, 'listing the points', answer, password)
     found = [s for s in json.loads(answer['stdout'] or '[]') if s.get('hostname') == ws.name]
-    return [{'id': s['short_id'], 'time': s['time'], 'tags': s.get('tags') or [], 'complete': 'complete' in (s.get('tags') or [])}
+    return [{'id': s['short_id'], 'time': s['time'], 'tags': s.get('tags') or [], 'complete': 'complete' in (s.get('tags') or []),
+             **({'added_bytes': s['summary']['data_added']} if 'data_added' in s.get('summary', {}) else {})}
             for s in sorted(found, key=lambda s: s['time'])]
 
 

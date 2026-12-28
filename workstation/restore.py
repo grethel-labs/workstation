@@ -166,9 +166,17 @@ def _target(pve, ws: Workstation) -> None:
         raise RestoreError(f'{ws.name}: VM {ws.vmid} is not tagged workstation; it is not touched')
 
 
+def _incomplete(point: dict, document: dict, last: dict) -> dict:
+    """What is known about what a point lacks: the files restic could not read only from the run that made it."""
+    out = {'note': 'this point is incomplete: files may be missing from what was restored', 'tags': point['tags']}
+    if last.get('point') == point['id']:
+        out.update({k: last[k] for k in ('unreadable', 'unreadable_count', 'error') if k in last})
+    return out
+
+
 def run(cfg: Config, pve, ws: Workstation, guest, state: Path, *, what: str, spec: str, safety,
         beside: bool = False, without_safety_point: bool = False, open_session=None, stamp: str | None = None) -> dict:
-    from .backup import _keep, _now, _open, points
+    from .backup import _keep, _load, _now, _open, points
     _target(pve, ws)
     kept = None
     if not beside:  # today's state first; the old folders stay beside as well
@@ -184,7 +192,8 @@ def run(cfg: Config, pve, ws: Workstation, guest, state: Path, *, what: str, spe
     with (open_session or _open)(cfg, pve, ws, state, leftovers=lambda: clear(cfg, pve, ws, guest)) as session:
         _keep(record, {'result': 'running', 'time': _now()})
         try:
-            out = _restore(cfg, pve, ws, guest, session, password, points(ws, session), what, spec, beside, stamp)
+            out = _restore(cfg, pve, ws, guest, session, password, points(ws, session), what, spec, beside, stamp,
+                           _load(state / f'backup-{ws.name}.json'))
         except Exception as exc:
             _keep(record, {'result': 'failed', 'time': _now(), 'error': str(exc)[:500]})
             raise
@@ -205,7 +214,7 @@ def undo(pve, ws: Workstation, guest, state: Path) -> dict:
     return done
 
 
-def _restore(cfg, pve, ws, guest, session, password, found, what, spec, beside, stamp) -> dict:
+def _restore(cfg, pve, ws, guest, session, password, found, what, spec, beside, stamp, last) -> dict:
     point = choose(found, spec)
     short = point['id']
     listing = _listing(ws, session, password, short)
@@ -239,4 +248,5 @@ def _restore(cfg, pve, ws, guest, session, password, found, what, spec, beside, 
             _drop(pve, vmid)  # only when it did not get to the workstation
     return {'point': short, 'point_time': point['time'], 'what': what, **done, 'files': total['files'],
             'bytes': total['bytes'], 'not_in_point': _missing(left_out, items),
-            **({'old_copies_not_restored': old} if old else {})}
+            **({'old_copies_not_restored': old} if old else {}),
+            **({} if point['complete'] else {'incomplete_point': _incomplete(point, document, last)})}
