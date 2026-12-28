@@ -1,8 +1,10 @@
 """Fetching left out files again after a restore: the person's own rights, fixed hosts, a checked file or none."""
+import contextlib
 import hashlib
 import http.client
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -153,6 +155,34 @@ class Redirect(unittest.TestCase):
                 self.follow(to)
 
 
+class Runtime(unittest.TestCase):
+    """Podman needs the person's runtime directory, which is only there while they are signed in."""
+
+    def run_it(self, there: bool, came: bool = False):
+        calls = []
+
+        def run(argv, **kw):
+            calls.append(argv[1:])
+            return subprocess.CompletedProcess(argv, 0 if came else 3)
+        with tempfile.TemporaryDirectory() as base:
+            if there:
+                os.mkdir(f'{base}/1001')
+            with reload.runtime_dir(1001, run=run, base=base) as alone:
+                pass
+        return alone, calls
+
+    def test_it_is_made_and_taken_away_again_when_nobody_is_signed_in(self):
+        self.assertEqual(self.run_it(there=False), (True, [
+            ['start', 'user-runtime-dir@1001.service'], ['is-active', '--quiet', 'user@1001.service'],
+            ['stop', 'user-runtime-dir@1001.service']]))
+
+    def test_one_that_is_there_is_left_alone(self):
+        self.assertEqual(self.run_it(there=True), (False, []))
+
+    def test_it_stays_when_the_person_signed_in_meanwhile(self):
+        self.assertNotIn(['stop', 'user-runtime-dir@1001.service'], self.run_it(there=False, came=True)[1])
+
+
 class Collect(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -197,6 +227,31 @@ class Collect(unittest.TestCase):
             'loaded': 0, 'bytes': 0, 'already_there': 0, 'failed': [],
             'programs': {'installed': ['free text'], 'there': 0, 'newer': [], 'failed': []}})
         self.assertEqual(out['programs']['failed'], [['anna: ' + program[0], reload.BROKE]])
+
+    def test_images_are_pulled_by_the_person_who_has_the_store_and_their_answer_is_checked(self):
+        os.makedirs(f'{self.base}/library/anna')
+        store = f'{self.base}/library/anna/containers/storage'
+        image = [store, 'docker.io/library/alpine', '3', 'sha256:' + 'e' * 64]
+        other = [f'{self.base}/library/ben/containers/storage', *image[1:]]  # not below anything of anna's
+        seen = []
+
+        def spawn(who, request):
+            seen.append((who['name'], request['images']))
+            return {'loaded': 0, 'bytes': 0, 'already_there': 0, 'failed': [],
+                    'images': {'pulled': ['docker.io/library/alpine:3'], 'there': 0, 'failed': []}}
+        @contextlib.contextmanager
+        def runtime(uid):
+            seen.append(('runtime', uid))
+            yield True
+        out = reload.collect({'files': [], 'images': {'anna': [image, other]}}, spawn=spawn, base=self.base,
+                             runtime=runtime)
+        self.assertEqual(seen, [('runtime', os.getuid()), ('anna', [image])])
+        self.assertEqual(out['images'], {'pulled': ['anna: docker.io/library/alpine:3'], 'there': 0,
+                                         'failed': [['anna: docker.io/library/alpine:3', reload.REFUSED]]})
+        out = reload.collect({'files': [], 'images': {'anna': [image]}}, base=self.base, runtime=runtime, spawn=lambda who, request: {
+            'loaded': 0, 'bytes': 0, 'already_there': 0, 'failed': [],
+            'images': {'pulled': ['free text'], 'there': 0, 'failed': []}})
+        self.assertEqual(out['images']['failed'], [['anna: docker.io/library/alpine:3', reload.BROKE]])
 
     def test_a_shared_folder_is_filled_by_the_one_who_owns_it(self):
         seen = []

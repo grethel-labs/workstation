@@ -112,7 +112,7 @@ class Pve:
 class Session:
     def __init__(self, log, restic_code=0):
         self.log, self.code, self.included, self.more = log, restic_code, None, []
-        self.programs = []
+        self.programs, self.images = [], []
 
     def restic(self, args, password, timeout=0, **kw):
         if args[0] == 'snapshots':
@@ -130,8 +130,10 @@ class Session:
                 out = [['/home/anna/models/big', 7, 'loadable'], ['/home/ben/c', 1, 'cache'], *self.more]
             else:
                 out = {'owners': {'home/anna': [1001, 1001]},
-                       'stocktake': {'people': {'anna': {'programs': self.programs, 'listed': [
+                       'stocktake': {'people': {'anna': {'programs': self.programs, 'images': self.images, 'listed': [
                            {'kind': 'steam', 'name': 'Portal', 'bytes': 1, 'files': 1},
+                           *([{'kind': 'image', 'name': 'docker.io/library/alpine:3', 'bytes': 1, 'files': 1}]
+                             if self.images else []),
                            *([{'kind': 'flatpak', 'name': 'programs installed for one person', 'bytes': 1, 'files': 1}]
                              if self.programs else []),
                            {'kind': 'huggingface', 'name': 'org/net', 'bytes': 7, 'files': 1}]},
@@ -277,6 +279,34 @@ class RunTest(unittest.TestCase):
         self.assertNotIn('flatpak', out.get('install_again', {}))
         self.assertEqual(out['not_in_point']['paths'], ['/home/anna/models/big'])  # the store comes back
         self.assertIn('programs', out['loaded'])
+
+    IMAGE = {'store': '/library/anna/containers/storage', 'name': 'docker.io/library/alpine', 'tag': '3',
+             'digest': 'sha256:' + 'e' * 64}
+
+    def with_images(self):
+        session = Session(self.log)
+        session.images = [self.IMAGE]
+        session.more = [['/library/anna/containers/storage/overlay/x', 7, 'loadable']]
+        return session
+
+    def test_a_persons_images_are_pulled_again_when_their_library_is_restored(self):
+        guest = Guest(self.log)
+        out = self.run_restore(what='all', guest=guest, session=self.with_images(), stamp='20261228-100000')
+        self.assertEqual(self.reloaded(guest)[0]['images'],
+                         {'anna': [['/library/anna/containers/storage', 'docker.io/library/alpine', '3', 'sha256:' + 'e' * 64]]})
+        self.assertNotIn('image', out.get('install_again', {}))
+        self.assertNotIn('/library/anna/containers/storage/overlay/x', out['not_in_point']['paths'])
+
+    def test_beside_pulls_nothing_and_names_the_images(self):
+        guest = Guest(self.log)
+        out = self.run_restore(what='all', guest=guest, session=self.with_images(), beside=True)
+        self.assertFalse([r for r in self.reloaded(guest) if 'images' in r])
+        self.assertEqual(out['install_again']['image'], ['docker.io/library/alpine:3'])
+
+    def test_a_restore_of_the_home_alone_leaves_the_image_store_alone(self):
+        guest = Guest(self.log)
+        self.run_restore(what='path:/home/anna', guest=guest, session=self.with_images())
+        self.assertFalse([r for r in self.reloaded(guest) if 'images' in r])
 
     def test_beside_installs_nothing_and_names_the_programs(self):
         guest = Guest(self.log)
