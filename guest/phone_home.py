@@ -90,6 +90,25 @@ def session_env(display: str) -> dict[str, str]:
     return {}
 
 
+def ask_log_out(Gtk, parent, text) -> None:
+    """Ask, then end this session. Not Xfce's own dialog: it also offers to restart or shut down the workstation,
+    which ends everybody's session (that stays in the applications menu)."""
+    dialog = Gtk.MessageDialog(transient_for=parent, modal=True, message_type=Gtk.MessageType.QUESTION,
+                               buttons=Gtk.ButtonsType.NONE, text=text('Abmelden?', 'Log out?'))
+    dialog.format_secondary_text(text('Deine Programme in dieser Sitzung werden beendet.',
+                                      'Your programs in this session are closed.'))
+    dialog.add_button(text('Abbrechen', 'Cancel'), Gtk.ResponseType.CANCEL)
+    dialog.add_button(text('Abmelden', 'Log out'), Gtk.ResponseType.OK)
+
+    def answered(box, response) -> None:
+        box.destroy()
+        if response == Gtk.ResponseType.OK:
+            subprocess.Popen(['xfce4-session-logout', '--logout'])
+
+    dialog.connect('response', answered)
+    dialog.show_all()
+
+
 def run(display: str) -> int:
     os.environ.update(session_env(display))
     os.environ['DISPLAY'] = display
@@ -251,7 +270,7 @@ def run(display: str) -> int:
     leave = Gtk.Button.new_from_icon_name('system-log-out-symbolic', Gtk.IconSize.DND)
     leave.set_tooltip_text(text('Abmelden', 'Log out'))
     leave.set_valign(Gtk.Align.START)
-    leave.connect('clicked', lambda *_: subprocess.Popen(['xfce4-session-logout']))
+    leave.connect('clicked', lambda *_: ask_log_out(Gtk, home, text))
     head.pack_end(leave, False, False, 0)
     body.pack_start(head, False, False, 0)
     content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)

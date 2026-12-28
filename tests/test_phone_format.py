@@ -23,6 +23,9 @@ def line(path, status=200):
     return f' 2026-01-01 [INFO] 10.0.0.1 - - "GET {path} HTTP/1.1" {status} 3'
 
 
+import test_guest  # noqa: E402
+
+
 class Sizes(unittest.TestCase):
     def test_a_narrow_phone_gets_a_desktop_the_programs_fit_into_in_its_own_shape(self):
         for css in ((390, 591), (393, 660), (844, 268)):
@@ -108,6 +111,27 @@ class OwnProcesses(unittest.TestCase):
         with mock.patch.object(phone, 'out', out), mock.patch.object(phone, 'windows', return_value=['0x00000001', '0x00000002']):
             phone.cards()
         self.assertEqual(asked[-1], ['wmctrl', '-i', '-a', '0x00000002'])
+
+
+class StartPagePackages(unittest.TestCase):
+    """The start page draws with GTK; without an animated theme nothing else installs that."""
+    setUp = test_guest.ProvisionDryRun.setUp
+    tearDown = test_guest.ProvisionDryRun.tearDown
+    run_provision = test_guest.ProvisionDryRun.run_provision
+    commands = test_guest.ProvisionDryRun.commands
+
+    def installed(self, phone_mode):
+        doc = test_guest.document()
+        doc['browser']['phone'] = phone_mode
+        self.run_provision(doc)
+        return [a for c in self.commands() if c['argv'][:2] == ['apt-get', 'install'] for a in c['argv']]
+
+    def test_the_phone_format_brings_what_its_start_page_needs(self):
+        for package in ('python3-gi', 'python3-gi-cairo', 'gir1.2-gtk-3.0'):
+            self.assertIn(package, self.installed('format'))
+
+    def test_without_the_format_it_is_not_installed(self):
+        self.assertNotIn('gir1.2-gtk-3.0', self.installed('controls'))
 
 
 class HomeKey(unittest.TestCase):
