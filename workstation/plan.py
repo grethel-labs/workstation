@@ -269,6 +269,18 @@ def make_plan(cfg: Config, pve, host) -> Plan:
     return Plan(steps, problems, observed)
 
 
+def _sessions_ended(d: dict) -> str:
+    if 'unpredictable' in d:
+        return f' (whether it ends a session cannot be predicted ({d["unpredictable"]}))'
+    if 'ends' not in d:
+        return ''
+    said = {'lightdm.service': 'ends the session at the screen',
+            'workstation-gate.service': 'drops browser connections for a moment'}
+    what = [said.get(u) or f'ends the browser desktop of {u.split("@", 1)[1].removesuffix(".service")}'
+            for u in d['ends']]
+    return f' ({", ".join(what) or "ends no running session"})'
+
+
 def describe(step: Step) -> str:
     d = step.detail
     return {
@@ -285,15 +297,16 @@ def describe(step: Step) -> str:
         'set_gpu': lambda: f'set GPU profile {d.get("profile")}'
                            + (f' with {d.get("hostmem_mib")} MiB GPU memory' if d.get('profile') == 'venus' else '')
                            + (f', shown directly on the host at {d.get("resolution")}' if d.get('display') == 'spice' else '')
-                           + (' (takes effect at the next start; the VM is restarted)' if d.get('restart') else ''),
+                           + (' (takes effect at the next start; the VM is restarted, which ends every session)' if d.get('restart') else ''),
         'set_network': lambda: describe_slots(d.get('slots', [])) + '; cloud-init applies it at the next start'
-                               + (' (the VM is restarted)' if d.get('restart') else ''),
+                               + (' (the VM is restarted, which ends every session)' if d.get('restart') else ''),
         'attach_volume': lambda: (f'attach the {d.get("volume")} volume ({d.get("size_gib")} GiB, {d.get("slot")}) '
                                   + ('kept from before' if d.get('source') == 'holder' else 'as a new disk')),
         'resize_volume': lambda: f'grow the {d.get("volume")} volume from {d.get("from_gib")} to {d.get("size_gib")} GiB',
         'start_vm': lambda: f'start VM {d.get("vmid")}',
         'keep_identity': lambda: 'a later network change keeps its SSH host keys and upgrades no packages',
-        'provision': lambda: f'set up the guest at {d.get("address")} for {", ".join(d.get("users", []))}',
+        'provision': lambda: f'set up the guest at {d.get("address")} for {", ".join(d.get("users", []))}'
+                             + _sessions_ended(d),
         'kiosk_pair': lambda: f'pair the host kiosk with {d.get("workstation")} ({d.get("address")})',
         'kiosk_set': lambda: f'show {d.get("address")} on {", ".join(d.get("connectors", []))} '
                              f'at {d.get("resolution")}@{d.get("fps")}'

@@ -158,7 +158,7 @@ class PlanApplyTest(unittest.TestCase):
         self.assertEqual(step.detail, {'vmid': 9480, 'options': {'net1': 'virtio,bridge=vmbr7', 'ipconfig1': 'ip=dhcp'},
                                        'delete': [], 'slots': step.detail['slots'], 'restart': True})
         self.assertEqual(describe(step), 'add net1 lan (vmbr7, DHCP); cloud-init applies it at the next start '
-                                         '(the VM is restarted)')
+                                         '(the VM is restarted, which ends every session)')
         apply(cfg, plan, w.pve, w.host, w.guest)
         kinds = [c[0] for c in w.calls]
         self.assertEqual(kinds[:3], ['shutdown', 'set_config', 'start'])
