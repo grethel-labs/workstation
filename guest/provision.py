@@ -2031,6 +2031,7 @@ def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = F
     httpd = f'server:\n  http:\n    httpd_directory: {KASM_WWW_COPY}\n' if quality != 'off' and p(KASM_WWW).is_dir() else ''
     run(['systemctl', 'daemon-reload'])
     write('/usr/local/bin/ws-keys', (Path(__file__).resolve().parent / 'ws-keys').read_text(), 0o755)
+    write('/etc/workstation/keys', doc['browser'].get('mirror_keys', '') + '\n')
     sessions = []
     browser_users = [u for u in users if u['browser']] if doc['browser']['enabled'] else []
     console = next((u for u in users if u.get('console')), None)

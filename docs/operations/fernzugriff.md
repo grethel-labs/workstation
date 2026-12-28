@@ -148,9 +148,14 @@ Programme zurück; Strg+Alt+H), **Fenster** (Karten; Strg+Alt+S), **Schließen**
 Das Scrollen geht in Rasten des Mausrads (mehr kennt der Desktop nicht): in Chrome springt der Inhalt je
 Raste um etwa ein Siebtel der Bildschirmhöhe.
 
-**Umlaute:** Am gespiegelten Desktop (`one_desktop`, `mirror_console`) kommen ä ö ü Ä Ö Ü ß € § ° an
-(die Workstation belegt dafür freie Tasten). Andere Zeichen außerhalb der US-Belegung (é, ñ …) gehen
-dort verloren; an einer eigenen Browser-Sitzung kommen sie an.
+**Sonderzeichen:** Das betrifft **nur den gespiegelten Desktop** (`one_desktop`, `mirror_console`); eine
+eigene Browser-Sitzung und Moonlight sind nicht betroffen. Am gespiegelten Desktop kommt ein Zeichen
+außerhalb der US-Belegung nur an, wenn die Workstation ihm eine freie Taste gibt. Immer belegt sind
+ä ö ü Ä Ö Ü ß € § °, dazu als Standard é è à ç ñ ê â î ô û ù µ (samt Großbuchstaben). Mehr freie Tasten
+gibt es nicht. Eigene Zeichen setzt `browser.extra_characters` (höchstens 12, Latin-1 und œ), zum Beispiel
+`"extra_characters": "åø"`; sie gehen vor und verdrängen die letzten des Standards, `apply` nennt diese
+(`characters_without_key`). Eine geänderte Liste gilt nach einem Neustart der VM. Alle anderen Zeichen
+(etwa ł) gehen dort weiter verloren.
 
 ## Besserer Client als der Browser
 

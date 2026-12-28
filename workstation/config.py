@@ -193,6 +193,7 @@ class Access:
     encoder_preset: str = 'superfast'  # stream: x264 speed preset of Sunshine's software encoder
     encoder_threads: int = 2  # stream: Sunshine's min_threads
     phone: str = 'controls'  # browser on a phone: off, controls, format
+    extra_characters: str = ''  # browser only: own characters for the mirrored console
 
 
 @dataclass(frozen=True)
@@ -498,11 +499,42 @@ def _proxmox(value: Any) -> Proxmox:
 
 
 BROWSER_QUALITIES = ('off', 'lan', 'wan', 'mobile')
+# The mirrored console gets key codes: a character the US layout lacks needs the same free key on both
+# screens. Twelve are free beside the fixed ones (guest/ws-keys); a letter and its capital share one.
+FIXED_CHARACTERS = 'äöüß€§°'
+STANDARD_CHARACTERS = 'éèàçñêâîôûùµ'
+FREE_KEYS = 12
 BROWSER_PHONE = ('off', 'controls', 'format')
 
 
+def _own_characters(own: str) -> list[str]:
+    """The characters of `own` that need a key, in small letters."""
+    return [c for c in dict.fromkeys(own.lower()) if c not in FIXED_CHARACTERS]
+
+
+def mirror_keys(own: str) -> str:
+    """What gets the free keys: the own characters, then the standard set as far as keys are left."""
+    return ''.join(dict.fromkeys(_own_characters(own) + list(STANDARD_CHARACTERS)))[:FREE_KEYS]
+
+
+def displaced_characters(own: str) -> str:
+    """The standard characters that own ones leave without a key."""
+    return ''.join(c for c in STANDARD_CHARACTERS if c not in mirror_keys(own))
+
+
+def _extra_characters(value: Any, where: str) -> str:
+    own = _str(value, where) if value != '' else ''
+    # what the browser sends for these is known: Latin-1 beyond ASCII, and œ
+    wrong = [c for c in own if not (c in 'œŒ€' or (0xa0 < ord(c) <= 0xff and ord(c) != 0xad))]
+    if wrong:
+        raise ConfigError(f'{where}: {" ".join(map(repr, wrong))} cannot be given a key; Latin-1 characters and œ can')
+    if len(_own_characters(own)) > FREE_KEYS:
+        raise ConfigError(f'{where}: {len(_own_characters(own))} characters need a key each, {FREE_KEYS} are free')
+    return own
+
+
 def _access(value: Any, where: str, tls: bool) -> Access:
-    optional = ({'allowed_networks', 'tls_cert', 'tls_key', 'mirror_console', 'sign_in', 'quality', 'phone'} if tls
+    optional = ({'allowed_networks', 'tls_cert', 'tls_key', 'mirror_console', 'sign_in', 'quality', 'phone', 'extra_characters'} if tls
                 else {'allowed_networks', 'encoder_preset', 'encoder_threads'})
     d = _obj(value, where, {'enabled'}, optional)
     enabled = _bool(d['enabled'], f'{where}.enabled')
@@ -527,7 +559,8 @@ def _access(value: Any, where: str, tls: bool) -> Access:
     if preset not in ENCODER_PRESETS:
         raise ConfigError(f'{where}.encoder_preset: expected one of {", ".join(ENCODER_PRESETS)}')
     threads = _int(d.get('encoder_threads', 2), f'{where}.encoder_threads', 1, 16)
-    return Access(enabled, nets, cert, key, mirror, sign_in, quality, preset, threads, phone)
+    extra = _extra_characters(d.get('extra_characters', ''), f'{where}.extra_characters')
+    return Access(enabled, nets, cert, key, mirror, sign_in, quality, preset, threads, phone, extra)
 
 
 SIGN_IN_PATH_RE = re.compile(r'/[A-Za-z0-9._~/-]{0,200}')
