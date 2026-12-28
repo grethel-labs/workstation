@@ -275,6 +275,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual(self.reloaded(guest), [{'files': [], 'programs': {
             'anna': [['app/org.x.Y/x86_64/stable', 'flathub', 'a' * 64]]}}])
         self.assertNotIn('flatpak', out.get('install_again', {}))
+        self.assertEqual(out['not_in_point']['paths'], ['/home/anna/models/big'])  # the store comes back
         self.assertIn('programs', out['loaded'])
 
     def test_beside_installs_nothing_and_names_the_programs(self):

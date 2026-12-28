@@ -151,10 +151,12 @@ def _accounts(point_json: dict) -> dict:
     return {'users': {**users, **noted.get('users', {})}, 'groups': {**groups, **noted.get('groups', {})}}
 
 
-def _missing(left_out: list, items: list[str]) -> dict:
+def _missing(left_out: list, items: list[str], installed: dict = {}) -> dict:  # noqa: B006 (read only)
     """What the point does not hold below the restored paths and can be wanted again (not the caches)."""
+    stores = tuple(f'/home/{name}/.local/share/flatpak/' for name in installed)  # installed again, as programs
     paths = [p for p, _, reason, *source in left_out
-             if reason != 'cache' and not (source and reason == 'loadable') and _within(p, items)]
+             if reason != 'cache' and not (source and reason == 'loadable') and not p.startswith(stores)
+             and _within(p, items)]
     return {'files': len(paths), 'paths': paths[:20]}
 
 
@@ -265,7 +267,8 @@ def _reload_only(cfg, pve, ws, guest, state, what, spec, open_session) -> dict:
         document, left_out = _noted(ws, session, password, point['id'])
     programs = _programs(document, items)
     again = _install_again(document, items, programs)
-    return {'point': point['id'], 'point_time': point['time'], 'what': what, 'not_in_point': _missing(left_out, items),
+    return {'point': point['id'], 'point_time': point['time'], 'what': what,
+            'not_in_point': _missing(left_out, items, programs),
             **({'install_again': again} if again else {}),
             **_fetch_again(guest, [[*f, None] for f in _fetchable(left_out, items)], programs)}
 
@@ -330,6 +333,6 @@ def _restore(cfg, pve, ws, guest, session, password, found, what, spec, beside, 
     again = _install_again(document, items, programs)
     return {'fetch': fetch, 'programs': programs, **({'install_again': again} if again else {}),
             'point': short, 'point_time': point['time'], 'what': what, **done, 'files': total['files'],
-            'bytes': total['bytes'], 'not_in_point': _missing(left_out, items),
+            'bytes': total['bytes'], 'not_in_point': _missing(left_out, items, programs),
             **({'old_copies_not_restored': old} if old else {}),
             **({} if point['complete'] else {'incomplete_point': _incomplete(point, document, last)})}

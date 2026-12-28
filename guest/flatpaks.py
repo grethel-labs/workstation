@@ -95,19 +95,31 @@ def _read(path: str) -> str | None:
         return None
 
 
+def _deployed(folder: str) -> bool:
+    """Whether a program or runtime (app|runtime/ID/ARCH/BRANCH) has its files."""
+    return os.path.isfile(f'{folder}/active/metadata') or any(
+        os.path.isfile(x) for x in glob.glob(f'{glob.escape(folder)}/*/metadata'))
+
+
+def _remove(path: str) -> None:
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    elif os.path.lexists(path):
+        os.unlink(path)
+
+
 def _clear_leftovers(store: str) -> None:
-    """A restored store without one program file is only folders and links, which flatpak takes for installed
-    programs. Everything but the settings and keys goes, and an empty repository comes back."""
-    if any(os.path.isfile(x) for kind in ('app', 'runtime')
-           for x in glob.glob(f'{glob.escape(store)}/{kind}/*/*/*/*/metadata')):
-        return  # something is installed and working: nothing is removed
+    """A restored store is only folders and links, which flatpak takes for installed programs. What has no
+    files goes. With nothing installed at all, the whole repository is made anew around settings and keys."""
+    branches = [x for kind in ('app', 'runtime') for x in glob.glob(f'{glob.escape(store)}/{kind}/*/*/*')]
+    if any(_deployed(x) for x in branches):
+        for folder in branches:
+            if not _deployed(folder):
+                _remove(folder)
+        return
     for rel in ('app', 'runtime', 'appstream', 'exports', '.changed', 'repo/objects', 'repo/refs', 'repo/state',
                 'repo/tmp', 'repo/extensions'):
-        path = f'{store}/{rel}'
-        if os.path.isdir(path) and not os.path.islink(path):
-            shutil.rmtree(path)
-        elif os.path.lexists(path):
-            os.unlink(path)
+        _remove(f'{store}/{rel}')
     for rel in ('objects', 'tmp', 'state', 'extensions', 'refs/heads', 'refs/mirrors', 'refs/remotes'):
         os.makedirs(f'{store}/repo/{rel}', exist_ok=True)
 
@@ -131,13 +143,11 @@ def reinstall(home: str, programs: list, run=run_flatpak) -> dict:
     _clear_leftovers(store)
     user = ['--user', '-y', '--noninteractive']
     for ref, remote, commit in wanted:
-        code, _ = run(['flatpak', 'info', '--user', '--show-commit', ref])
-        if code == 0:
+        if _deployed(f'{store}/{ref}'):
             out['there'] += 1  # what a person has now is not changed
             continue
-        if code != 127:
-            code, _ = run(['flatpak', 'install', *user, remote, ref])
-        if code != 0:
+        code, _ = run(['flatpak', 'install', *user, remote, ref])
+        if code != 0 or not _deployed(f'{store}/{ref}'):  # success alone is not enough (see the leftovers)
             out['failed'].append([ref, NOT_HERE if code == 127 else FAILED])
             continue
         out['installed'].append(ref)

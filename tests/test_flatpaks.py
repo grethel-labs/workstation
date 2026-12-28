@@ -54,8 +54,9 @@ class Settings(unittest.TestCase):
 class Fake:
     """flatpak: what is installed, and the calls made."""
 
-    def __init__(self, installed=None, fail=()):
+    def __init__(self, installed=None, fail=(), store=None, empty=False):
         self.installed, self.fail, self.calls = dict(installed or {}), fail, []
+        self.store, self.empty = store, empty  # empty: success is claimed and nothing is there
 
     def __call__(self, argv):
         self.calls.append(argv[1:])
@@ -66,6 +67,10 @@ class Fake:
             if 'install' in self.fail:
                 return 1, ''
             self.installed[ref] = NEW
+            if not self.empty:
+                deploy = f'{self.store}/{ref}/active'
+                os.makedirs(deploy, exist_ok=True)
+                Path(f'{deploy}/metadata').write_text('x')
         if argv[1] == 'update':
             if 'update' in self.fail:
                 return 1, ''
@@ -96,6 +101,7 @@ class Reinstall(unittest.TestCase):
         os.symlink('nowhere', f'{self.store}/repo/objects/ab/c.file')
 
     def run_it(self, fake, programs=((REF, 'flathub', OLD),)):
+        fake.store = self.store
         return flatpaks.reinstall(self.home, [list(x) for x in programs], run=fake)
 
     def test_the_leftovers_go_and_the_recorded_version_is_installed(self):
@@ -103,7 +109,7 @@ class Reinstall(unittest.TestCase):
         fake = Fake()
         out = self.run_it(fake)
         self.assertEqual((out['installed'], out['newer'], out['failed']), ([REF], [], []))
-        self.assertFalse(os.path.lexists(f'{self.store}/app'))
+        self.assertFalse(os.path.lexists(f'{self.store}/app/org.x.Y/x86_64/stable/{OLD}'))
         self.assertEqual(os.listdir(f'{self.store}/repo/objects'), [])
         self.assertTrue(os.path.isdir(f'{self.store}/repo/refs/remotes'))
         self.assertEqual(Path(f'{self.store}/repo/config').read_text(), CONFIG)
@@ -111,12 +117,24 @@ class Reinstall(unittest.TestCase):
         self.assertEqual(fake.installed[REF], OLD)
 
     def test_a_working_installation_is_never_removed_or_changed(self):
-        self.put(f'.local/share/flatpak/app/org.z.Z/x86_64/stable/{NEW}/metadata', 'x')
+        self.put(f'.local/share/flatpak/{REF}/active/metadata', 'x')
+        self.put('.local/share/flatpak/repo/objects/ab/kept.file', 'x')
         fake = Fake({REF: NEW})
         out = self.run_it(fake)
-        self.assertEqual((out['there'], out['installed']), (1, []))
-        self.assertTrue(os.path.exists(f'{self.store}/app/org.z.Z'))
-        self.assertEqual([c[0] for c in fake.calls], ['info'])
+        self.assertEqual((out['there'], out['installed'], fake.calls), (1, [], []))
+        self.assertTrue(os.path.exists(f'{self.store}/repo/objects/ab/kept.file'))
+
+    def test_beside_something_installed_only_the_empty_leftovers_go(self):
+        self.skeleton()
+        self.put('.local/share/flatpak/app/org.z.Z/x86_64/stable/active/metadata', 'x')
+        out = self.run_it(Fake())
+        self.assertEqual(out['installed'], [REF])
+        self.assertTrue(os.path.exists(f'{self.store}/app/org.z.Z/x86_64/stable/active/metadata'))
+        self.assertFalse(os.path.exists(f'{self.store}/app/org.x.Y/x86_64/stable/{OLD}'))
+
+    def test_success_without_program_files_is_a_failure(self):
+        out = self.run_it(Fake(empty=True))
+        self.assertEqual((out['installed'], out['failed']), ([], [[REF, flatpaks.FAILED]]))
 
     def test_a_vanished_version_keeps_the_newest_and_says_so(self):
         out = self.run_it(Fake(fail=('update',)))
