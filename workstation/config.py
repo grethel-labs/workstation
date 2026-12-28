@@ -149,6 +149,7 @@ class User:
     desktop: dict | None = None  # the resolved desktop theme block (guest/themes); None keeps the standard look
     vault_unlock: str = 'off'  # 'auto': the password manager opens without typing (see docs/apps.md)
     vault_password: 'SecretRef | None' = None  # openbao: reference of the user's master password (auto only)
+    full_egress: bool = False  # not limited by the workstation's egress.blocked
 
 
 @dataclass(frozen=True)
@@ -283,6 +284,7 @@ class Workstation:
     @property
     def address(self) -> str:
         return self.network.ip.split('/')[0]
+    egress_blocked: list[dict] = field(default_factory=list)  # [{'to': network, 'ports': []}]
 
 
 @dataclass(frozen=True)
@@ -611,7 +613,7 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
     w = f'workstations[{i}]'
     d = _obj(value, w, {'name', 'vmid', 'cores', 'memory_mib', 'disk_gib', 'gpu', 'users', 'browser', 'stream'},
              {'network', 'interfaces', 'screens', 'reserved_cores', 'memory_min_mib', 'session', 'bundles', 'mood', 'desktop', 'usb',
-              'tv', 'ambilight', 'cec', 'console_users', 'follow_console', 'one_desktop', 'apps', 'volumes', 'workspace', 'backup'})
+              'tv', 'ambilight', 'cec', 'console_users', 'follow_console', 'one_desktop', 'apps', 'volumes', 'workspace', 'backup', 'egress'})
     if ('network' in d) == ('interfaces' in d):
         raise ConfigError(f'{w}: set network or interfaces, not both' if 'network' in d else f'{w}: set network or interfaces')
     if 'network' in d:
@@ -632,7 +634,7 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
     users = []
     for j, u in enumerate(_list(d['users'], f'{w}.users', 1, 16)):
         uw = f'{w}.users[{j}]'
-        u = _obj(u, uw, {'name', 'password'}, {'console', 'browser', 'desktop', 'theme', 'animated', 'vault_unlock', 'vault_password'})
+        u = _obj(u, uw, {'name', 'password'}, {'console', 'browser', 'desktop', 'theme', 'animated', 'vault_unlock', 'vault_password', 'full_egress'})
         console = _bool(u.get('console', False), f'{uw}.console')
         browser = _bool(u.get('browser', not console), f'{uw}.browser')
         if ('theme' in u or 'animated' in u) and 'desktop' in u:
@@ -658,8 +660,11 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
                 raise ConfigError(f'{uw}.vault_password: expected an openbao: reference')
         elif 'vault_password' in u:
             raise ConfigError(f'{uw}.vault_password: only with vault_unlock: auto')
+        full = _bool(u.get('full_egress', False), f'{uw}.full_egress')
+        if full and 'egress' not in d:
+            raise ConfigError(f'{uw}.full_egress: only with egress.blocked')
         users.append(User(name, _secret(u['password'], f'{uw}.password'), console, browser,
-                          desktop, unlock, vault_password))
+                          desktop, unlock, vault_password, full))
     if len({u.name for u in users}) != len(users):
         raise ConfigError(f'{w}.users: names must be unique')
     if sum(u.console for u in users) > 1:
@@ -778,7 +783,27 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
         backup_retention=_retention(backup.get('retention', {}), f'{w}.backup.retention'),
         backup_schedule=_schedule(backup['schedule'], f'{w}.backup', 'repository' in backup)
         if 'schedule' in backup else None,
+        egress_blocked=_egress(d['egress'], f'{w}.egress') if 'egress' in d else [],
     )
+
+
+def _egress(value: Any, where: str) -> list[dict]:
+    """Targets the desktop users may not open: addresses or networks, never names, and ports."""
+    d = _obj(value, where, {'blocked'})
+    out = []
+    for i, entry in enumerate(_list(d['blocked'], f'{where}.blocked', 1, 64)):
+        w = f'{where}.blocked[{i}]'
+        e = _obj(entry, w, {'to'}, {'ports'})
+        to = _str(e['to'], f'{w}.to')
+        try:
+            if '%' in to:
+                raise ValueError
+            net = ipaddress.ip_network(to, strict=True)
+        except ValueError:
+            raise ConfigError(f'{w}.to: an IP address or a network like 10.0.0.0/24, not a name') from None
+        ports = [_int(x, f'{w}.ports', 1, 65535) for x in _list(e['ports'], f'{w}.ports', 1, 32)] if 'ports' in e else []
+        out.append({'to': str(net), 'ports': ports})
+    return out
 
 
 def _data_paths(value: Any, where: str) -> list[str]:

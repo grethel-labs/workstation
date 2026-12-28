@@ -17,7 +17,7 @@ Moonlight kiosk. `bin/service` plans and applies all of it from one JSON configu
 [acceptance run](docs/operations/acceptance.md), including what was not tested. First
 release: 0.1.0.
 
-[Remote access (German)](docs/operations/fernzugriff.md) · [Service contract](docs/contract.md) · [Host setup](docs/operations/host-setup.md) · [Acceptance run](docs/operations/acceptance.md) · [Design](docs/superpowers/specs/2026-12-12-gpu-workstation-design.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+[Remote access (German)](docs/operations/fernzugriff.md) · [Service contract](docs/contract.md) · [Closing targets to desktop users](docs/egress.md) · [Host setup](docs/operations/host-setup.md) · [Acceptance run](docs/operations/acceptance.md) · [Design](docs/superpowers/specs/2026-12-12-gpu-workstation-design.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
 ## What it is for
 

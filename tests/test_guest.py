@@ -851,6 +851,41 @@ class ProvisionDryRun(unittest.TestCase):
         lines = [line.strip() for line in nft.splitlines()]
         self.assertEqual(lines[2:4], ['table inet workstation', 'delete table inet workstation'])
 
+    def accounts(self, groups=''):
+        (self.root / 'etc').mkdir(parents=True, exist_ok=True)
+        (self.root / 'etc/passwd').write_text('root:x:0:0::/root:/bin/bash\nwsadmin:x:1000:1000::/home/wsadmin:/bin/bash\n'
+                                              'anna:x:1001:1001::/home/anna:/bin/bash\nben:x:1002:1002::/home/ben:/bin/bash\n'
+                                              'carl:x:1003:1003::/home/carl:/bin/bash\n')
+        (self.root / 'etc/subuid').write_text('wsadmin:100000:65536\nanna:165536:65536\nben:231072:65536\n')
+        (self.root / 'etc/group').write_text(groups)
+
+    BLOCKED = [{'to': '10.0.0.1/32', 'ports': [22, 8006]}, {'to': 'fd00:1::/64', 'ports': []}]
+
+    def test_the_listed_targets_are_closed_to_the_named_people_and_their_containers(self):
+        self.accounts()
+        self.run_provision(document(egress={'blocked': self.BLOCKED, 'users': ['anna', 'ben']}))
+        nft = self.read('/etc/nftables.conf')
+        out = nft[nft.index('chain output'):]
+        who = 'meta skuid { 1001, 1002, 165536-231071, 231072-296607 }'
+        lines = [x.strip() for x in out.splitlines()]
+        self.assertEqual(lines[1:4], ['type filter hook output priority 0; policy accept;',
+                                      'ct state established,related accept', 'oif lo accept'])
+        self.assertIn(f'{who} ip daddr 10.0.0.1/32 meta l4proto {{ tcp, udp }} th dport {{ 22, 8006 }} reject', lines)
+        self.assertIn(f'{who} ip6 daddr fd00:1::/64 reject', lines)
+
+    def test_without_a_list_nothing_going_out_is_limited(self):
+        self.accounts()
+        self.run_provision(document())
+        self.assertNotIn('chain output', self.read('/etc/nftables.conf'))
+        self.assertNotIn('egress', self.run_provision({}, 'health'))
+
+    def test_health_says_when_the_block_is_not_as_applied_and_who_can_lift_it(self):
+        self.accounts('sudo:x:27:wsadmin,ben\ndocker:x:998:carl\n')
+        self.run_provision(document(egress={'blocked': self.BLOCKED, 'users': ['anna', 'ben']}))
+        # a dry run asks nft nothing: what was kept at apply and what is there now differ
+        (self.root / 'etc/workstation/egress.json').write_text(json.dumps({'chain': 'as applied', 'users': ['anna', 'ben']}))
+        self.assertEqual(self.run_provision({}, 'health')['egress'], {'ok': False, 'can_lift': ['ben']})
+
     def test_stream_off_no_sunshine(self):
         doc = document(stream={'enabled': False, 'allowed_networks': []})
         result = self.run_provision(doc)
