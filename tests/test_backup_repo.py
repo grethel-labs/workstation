@@ -57,6 +57,15 @@ class ScheduleConfigTest(unittest.TestCase):
 
 
 class RepositoryConfigTest(unittest.TestCase):
+    def test_a_workstation_with_a_second_card_on_dhcp(self):
+        data = config(repo())
+        data['workstations'][0].pop('network', None)
+        data['workstations'][0]['interfaces'] = [
+            {'name': 'mgmt', 'bridge': 'vmbr0', 'ip': '10.0.0.80/24', 'gateway': '10.0.0.1', 'dns': ['1.1.1.1']},
+            {'name': 'lan', 'bridge': 'vmbr1', 'dhcp': True}]
+        with mock.patch.dict('os.environ', {'WS_REPO_PW': 'pw'}):
+            self.assertIsNone(parse_config(data).workstations[0].interfaces[1].ip)
+
     def parsed(self, *a, **kw):
         return parse_config(config(*a, **kw))
 

@@ -1069,7 +1069,7 @@ def _parse(d: dict, bao: OpenBao | None, path: str) -> Config:
     if reader is not None:
         if any(reader.vmid in (w.vmid, w.holder_vmid) for w in workstations):
             raise ConfigError('backup_reader.vmid: belongs to a workstation or its holder VM')
-        if any(reader.ip.split('/')[0] == i.ip.split('/')[0] for w in workstations for i in w.interfaces):
+        if any(reader.ip.split('/')[0] == i.ip.split('/')[0] for w in workstations for i in w.interfaces if i.ip):
             raise ConfigError('backup_reader.ip: belongs to a workstation')
     macs = [i.mac for w in workstations for i in w.interfaces if i.mac]
     if len(set(macs)) != len(macs):
