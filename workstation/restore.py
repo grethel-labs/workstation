@@ -185,6 +185,13 @@ def run(cfg: Config, pve, ws: Workstation, guest, state: Path, *, what: str, spe
     return {**out, 'safety_point': kept}
 
 
+def undo(pve, ws: Workstation, guest) -> dict:
+    """Swap the last restore of this workstation back; needs neither the reader nor the repository."""
+    if (pve.vm(ws.vmid) or {}).get('status') != 'running':
+        raise RestoreError(f'{ws.name}: the VM must be running')
+    return guest.restore('undo', {})
+
+
 def _restore(cfg, pve, ws, guest, session, password, found, what, spec, beside, stamp) -> dict:
     point = choose(found, spec)
     short = point['id']

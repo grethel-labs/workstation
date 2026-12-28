@@ -226,11 +226,12 @@ def _remove_staging(path: str) -> None:
         os.unlink(path)
 
 
-def undo(journal: str = JOURNAL, rename=os.rename) -> dict:
+def undo(journal: str = JOURNAL, rename=os.rename, sign_out=None) -> dict:
     finish(journal)
     doc = _read(journal)
     if doc.get('state') != 'swapped' or doc.get('beside'):
         raise RestoreError('there is no restore to undo here (a restore beside today\'s version changes nothing)')
+    (sign_out or _sign_out)([e['target'] for e in doc['entries']])
     back = []
     for e in doc['entries']:
         target, aside = e['target'], e['aside']

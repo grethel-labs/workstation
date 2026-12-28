@@ -168,6 +168,8 @@ def status(cfg: Config, pve, host, guest_factory, kiosk_in_scope: bool, state=No
                 entry['backup_snapshot'] = {'lock': st.get('lock'), 'left': left}
         if ws.repository and state is not None and (last := backup.last_run(state, ws.name)):
             entry['last_backup'] = last
+        if ws.repository and state is not None and (last := backup.last_run(state, ws.name, 'restore')):
+            entry['last_restore'] = last
         if st and st.get('status') == 'running':
             try:
                 h = guest_factory(ws).health()
@@ -202,6 +204,11 @@ def health_problems(cfg: Config, st: dict) -> list[str]:
         elif last.get('result') == 'incomplete':
             problems.append(f'{ws.name}: the last backup is incomplete ({last.get("unreadable_count", 0)} files could '
                             f'not be read){since}')
+        restored = e.get('last_restore') or {}
+        if restored.get('result') == 'unfinished':
+            problems.append(f'{ws.name}: the last restore did not finish; run it again, or restore --undo')
+        elif restored.get('result') == 'failed':
+            problems.append(f'{ws.name}: the last restore failed: {restored.get("error")}')
         snap = e.get('backup_snapshot')
         if snap and str(snap['lock']).startswith('snapshot'):
             problems.append(f'{ws.name}: the VM is locked by a backup snapshot; unless a backup is running now, the '

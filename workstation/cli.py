@@ -17,6 +17,7 @@ from .plan import describe, render
 from .proxmox import ProxmoxClient, PveError
 from .reader import ReaderError
 from .snapshot import SnapshotError
+from . import restore as restores
 from .ssh import HostHelper, RemoteError, SshRunner
 
 NAME = 'workstation'
@@ -128,6 +129,12 @@ def main(argv: list[str] | None = None, factories=None) -> int:
     parser.add_argument('--dry-run', action='store_true', help='backup: show what would be backed up and left out')
     parser.add_argument('--create-repository', action='store_true',
                         help='backup: make the repository (and, with OpenBao, its password) if it does not exist')
+    parser.add_argument('--point', default='latest', metavar='WHICH', help='restore: latest, a day (YYYY-MM-DD) or a point id')
+    parser.add_argument('--what', help='restore: all, user:NAME, project:NAME or path:/home/...')
+    parser.add_argument('--beside', action='store_true', help="restore: put it beside today's version, change nothing")
+    parser.add_argument('--undo', action='store_true', help='restore: swap the last restore back')
+    parser.add_argument('--without-safety-point', action='store_true',
+                        help="restore even when no point of today's state can be made (the old folders stay either way)")
     parser.add_argument('--force', action='store_true', help='console: switch even while the holder streams with Moonlight')
     parser.add_argument('--set', metavar='MOOD', help='mood: the mood to show now (an id of guest/moods.json)')
     args = parser.parse_args(argv)
@@ -163,10 +170,19 @@ def main(argv: list[str] | None = None, factories=None) -> int:
         return OK
     create = args.operation == 'backup' and args.create_repository and not args.dry_run
     make = args.operation == 'backup' and not args.dry_run and not create
-    if args.operation in ('restore', 'upgrade'):
+    if args.operation == 'restore':
+        missing = ('--only NAME' if not args.only else
+                   '' if args.undo else
+                   '--what all|user:NAME|project:NAME|path:/...' if not args.what else
+                   '--yes (it replaces what is there; the old folders stay beside). --beside changes nothing' if not (
+                       args.yes or args.beside) else '')
+        if missing:
+            emit({**base, 'result': 'invalid_config', 'error': f'restore needs {missing}'}, args.format)
+            return INVALID
+    if args.operation == 'upgrade':
         emit({**base, 'result': 'not_implemented'}, args.format)
         return NOT_IMPLEMENTED
-    if args.operation == 'points' or create or make:
+    if args.operation == 'points' or create or make or (args.operation == 'restore' and not args.undo):
         cfg = replace(cfg, workstations=[ws for ws in cfg.workstations if ws.repository])
         if not cfg.workstations:
             emit({**base, 'result': 'invalid_config', 'error': 'no workstation has backup.repository'}, args.format)
@@ -239,6 +255,22 @@ def main(argv: list[str] | None = None, factories=None) -> int:
                     out[ws.name] = backups.create_repository(ws, session) if create \
                         else {'points': backups.points(ws, session)}
             emit({**base, 'result': 'applied' if create else 'listed', 'workstations': out}, args.format)
+            return OK
+        if args.operation == 'restore':
+            ws = cfg.workstations[0]
+            if args.undo:
+                done = restores.undo(pve, ws, guest(ws))
+            else:
+                def safety() -> dict:
+                    if host is None:
+                        raise backups.BackupError('backup needs proxmox.host_channel')
+                    made = backups.run(cfg, pve, host, ws, guest(ws), state_dir(cfg), tags=('before-restore',))
+                    if made['result'] != 'complete':
+                        raise backups.BackupError('the point of today is incomplete')
+                    return made
+                done = restores.run(cfg, pve, ws, guest(ws), state_dir(cfg), what=args.what, spec=args.point, safety=safety,
+                                    beside=args.beside, without_safety_point=args.without_safety_point)
+            emit({**base, 'result': 'restored', 'workstation': ws.name, **done}, args.format)
             return OK
         if make:
             if host is None:
@@ -323,7 +355,8 @@ def main(argv: list[str] | None = None, factories=None) -> int:
                                say=lambda m: (notes.append(m), print(m, file=sys.stderr, flush=True)))
             emit({**base, 'result': 'destroyed', 'destroyed': gone, **({'warnings': notes} if notes else {})}, args.format)
             return OK
-    except (PveError, RemoteError, ConfigError, ops.ApplyError, backups.BackupError, ReaderError, SnapshotError) as exc:
+    except (PveError, RemoteError, ConfigError, ops.ApplyError, backups.BackupError, ReaderError, SnapshotError,
+            restores.RestoreError) as exc:
         emit({**base, 'result': 'failed', 'error': str(exc)}, args.format)
         return FAILED
     emit({**base, 'result': 'not_implemented'}, args.format)

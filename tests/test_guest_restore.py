@@ -144,6 +144,12 @@ class SwapTest(Tree):
         self.assertFalse((self.base / 'workspace/c').exists())
         self.assertEqual(self.read(f'workspace/c.before-restore-{STAMP}'), 'back')
 
+    def test_undo_signs_out_whose_home_is_swapped_before_anything_moves(self):
+        self.apply(self.items)
+        seen = []
+        restore.undo(str(self.journal), sign_out=lambda paths: seen.append((paths, self.read('workspace/a/f'))))
+        self.assertEqual(seen, [([f'{self.base}{i}' for i in self.items], 'then')])
+
     def test_undo_without_a_restore_says_so(self):
         with self.assertRaises(restore.RestoreError):
             restore.undo(str(self.journal))

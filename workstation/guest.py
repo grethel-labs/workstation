@@ -145,6 +145,22 @@ class Guest:
         return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', 'mood'],
                                      stdin=json.dumps(doc), timeout=300))
 
+    def restore(self, action: str, request: dict) -> dict:
+        """'apply' copies from the attached transfer disk and swaps, 'undo' swaps back (guest/restore.py)."""
+        self._upload()
+        try:
+            return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/restore.py', action],
+                                         stdin=json.dumps(request), timeout=24 * 3600))
+        except RemoteError as exc:
+            try:
+                detail = _json(exc.stdout).get('error')
+            except RemoteError:
+                detail = None
+            raise RemoteError(detail or str(exc), exc.stdout, exc.returncode) from None
+
+    def transfer_mounted(self) -> bool:
+        return bool(self.runner.run(['sh', '-c', 'grep -s " /run/ws-restore " /proc/mounts || true']).strip())
+
     def stocktake(self, request: dict) -> dict:
         """What a backup would take and leave out (guest/stocktake.py); reads only."""
         self._upload()

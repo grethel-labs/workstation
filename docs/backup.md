@@ -1,8 +1,7 @@
 # Backups
 
 `bin/service backup` makes a backup point of the data disks ([design](superpowers/specs/2026-12-26-storage-and-backup-design.md)).
-**Restoring through the service is not built yet**; until then a point can only be restored by hand with `restic`
-(below), and a workstation that matters should not rely on it alone.
+`bin/service restore` puts a point back ([below](#restore)). No point is removed yet, so the repository only grows.
 
 ## What a backup takes: `backup --dry-run`
 
@@ -175,6 +174,46 @@ callers for one `backup_reader.vmid` at the same moment.
 
 **By hand, without the service:** `restic -r REPOSITORY snapshots`, then
 `restic -r REPOSITORY restore ID --sparse --target DIR`. The files lie below `DIR/ws/`.
+
+**The storage must allow writing and deleting.** `restic` marks a point as complete by rewriting its snapshot file
+(`restic tag`), and it removes its own lock files. A repository that only accepts new files (append-only) does not
+work.
+
+## Restore
+
+```text
+bin/service restore --config PATH --only NAME --what WHAT [--point WHICH] --yes
+bin/service restore --config PATH --only NAME --what WHAT [--point WHICH] --beside
+bin/service restore --config PATH --only NAME --undo
+```
+
+| `--what` | Puts back |
+| --- | --- |
+| `all` | every folder directly in `/home`, `/workspace` and `/library` of the point |
+| `user:NAME` | `/home/NAME` and `/library/NAME` |
+| `project:NAME` | `/workspace/NAME` |
+| `path:/home/NAME/...` | one file or folder below `/home/NAME`, `/workspace` or `/library/NAME` |
+
+`--point` is `latest` (default), a day (`YYYY-MM-DD`, the newest complete point of that day) or a point id from
+`points`. The VM must be running; on a new or emptied machine, run `apply` first.
+
+**What is there now is never overwritten or deleted.** It is renamed to `<name>.before-restore-<time>` beside the
+restored one, and stays until a person deletes it. It needs room on the disk and is part of later backups.
+`--beside` leaves today's version alone and puts the restored one beside it as `<name>.restored-<time>`. `--undo`
+swaps the last restore back; run it again to redo it.
+
+Before anything is replaced, a point of today's state is made (tag `before-restore`; `latest` and a day never pick
+it). Without it nothing is restored, unless `--without-safety-point` is given. A person whose whole home is swapped
+is signed out first.
+
+**The way of the data.** The reader restores the wanted paths onto a new disk in the host's thin pool; that disk is
+then handed to the workstation, which copies from it, checks the number and size of the files against the point,
+gives them to the accounts of the same name, and only then swaps the folders. The workstation never gets the
+password or the repository. The data is in the pool twice for that time; a restore the pool has no room for is
+refused. A restore that stops half-way is named by `health`; running it again, or `--undo`, finishes the swap first.
+
+**Limits.** Hard links between two separately restored folders become two files. What a point left out because it
+can be loaded again (models, games, images) does not come back with it; `not_in_point` in the answer names it.
 
 ## The snapshot a backup reads
 
