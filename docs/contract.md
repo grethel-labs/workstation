@@ -6,7 +6,7 @@
 | Operation | What it does | Exit code |
 | --- | --- | --- |
 | `validate` | checks the configuration ([schema](../config/schema.json) plus the rules in `workstation/config.py`); opens no connection | 0 valid, 2 invalid |
-| `plan` | reads Proxmox and the host, prints the steps `apply` would take and any problem (GPU memory budget, a VM with the configured VMID that is not tagged `workstation`); changes nothing. A difference in the VM's interfaces (`net<i>`, `ipconfig<i>`, `nameserver`) is the step `set_network`, which lists every interface it adds, changes or removes | 0, 1 when blocked |
+| `plan` | reads Proxmox and the host, prints the steps `apply` would take and any problem (GPU memory budget, a VM with the configured VMID that is not tagged `workstation`); changes nothing. A difference in the VM's interfaces (`net<i>`, `ipconfig<i>`, `nameserver`) is the step `set_network`, which lists every interface it adds, changes or removes. A setup step of a running VM also says which sessions it ends, see [below](#what-ends-a-session) | 0, 1 when blocked |
 | `apply` | carries out the plan in order, stops at the first failure; refuses to start when the plan has a problem; safe to repeat | 0, 1 |
 | `status` | VM state, GPU profile, renderer and Vulkan device seen in the guest, browser session URLs and certificate fingerprints, the guest's addresses per interface (`addresses`), Sunshine, kiosk | 0, 1 |
 | `health` | like `status`, and judges it: OpenGL on virgl, Vulkan on Venus (venus profile), every browser session answering TLS, Sunshine running, kiosk showing the configured workstation, the [egress block](egress.md) in place | 0 healthy, 1 unhealthy |
@@ -45,6 +45,21 @@ The guest collects none (`crash_dumps: false`, the default): a dump of a process
 mapped once ran a guest out of memory. After a crash there is then no report in `/var/crash` and no core file,
 so the crash cannot be analysed afterwards; the journal still says which program ended by which signal.
 `crash_dumps: true` turns the guest's crash collector (apport) on again.
+
+## What ends a session
+
+`plan` shows at the setup step of a running VM what `apply` would end: the session at the screen, each
+browser desktop by user, a short drop of browser connections, or nothing. A step that restarts the VM says that it
+ends every session.
+
+To find out, `plan` copies the guest program into the VM and runs its setup there with writing switched off, on a
+read-only system (`systemd-run`, `ProtectSystem=strict`). The guest gets the same document as `apply` sends,
+passwords included, over SSH standard input. Nothing is installed, written or restarted outside the program's own
+folder.
+
+It says "cannot be predicted" when the VM does not answer, a configured volume is not set up yet, or the setup
+would do something the preview does not know. It does not cover package upgrades, or what a person or program in
+the VM does meanwhile.
 
 ## Network changes
 

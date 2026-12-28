@@ -18,6 +18,28 @@ class ApplyError(RuntimeError):
     pass
 
 
+def _console_resolution(cfg: Config, ws: Workstation) -> str:
+    display = cfg.host_display
+    return display.resolution if display is not None and display.workstation == ws.name else '1920x1080'
+
+
+def preview_sessions(cfg: Config, plan: Plan, pve, guest_factory) -> None:
+    """Note at each setup step of a running workstation which sessions it would end, or that it cannot be told."""
+    restarted = {s.target for s in plan.steps if s.detail.get('restart')}  # their steps already say it
+    for step in plan.steps:
+        if (step.kind != 'provision' or step.target in restarted
+                or plan.observed['workstations'].get(step.target) != 'running'):
+            continue
+        ws = cfg.workstation(step.target)
+        try:
+            found = guest_factory(ws).preview(ws, cfg.provisioning, _console_resolution(cfg, ws),
+                                              timezone=host_timezone(cfg, pve))
+        except (RemoteError, PveError, ConfigError, OSError) as exc:
+            found = {'unpredictable': str(exc)[:200]}
+        step.detail.update({k: found[k] for k in ('ends', 'unpredictable') if k in found}
+                           or {'unpredictable': 'the guest gave no answer to this'})
+
+
 def refresh_bookmarks(cfg, ws, guest) -> dict:
     """Fill the dynamic bookmark folders once after provisioning; a failure is reported, not fatal."""
     from .config import chrome_sources
@@ -129,8 +151,7 @@ def _run_step(cfg: Config, step: Step, pve, host, guest_factory, results: dict, 
         ws = cfg.workstation(step.target)
         guest = guest_factory(ws)
         guest.wait_ready()
-        display = cfg.host_display
-        resolution = display.resolution if display is not None and display.workstation == ws.name else '1920x1080'
+        resolution = _console_resolution(cfg, ws)
         r = guest.provision(ws, cfg.provisioning, resolution, timezone=host_timezone(cfg, pve))
         results[ws.name] = {'browser': browser_entries(ws, r.get('kasm', [])), 'sunshine': r.get('sunshine'),
                             'renderer': r.get('renderer'), 'vulkan': r.get('vulkan'),

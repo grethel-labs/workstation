@@ -26,6 +26,7 @@ class World:
     def __init__(self, gtt_free=30000, fail_tls=False):
         self.vms = {}
         self.calls = []
+        self.previews = {}
         self.kiosk = {'active': False, 'address': None, 'connectors': [], 'resolution': None, 'fps': None}
         self.gtt_free = gtt_free
         self.fail_tls = fail_tls
@@ -166,6 +167,12 @@ class World:
             def set_console(self, user, force=False):
                 world.consoles[self.ws.name] = user if not force else user + '!'
                 return {'console': user, 'changed': True}
+
+            def preview(self, ws, prov, console_resolution='1920x1080', timezone=None):
+                out = world.previews.get(ws.name, {'ends': []})
+                if isinstance(out, Exception):
+                    raise out
+                return out
 
             def keep_host_keys(self):
                 world.calls.append(('keep_host_keys', self.ws.name))

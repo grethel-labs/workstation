@@ -116,6 +116,34 @@ class Invalid(ValueError):
     pass
 
 
+class Unpredictable(RuntimeError):
+    """The preview cannot tell what a setup would do."""
+
+
+# A list while previewing (then nothing is written and nothing changed): the units a setup would restart.
+PREVIEW: list[str] | None = None
+
+
+def _previewed(argv: list[str]) -> bool:
+    """True for a command that only reads, which the preview runs too. A command that changes is noted (a
+    restart) or left out; one that is neither listed here ends the preview."""
+    command = argv[4:] if argv[:2] == ['runuser', '-u'] else argv
+    name, rest = command[0], command[1:]
+    if name == 'systemctl' and rest:
+        if rest[0] in ('is-active', 'is-enabled'):
+            return True
+        if rest[0] in ('restart', 'try-restart', 'stop') or (rest[0] == 'disable' and '--now' in rest):
+            PREVIEW.extend(x for x in rest[1:] if not x.startswith('-'))
+            return False
+        if rest[0] in ('enable', 'disable', 'start', 'daemon-reload', 'set-default'):
+            return False
+    if name == 'findmnt':
+        return True
+    if name in ('chown', 'chmod', 'kasmvncpasswd') or command[:2] in (['loginctl', 'enable-linger'], ['openssl', 'req']):
+        return False
+    raise Unpredictable(f'a command the preview does not know: {" ".join(command[:3])}')
+
+
 def p(path: str) -> Path:
     return Path(ROOT + path)
 
@@ -123,6 +151,8 @@ def p(path: str) -> Path:
 def run(argv: list[str], stdin: str | None = None, check: bool = True, user: str | None = None) -> str:
     if user is not None:
         argv = ['runuser', '-u', user, '--'] + argv
+    if PREVIEW is not None and not _previewed(argv):
+        return ''
     if DRYRUN:
         if CMDLOG:
             with open(CMDLOG, 'a') as f:
@@ -140,9 +170,10 @@ def write(path: str, content: str, mode: int = 0o644, owner: str | None = None) 
     if owner is not None:
         return _write_owned(path, content, mode, owner)
     target = p(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
+    if PREVIEW is None:
+        target.parent.mkdir(parents=True, exist_ok=True)
     changed = not target.exists() or target.read_text() != content
-    if changed:
+    if changed and PREVIEW is None:
         tmp = target.with_name(target.name + '.tmp')
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
         with os.fdopen(fd, 'w') as f:
@@ -204,7 +235,9 @@ def _open_parent(path: str, owner: str, create: bool) -> tuple[int | None, str]:
 
 def _write_owned(path: str, content: str, mode: int, owner: str) -> bool:
     """Write a file in a user's home as root without following anything the user may have linked."""
-    fd, name = _open_parent(path, owner, create=True)
+    fd, name = _open_parent(path, owner, create=PREVIEW is None)
+    if fd is None:
+        return True  # preview: not there yet
     try:
         try:
             old = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
@@ -214,6 +247,8 @@ def _write_owned(path: str, content: str, mode: int, owner: str) -> bool:
             changed = True
         except OSError as exc:
             raise RuntimeError(f'refusing to write {path}: it is a symbolic link or unreadable') from exc
+        if PREVIEW is not None:
+            return changed
         if changed:
             tmp = name + '.tmp'
             try:
@@ -275,6 +310,9 @@ def remove_owned(path: str, owner: str, only_if: str | None = None, only_sha256:
             if only_sha256 is not None and hashlib.sha256(text.encode()).hexdigest() != only_sha256:
                 return False
         try:
+            if PREVIEW is not None:
+                os.stat(name, dir_fd=fd, follow_symlinks=False)
+                return True
             os.unlink(name, dir_fd=fd)  # unlink never follows a link
         except FileNotFoundError:
             return False
@@ -1164,11 +1202,16 @@ WantedBy=timers.target
 """
 
 
+def leave_desktops_to_the_timer() -> None:
+    """Before anything is installed: needrestart must not restart the desktops (restarts.py does that)."""
+    import restarts
+    write('/etc/needrestart/conf.d/50-workstation.conf', restarts.NEEDRESTART)
+
+
 def setup_restarts(doc: dict) -> None:
     """Upgrades leave the desktops and the gate running; restarts.py restarts them at a fitting time."""
     install_lib()
     import restarts
-    write('/etc/needrestart/conf.d/50-workstation.conf', restarts.NEEDRESTART)
     write('/etc/workstation/restarts.json', json.dumps({'force_days': doc.get('restart_force_days', 0)}))
     changed = write(RESTARTS_UNIT + '.service', RESTARTS_SERVICE)
     changed |= write(RESTARTS_UNIT + '.timer', RESTARTS_TIMER)
@@ -1527,8 +1570,13 @@ def setup_console(console: dict | None, doc: dict) -> bool:
         elif multi or (console is not None and name == console['name']):
             changed |= setup_console_session(name, doc.get('console_resolution', '1920x1080'), stream)
     if multi:
-        prepare_shared_sunshine(console['name'])
         changed |= write(CONSOLE_USERS, ''.join(f'{n}\n' for n in holders))
+    if PREVIEW is not None:  # what follows sets up helpers; it never decides whether the console restarts
+        if changed:
+            run(['systemctl', 'restart', 'lightdm.service'])
+        return stream
+    if multi:
+        prepare_shared_sunshine(console['name'])
         setup_console_switch(holders, doc['follow_console'])
     elif p(CONSOLE_USERS).exists() and not DRYRUN:
         p(CONSOLE_USERS).unlink()
@@ -2002,7 +2050,9 @@ def setup_client_defaults(quality: str, phone: str = 'controls') -> bool:
 
 def _read_owned(path: str, owner: str) -> str:
     """A file in a user's home, read as root without following anything the user may have linked."""
-    fd, name = _open_parent(path, owner, create=True)
+    fd, name = _open_parent(path, owner, create=PREVIEW is None)
+    if fd is None:
+        return ''
     try:
         with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)) as f:
             return f.read(1 << 16)
@@ -2029,7 +2079,8 @@ def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = F
     # asks about each one and may save a profile that later switches the first screen off.
     shared |= write('/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/displays.xml', DISPLAYS_XML)
     quality = doc['browser']['quality']
-    setup_client_defaults(quality, doc['browser'].get('phone', 'controls'))  # read per request: no restart needed
+    if PREVIEW is None:
+        setup_client_defaults(quality, doc['browser'].get('phone', 'controls'))  # read per request: no restart needed
     httpd = f'server:\n  http:\n    httpd_directory: {KASM_WWW_COPY}\n' if quality != 'off' and p(KASM_WWW).is_dir() else ''
     run(['systemctl', 'daemon-reload'])
     write('/usr/local/bin/ws-keys', (Path(__file__).resolve().parent / 'ws-keys').read_text(), 0o755)
@@ -2079,7 +2130,7 @@ def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = F
     for env in sorted(p('/etc/workstation/kasm').glob('*.env')) if p('/etc/workstation/kasm').exists() else []:
         if env.stem not in keep:
             run(['systemctl', 'disable', '--now', f'workstation-kasm@{env.stem}.service'], check=False)
-            if not DRYRUN:
+            if not DRYRUN and PREVIEW is None:
                 env.unlink()
     return sessions
 
@@ -2092,6 +2143,8 @@ def setup_gate(doc: dict, sessions: list[dict], cert: str, tls_changed: bool = F
     if not sign_in or not sessions:
         if p(unit).exists():
             run(['systemctl', 'disable', '--now', 'workstation-gate.service'], check=False)
+            if PREVIEW is not None:
+                return
             p(unit).unlink()
             p(GATE_CONF).unlink(missing_ok=True)
         return
@@ -2257,6 +2310,7 @@ def keep_library(doc: dict) -> bool:
 def apply(doc: dict) -> dict:
     users = doc['users']
     console = current_console(users, doc)
+    leave_desktops_to_the_timer()
     install_packages(doc)
     set_timezone(doc.get('timezone'))
     kept = keep_library(doc)
@@ -2292,6 +2346,29 @@ def apply(doc: dict) -> dict:
             **({'library_note': 'the library volume is no longer configured but its disk is still attached: it stays '
                                 'in use as before (docs/volumes.md)'} if kept else {}),
             **({'workspace': workspace} if doc.get('workspace') else {}), **gpu_report()}
+
+
+def preview(doc: dict) -> dict:
+    """What `apply` with this document would end: the console's session, browser desktops, the gate. Runs the
+    same setup code and writes nothing; whatever it cannot tell is said instead of guessed."""
+    global PREVIEW
+    PREVIEW = []
+    try:
+        for name in doc.get('volumes') or []:
+            mount = vollib.VOLUMES[name][2]
+            if not p(f'/etc/workstation/volumes/{name}').exists() or not (DRYRUN or run(['findmnt', '-n', '--task', '1', '-M', mount], check=False).strip()):
+                raise Unpredictable(f'the {name} volume is not set up yet')
+        users = doc['users']
+        cert, tls_changed = setup_tls(doc)
+        setup_console(current_console(users, doc), doc)
+        setup_gate(doc, setup_browser(users, doc, cert, tls_changed), cert, tls_changed)
+        ends = [u for u in dict.fromkeys(PREVIEW)
+                if u in ('lightdm.service', 'workstation-gate.service') or u.startswith('workstation-kasm@')]
+        return {'ends': ends}
+    except Exception as exc:  # noqa: BLE001 - whatever stops it, the answer is "cannot tell"
+        return {'unpredictable': str(exc)[:200]}
+    finally:
+        PREVIEW = None
 
 
 def tcp_answers(port: int) -> bool:
@@ -2680,6 +2757,8 @@ def main(argv: list[str]) -> int:
             result = health()
         elif cmd == 'busy' and len(argv) == 2:
             result = busy()
+        elif cmd == 'preview':
+            result = preview(validate(json.loads(sys.stdin.read())))
         elif cmd == 'keep-host-keys':
             keep_host_keys()
             result = {}

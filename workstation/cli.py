@@ -288,6 +288,7 @@ def main(argv: list[str] | None = None, factories=None) -> int:
         pve, host, guest = (factories or default_factories)(cfg)
         if args.operation == 'plan':
             plan = ops.plan_for(cfg, pve, host, kiosk_in_scope)
+            ops.preview_sessions(cfg, plan, pve, guest)
             data = json.loads(render(plan, 'json'))
             steps = [{**s, 'text': describe(st)} for s, st in zip(data['steps'], plan.steps)]
             emit({**base, 'result': 'planned' if not plan.problems else 'blocked', 'steps': steps,

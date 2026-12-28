@@ -94,6 +94,10 @@ def _json(out: str) -> dict:
         raise RemoteError(f'guest answer is not JSON: {out[-200:]}') from None
 
 
+READ_ONLY = ['systemd-run', '--wait', '--pipe', '--quiet', '--collect',
+             '-p', 'ProtectSystem=strict', '-p', 'ProtectHome=read-only']
+
+
 class Guest:
     def __init__(self, runner: SshRunner) -> None:
         self.runner = runner
@@ -143,6 +147,13 @@ class Guest:
                 detail = None
             raise RemoteError(f'{ws.name}: provisioning failed: {detail or exc}') from None
         return _json(out)
+
+    def preview(self, ws: Workstation, prov: Provisioning, console_resolution: str = '1920x1080',
+                timezone: str | None = None) -> dict:
+        """What a setup would end in the running guest; only this program is copied there. It runs with the
+        system read-only, so whatever it would write fails instead and the answer is "cannot tell"."""
+        doc = json.dumps(guest_document(ws, prov, console_resolution, timezone))
+        return self._plain(['preview'], stdin=doc, timeout=300, under=READ_ONLY)
 
     def set_mood(self, doc: dict) -> dict:
         """Change the mood now; the guest applies it to running sessions (needs a provisioned guest)."""
@@ -196,12 +207,13 @@ class Guest:
     def health(self) -> dict:
         return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', 'health'], timeout=120))
 
-    def _plain(self, args: list[str], stdin: str | None = None, timeout: float = 150) -> dict:
+    def _plain(self, args: list[str], stdin: str | None = None, timeout: float = 150,
+               under: list[str] | None = None) -> dict:
         """Run a guest command; a failure raises with the guest's own sentence (its JSON error), not ssh noise."""
         self._upload()  # the guest may hold an older program than this command needs
         try:
-            return _json(self.runner.run(['sudo', 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py', *args],
-                                         stdin=stdin, timeout=timeout))
+            return _json(self.runner.run(['sudo', *(under or []), 'python3', '-B', f'{REMOTE_DIR}/guest/provision.py',
+                                          *args], stdin=stdin, timeout=timeout))
         except RemoteError as exc:
             try:
                 detail = _json(exc.stdout).get('error')
