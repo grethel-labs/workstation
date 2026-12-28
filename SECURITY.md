@@ -30,6 +30,14 @@ credentials in an issue.
   removes that header from the request first, so a client cannot bring its own. The
   sessions then listen on 127.0.0.1 only and ask for no password of their own. So it does
   not matter where a request comes from: without a valid sign-in there is no desktop.
+- The private key of that certificate (`/etc/workstation/tls/key.pem`) belongs to the group
+  `caddy` when a gate serves it, so no desktop user can read it; the sessions behind the gate
+  get a local certificate of their own. Without `browser.sign_in` each session serves the
+  certificate itself, as its own user, so the desktop users can read the key.
+- A key that was once readable stays the same when `apply` changes its group. To replace it,
+  as a step of its own: delete `key.pem` and `cert.pem` in `/etc/workstation/tls` in the
+  guest and run `apply` (with `tls_cert` and `tls_key`, change them in the configuration).
+  The fingerprint changes: whatever has pinned the certificate must be told the new one.
 - The guest firewall (nftables) drops incoming traffic except SSH from the provisioning
   network and the browser and streaming ports from the networks you configure
   (`browser.allowed_networks`, `stream.allowed_networks`). Sunshine's web interface port

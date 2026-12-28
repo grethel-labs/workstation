@@ -1405,9 +1405,29 @@ def setup_tls(doc: dict) -> tuple[str, bool]:
              f'/CN=workstation {doc["address"]}', '-addext', f'subjectAltName=IP:{doc["address"]}',
              '-keyout', key, '-out', cert])
         changed = True
+    # Behind a sign-in only the gate serves this certificate, and no desktop user may read its key: they
+    # are all in ssl-cert. Without a gate the sessions serve it themselves, each as its own person.
+    gated = bool(b.get('sign_in'))
+    run(['chown', 'root:caddy' if gated else 'root:ssl-cert', key])
+    run(['chmod', '0640', key])
+    if gated:
+        changed |= setup_session_tls()
+    return cert, changed
+
+
+def setup_session_tls() -> bool:
+    """A certificate for the sessions behind the gate: they listen inside the guest only and speak plain
+    HTTP, but KasmVNC wants a readable certificate in its configuration."""
+    cert, key = f'{TLS_DIR}/local.pem', f'{TLS_DIR}/local-key.pem'
+    changed = False
+    if not p(cert).exists():
+        p(TLS_DIR).mkdir(parents=True, exist_ok=True)
+        run(['openssl', 'req', '-x509', '-newkey', 'rsa:3072', '-nodes', '-days', '3650', '-subj',
+             '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', key, '-out', cert])
+        changed = True
     run(['chown', 'root:ssl-cert', key])
     run(['chmod', '0640', key])
-    return cert, changed
+    return changed
 
 
 def fingerprint(cert_path: str) -> str | None:
@@ -1973,7 +1993,8 @@ def setup_browser(users: list[dict], doc: dict, cert: str, tls_changed: bool = F
         w, h = doc.get('console_resolution', '1920x1080').split('x')
         desktop = KASM_MIRROR_DESKTOP.format(w=w, h=h) if u.get('mirror') else KASM_DESKTOP
         changed |= write(f'{vnc}/kasmvnc.yaml', KASM_YAML.format(
-            port=port, cert=cert, key=f'{TLS_DIR}/key.pem', desktop=desktop,
+            port=port, cert=f'{TLS_DIR}/local.pem' if gated else cert,
+            key=f'{TLS_DIR}/local-key.pem' if gated else f'{TLS_DIR}/key.pem', desktop=desktop,
             interface='  interface: 127.0.0.1\n' if gated else '', ssl='false' if gated else 'true',
             httpd=httpd), 0o644, owner=name)
         changed |= write(f'{vnc}/xstartup', MIRROR_XSTARTUP if u.get('mirror') else XSTARTUP, 0o755, owner=name)
@@ -2401,7 +2422,6 @@ Wants=network-online.target
 [Service]
 User=caddy
 Group=caddy
-SupplementaryGroups=ssl-cert
 ExecStart=/usr/bin/caddy run --config /etc/workstation/gate/Caddyfile --adapter caddyfile
 Restart=always
 RestartSec=5
