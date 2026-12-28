@@ -120,6 +120,28 @@ class Caches(Tree):
         self.assertEqual(sorted(left), ['.cache/a', '.local/share/PrismLauncher/logs/latest.log',
                                         '.var/app/org.x.Y/cache/b', 'proj/target/CACHEDIR.TAG', 'proj/target/d'])
 
+    def test_in_a_model_folder_only_what_the_source_knows_is_left_out(self):
+        hub = '.cache/huggingface/hub'
+        mine = [f'{hub}/models--org--net/snapshots/{"a" * 40}/my-finetune.bin',  # put there by hand, no blob
+                f'{hub}/models--org--net/notes', f'{hub}/datasets--org--set/train.csv', f'{hub}/spaces--o--s/app.py',
+                f'{hub}/blobs/ab/abcdef', '.cache/whisper/mine', '.cache/torch/hub/checkpoints/mine',
+                '.cache/lm-studio/models/me/net/file', '.cache/app/models/own']
+        for rel in mine:
+            self.put(rel)
+        self.assertEqual(self.reasons(self.scan()), {})
+
+    def test_model_weights_are_no_cache_wherever_they_lie(self):
+        names = [f'.cache/app/out{x}' for x in ('.gguf', '.safetensors', '.pt', '.pth', '.ckpt', '.onnx', '.GGUF')]
+        for rel in [*names, '.var/app/org.x.Y/cache/own.gguf']:
+            self.put(rel)
+        self.assertEqual(self.reasons(self.scan()), {})
+
+    def test_the_rest_of_a_model_cache_stays_a_cache(self):
+        for rel in ('.cache/huggingface/xet/chunk', '.cache/huggingface/token.lock', '.cache/thumbs/t.png', '.cache/modelsx/a'):
+            self.put(rel)
+        self.assertEqual(set(self.reasons(self.scan()).values()), {'cache'})
+        self.assertEqual(len(self.reasons(self.scan())), 4)
+
     def test_a_large_file_in_a_cache_needs_a_proof(self):
         path = self.put('.cache/big')
         os.truncate(path, stocktake.CACHE_PROOF_OVER + 1)
