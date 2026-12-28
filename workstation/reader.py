@@ -1,0 +1,174 @@
+"""The reader VM: the only machine that holds the repository's password and reaches the repository.
+
+It is one VM of a fixed VMID. Its system disk is made from the cloud image for every run and deleted after it;
+a small cache disk (no secrets) stays with the stopped VM. Before anything secret arrives, its firewall closes
+everything except the repository, name resolution and SSH from the caller."""
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import ipaddress
+import json
+import secrets
+import urllib.parse
+from pathlib import Path
+
+from . import tools
+from .config import Config, Repository
+from .guest import Guest
+from .ssh import RemoteError, SshRunner
+
+TAG = 'ws-reader'
+CACHE_SERIAL = 'ws-cache'
+SCRIPT = Path(__file__).resolve().parents[1] / 'reader' / 'run.py'
+INSTALL = '/usr/local/lib/ws-reader/run.py'
+SYSTEM_GIB, CACHE_GIB, MEMORY_MIB, CORES = 8, 8, 2048, 2
+
+
+class ReaderError(RuntimeError):
+    """The reader VM cannot be used."""
+
+
+def nft_rules(targets: list[tuple[str, int]], dns: list[str], ssh_from: str) -> str:
+    def family(address: str) -> str:
+        return 'ip6' if ipaddress.ip_network(address, strict=False).version == 6 else 'ip'
+
+    out = [f'{family(a)} daddr {a} tcp dport {port} accept' for a, port in targets]
+    out += [f'{family(a)} daddr {a} {proto} dport 53 accept' for a in dns for proto in ('udp', 'tcp')]
+    lines = ['flush ruleset', 'table inet ws_reader {',
+             '  chain input {', '    type filter hook input priority 0; policy drop;',
+             '    iif lo accept', '    ct state established,related accept',
+             f'    {family(ssh_from)} saddr {ssh_from} tcp dport 22 accept', '  }',
+             '  chain output {', '    type filter hook output priority 0; policy drop;',
+             '    oif lo accept', '    ct state established,related accept',
+             *(f'    {x}' for x in out), '  }',
+             '  chain forward {', '    type filter hook forward priority 0; policy drop;', '  }', '}']
+    return '\n'.join(lines) + '\n'
+
+
+class Session:
+    def __init__(self, runner, repository: Repository) -> None:
+        self.runner = runner
+        self.repository = repository
+
+    def restic(self, args: list[str], password: str, timeout: float = 1800) -> dict:
+        """One restic call: {'code', 'stdout', 'stderr'}. Everything secret goes on stdin."""
+        r = self.repository
+        env = {'RESTIC_REPOSITORY': r.url, 'RESTIC_PASSWORD': password, 'RESTIC_CACHE_DIR': '/cache',
+               **{k: v.resolve() for k, v in r.env.items()}}
+        files, options = {}, []
+        if r.kind == 'sftp':
+            files = {'ssh_key': r.ssh_key.resolve(), 'known_hosts': r.known_host}
+            options = ['-o', 'sftp.args=-i {dir}/ssh_key -o UserKnownHostsFile={dir}/known_hosts '
+                             '-o StrictHostKeyChecking=yes -o BatchMode=yes -o IdentitiesOnly=yes']
+        if r.kind == 'rclone':
+            files = {'rclone.conf': r.rclone_config.resolve()}
+            env['RCLONE_CONFIG'] = '{dir}/rclone.conf'
+        out = self.runner.run(['sudo', 'python3', '-B', INSTALL],
+                              stdin=json.dumps({'env': env, 'files': files, 'args': [*options, *args]}), timeout=timeout)
+        try:
+            return json.loads(out.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise RemoteError('reader: the answer is not JSON') from None
+
+
+def _drop_system(pve, vmid: int) -> None:
+    conf = pve.vm_config(vmid)
+    if 'scsi0' not in conf:
+        return
+    volume = conf['scsi0'].split(',')[0]
+    pve.set_config(vmid, delete='scsi0')
+    for key, value in pve.vm_config(vmid).items():
+        if key.startswith('unused') and value.split(',')[0] == volume:
+            pve.set_config(vmid, delete=key)
+
+
+def _prepare_vm(cfg: Config, pve) -> str:
+    """A stopped reader VM with a fresh system disk from the cloud image; returns the mark written into it."""
+    r, d = cfg.backup_reader, cfg.defaults
+    status = pve.vm(r.vmid)
+    if status is not None:
+        tags = pve.vm_config(r.vmid).get('tags', '').replace(';', ',').split(',')
+        if TAG not in tags:
+            raise ReaderError(f'VM {r.vmid} (backup_reader.vmid) is not a backup reader (tag {TAG}); not touched')
+        if status.get('status') == 'running':  # we hold the lock, so this is what a killed run left
+            pve.shutdown(r.vmid)
+        _drop_system(pve, r.vmid)
+    net = f'virtio,bridge={r.bridge}' + (f',tag={r.vlan}' if r.vlan else '')
+    system = f'{d.storage}:0,import-from={d.image}'
+    mark = f'ws-reader-{secrets.token_hex(16)}'  # only the VM Proxmox makes now learns it
+    settings = {'memory': MEMORY_MIB, 'cores': CORES, 'cpu': 'host', 'ostype': 'l26', 'scsihw': 'virtio-scsi-pci',
+                'net0': net, 'ipconfig0': f'ip={r.ip},gw={r.gateway}', 'nameserver': ' '.join(r.dns),
+                'ciuser': 'wsadmin', 'sshkeys': urllib.parse.quote(f'{cfg.provisioning.ssh_public_key.strip()} {mark}', safe=''),
+                'ciupgrade': 0, 'serial0': 'socket', 'onboot': 0, 'tags': TAG}
+    if status is None:
+        pve.create(vmid=r.vmid, name=TAG, scsi0=system, scsi1=f'{d.storage}:{CACHE_GIB},serial=ws-cache',
+                   ide2=f'{d.storage}:cloudinit', boot='order=scsi0', **settings)
+    else:
+        pve.set_config(r.vmid, **settings, scsi0=system, boot='order=scsi0')
+    pve.resize_disk(r.vmid, 'scsi0', SYSTEM_GIB)
+    return mark
+
+
+def _prepare_guest(cfg: Config, repository: Repository, runner, programs: dict[str, Path]) -> None:
+    targets = []
+    for host, port in repository.targets:
+        if '/' in host:
+            targets.append((host, port))
+            continue
+        found = runner.run(['getent', 'ahosts', host], timeout=60)
+        addresses = sorted({line.split()[0] for line in found.splitlines() if line.split()})
+        if not addresses:
+            raise ReaderError(f'the reader cannot resolve {host}')
+        targets += [(a, port) for a in addresses]
+        if host not in addresses:  # pin the name to what the firewall lets through
+            runner.run(['sudo', 'tee', '-a', '/etc/hosts'], stdin=''.join(f'{a} {host}\n' for a in addresses))
+    runner.run(['sudo', 'nft', '-f', '-'], stdin=nft_rules(targets, cfg.backup_reader.dns,
+                                                           cfg.provisioning.source_network))
+    for name, path in programs.items():
+        runner.copy(path, f'/tmp/{name}', timeout=900)
+        runner.run(['sudo', 'install', '-m', '0755', f'/tmp/{name}', f'/usr/local/bin/{name}'])
+    runner.copy(SCRIPT, '/tmp/run.py')
+    runner.run(['sudo', 'install', '-D', '-m', '0644', '/tmp/run.py', INSTALL])
+    disks = json.loads(runner.run(['lsblk', '-J', '-d', '-o', 'PATH,SERIAL']) or '{}').get('blockdevices', [])
+    device = next((d['path'] for d in disks if d.get('serial') == CACHE_SERIAL), None)
+    if device is None:
+        raise ReaderError(f'the reader has no disk with serial {CACHE_SERIAL}; remove VM {cfg.backup_reader.vmid} and run again')
+    try:
+        runner.run(['sudo', 'blkid', device])
+    except RemoteError:  # a new cache disk
+        runner.run(['sudo', 'mkfs.ext4', '-q', '-L', CACHE_SERIAL, device])
+    runner.run(['sudo', 'mount', '-m', '-o', 'nosuid,nodev,noexec', device, '/cache'])
+
+
+@contextlib.contextmanager
+def session(cfg: Config, pve, repository: Repository, runner, state: Path, tools_fetch=tools.fetch):
+    """A sealed reader VM for one repository; its system disk is deleted afterwards, whatever happens."""
+    state.mkdir(parents=True, exist_ok=True)
+    with open(state / 'reader.lock', 'w') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ReaderError('another run is using the reader VM') from None
+        names = ['restic', 'rclone'] if repository.kind == 'rclone' else ['restic']
+        programs = tools_fetch(names, state / 'tools')
+        mark = _prepare_vm(cfg, pve)
+        vmid = cfg.backup_reader.vmid
+        try:
+            pve.start(vmid)
+            runner.forget_host_key()
+            Guest(runner).wait_ready()
+            # The host key was trusted on first use, and another machine could have taken the address. It cannot
+            # know the mark, and it cannot log in to the real reader to ask for it.
+            if mark not in runner.run(['cat', '.ssh/authorized_keys'], timeout=60):
+                raise ReaderError(f'{cfg.backup_reader.ip}: this is not the reader VM that was just made; nothing was sent')
+            _prepare_guest(cfg, repository, runner, programs)
+            yield Session(runner, repository)
+        finally:
+            if (pve.vm(vmid) or {}).get('status') == 'running':
+                pve.shutdown(vmid)
+            _drop_system(pve, vmid)
+
+
+def runner_for(cfg: Config, state: Path) -> SshRunner:
+    return SshRunner(cfg.backup_reader.ip.split('/')[0], 'wsadmin', cfg.provisioning.ssh_key, None, state)

@@ -11,14 +11,16 @@ from pathlib import Path
 from dataclasses import replace
 
 from . import apply as ops
+from . import backup as backups
 from .config import USER_RE, ConfigError, load_config
 from .plan import describe, render
 from .proxmox import ProxmoxClient, PveError
+from .reader import ReaderError
 from .ssh import HostHelper, RemoteError, SshRunner
 
 NAME = 'workstation'
 CLIENT_NAME_RE = re.compile(r'[A-Za-z0-9 ._-]{1,40}')
-OPERATIONS = ('validate', 'plan', 'apply', 'status', 'health', 'mood', 'console', 'moonlight', 'bookmarks', 'vault-password', 'backup', 'restore', 'upgrade', 'destroy')
+OPERATIONS = ('validate', 'plan', 'apply', 'status', 'health', 'mood', 'console', 'moonlight', 'bookmarks', 'vault-password', 'backup', 'points', 'restore', 'upgrade', 'destroy')
 OK, FAILED, INVALID, NOT_IMPLEMENTED, UNSUPPORTED = 0, 1, 2, 3, 4
 
 
@@ -123,6 +125,8 @@ def main(argv: list[str] | None = None, factories=None) -> int:
                         help='destroy: also delete the data volumes (otherwise they are kept with a holder VM)')
     parser.add_argument('--user', metavar='NAME', help='vault-password: the user whose master password is shown')
     parser.add_argument('--dry-run', action='store_true', help='backup: show what would be backed up and left out')
+    parser.add_argument('--create-repository', action='store_true',
+                        help='backup: make the repository (and, with OpenBao, its password) if it does not exist')
     parser.add_argument('--force', action='store_true', help='console: switch even while the holder streams with Moonlight')
     parser.add_argument('--set', metavar='MOOD', help='mood: the mood to show now (an id of guest/moods.json)')
     args = parser.parse_args(argv)
@@ -156,9 +160,15 @@ def main(argv: list[str] | None = None, factories=None) -> int:
         print(('Made just now. ' if created else '') + 'This is the master password of the password manager: set it at the '
               'first single sign-on login, then keep it only in OpenBao.', file=sys.stderr)
         return OK
-    if args.operation in ('restore', 'upgrade') or (args.operation == 'backup' and not args.dry_run):
+    create = args.operation == 'backup' and args.create_repository and not args.dry_run
+    if args.operation in ('restore', 'upgrade') or (args.operation == 'backup' and not args.dry_run and not create):
         emit({**base, 'result': 'not_implemented'}, args.format)
         return NOT_IMPLEMENTED
+    if args.operation == 'points' or create:
+        cfg = replace(cfg, workstations=[ws for ws in cfg.workstations if ws.repository])
+        if not cfg.workstations:
+            emit({**base, 'result': 'invalid_config', 'error': 'no workstation has backup.repository'}, args.format)
+            return INVALID
     if args.operation == 'mood':
         from .config import palette
         if args.set not in palette()['moods']:
@@ -220,6 +230,14 @@ def main(argv: list[str] | None = None, factories=None) -> int:
             problems = ops.health_problems(cfg, st)
             emit({**base, 'result': 'healthy' if not problems else 'unhealthy', 'problems': problems, **st}, args.format)
             return OK if not problems else FAILED
+        if args.operation == 'points' or create:
+            out = {}
+            for ws in cfg.workstations:
+                with backups.open_sessions(cfg, pve, ws, state_dir(cfg)) as session:
+                    out[ws.name] = backups.create_repository(ws, session) if create \
+                        else {'points': backups.points(ws, session)}
+            emit({**base, 'result': 'applied' if create else 'listed', 'workstations': out}, args.format)
+            return OK
         if args.operation == 'backup':
             from .guest import stocktake_request
             out, failed = {}, []
@@ -287,7 +305,7 @@ def main(argv: list[str] | None = None, factories=None) -> int:
                                say=lambda m: (notes.append(m), print(m, file=sys.stderr, flush=True)))
             emit({**base, 'result': 'destroyed', 'destroyed': gone, **({'warnings': notes} if notes else {})}, args.format)
             return OK
-    except (PveError, RemoteError, ConfigError, ops.ApplyError) as exc:
+    except (PveError, RemoteError, ConfigError, ops.ApplyError, backups.BackupError, ReaderError) as exc:
         emit({**base, 'result': 'failed', 'error': str(exc)}, args.format)
         return FAILED
     emit({**base, 'result': 'not_implemented'}, args.format)

@@ -73,3 +73,58 @@ anybody's folders. Interrupting the command stops the run in the workstation too
 
 The output names files and folders only where the person chose them (`backup.exclude`) or a folder above 5 GiB
 is not recognised; otherwise it gives sums.
+
+## The repository
+
+**No backup is written yet.** A repository can be configured, created and listed; `backup` without `--dry-run`
+and `restore` are not built.
+
+```text
+bin/service backup --create-repository --config PATH [--only NAME]
+bin/service points --config PATH [--only NAME] [--format json]
+```
+
+```json
+"backup_reader": {"vmid": 9700, "bridge": "vmbr0", "ip": "192.0.2.90/24", "gateway": "192.0.2.1", "dns": ["192.0.2.53"]},
+"workstations": [{
+  "backup": {"repository": {
+    "url": "sftp:backup@backup.example:/srv/restic/ws",
+    "ssh_key": {"ref": "file:/etc/workstation/backup_key"},
+    "known_host": "backup.example ssh-ed25519 AAAA...",
+    "password": {"ref": "file:/etc/workstation/backup_password"}
+  }}
+}]
+```
+
+It is a [restic](https://restic.net) repository, reached as one of:
+
+| `url` | Also needed | May connect to |
+| --- | --- | --- |
+| `sftp:user@host:/path`, `sftp://user@host:port//path` | `ssh_key`, `known_host` (the server's host key line) | that host and port |
+| `rest:https://host[:port]/path` | `env` with `RESTIC_REST_USERNAME`, `RESTIC_REST_PASSWORD`, if the server asks | that host and port |
+| `s3:https://host[:port]/bucket/path` | `env` with `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | that host and port |
+| `rclone:remote:path` | `rclone_config`, `allow` | only what `allow` names, such as `0.0.0.0/0:443` |
+
+`allow` adds targets for any kind. Every secret is a reference (`openbao:`, `file:`, `env:`), never text in the
+configuration, and no password may be part of the address.
+
+**The password.** Without `password`, it is `openbao:opstend/apps/workstation/<name>/backup#password` (needs
+the `openbao` section). `--create-repository` makes a new one only when none is kept there **and** the address
+holds no repository, stores it before the repository is made (needs `openbao.writer`), and never overwrites one.
+With `file:` or `env:` you make the password yourself. **Keep a copy of it away from this machine: without it,
+every backup is lost.** Workstations that share a repository need the same `password` reference.
+
+**The reader VM** is the only machine that holds the password and reaches the repository; the workstation never
+does. It is the VM `backup_reader.vmid`, tagged `ws-reader` (another VM at that number is never touched). Every
+run makes its system disk anew from `defaults.image` and deletes it afterwards. A small cache disk without
+secrets stays with the stopped VM. Its firewall drops everything except SSH from `provisioning.source_network`,
+name resolution at `dns`, and the repository; it forwards nothing. Before anything is sent to it, the caller
+checks that the machine at that address is the VM it just made (a mark in its `authorized_keys`), so a
+workstation on the same network cannot pose as the reader. The caller loads `restic` (and `rclone` when
+needed) in a fixed release, checks its SHA-256 and copies it in. The secrets go in on standard input and are in
+restic's environment and in memory only for that call. Whoever is root on the Proxmox host can read the memory
+of this VM, as of every VM.
+
+A server with a certificate of its own authority (`rest:`, `s3:`, WebDAV through `rclone:`) cannot be used yet:
+the certificate must be one the reader's system trusts. A token that `rclone` renews during a run is not written
+back to `rclone_config`.

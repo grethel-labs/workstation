@@ -158,6 +158,9 @@ class ProxmoxClient:
         self._task(self.post(f'/nodes/{self.cfg.node}/qemu', **params))
         self._task(self.put(f'{self._vm(ws.vmid)}/resize', disk='scsi0', size=f'{ws.disk_gib}G'))
 
+    def create(self, **params: Any) -> None:
+        self._task(self.post(f'/nodes/{self.cfg.node}/qemu', **params))
+
     def set_config(self, vmid: int, **options: Any) -> None:
         self._task(self.post(f'{self._vm(vmid)}/config', **options))
 

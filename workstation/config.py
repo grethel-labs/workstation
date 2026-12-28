@@ -262,6 +262,7 @@ class Workstation:
     backup_exclude: list[str] = field(default_factory=list)  # paths a person chose to leave out of backups
     backup_always: list[str] = field(default_factory=list)  # paths that are backed up whatever the rules say
     workspace: Workspace | None = None
+    repository: 'Repository | None' = None  # where backups of this workstation go
 
     @property
     def holder_vmid(self) -> int:
@@ -276,6 +277,30 @@ class Workstation:
     @property
     def address(self) -> str:
         return self.network.ip.split('/')[0]
+
+
+@dataclass(frozen=True)
+class Repository:
+    """A restic repository and what it takes to reach it; every secret is a reference."""
+    kind: str  # sftp, rest, s3 or rclone
+    url: str
+    password: SecretRef
+    env: dict[str, SecretRef]
+    ssh_key: SecretRef | None
+    known_host: str | None
+    rclone_config: SecretRef | None
+    targets: list[tuple[str, int]]  # (host or network, port): all the reader VM may connect to
+
+
+@dataclass(frozen=True)
+class BackupReader:
+    """The short-lived VM that talks to the repository."""
+    vmid: int
+    bridge: str
+    ip: str
+    gateway: str
+    dns: list[str]
+    vlan: int | None = None
 
 
 @dataclass(frozen=True)
@@ -333,6 +358,7 @@ class Config:
     openbao: OpenBao | None = None
     bookmark_sources: dict[str, BookmarkSource] = field(default_factory=dict)
     path: str = field(default='', compare=False)
+    backup_reader: BackupReader | None = None
 
     def workstation(self, name: str) -> Workstation:
         for ws in self.workstations:
@@ -710,7 +736,7 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
     if 'library' in volumes and 'shared' in {u.name for u in users}:
         raise ConfigError(f'{w}.users: the name shared is the shared folder of the library volume')
     apps = [_app_secrets(a, f'{w}.apps') for a in apps]
-    backup = _obj(d.get('backup', {}), f'{w}.backup', set(), {'exclude', 'always'})
+    backup = _obj(d.get('backup', {}), f'{w}.backup', set(), {'exclude', 'always', 'repository'})
     return Workstation(
         name=_str(d['name'], f'{w}.name', NAME_RE),
         vmid=_int(d['vmid'], f'{w}.vmid', 100, 999999999 - HOLDER_OFFSET),
@@ -741,6 +767,7 @@ def _workstation(value: Any, i: int, bridge: str | None = None, source_network: 
         workspace=workspace,
         backup_exclude=_data_paths(backup.get('exclude', []), f'{w}.backup.exclude'),
         backup_always=_data_paths(backup.get('always', []), f'{w}.backup.always'),
+        repository=_repository(backup['repository'], f'{w}.backup.repository', d['name']) if 'repository' in backup else None,
     )
 
 
@@ -753,6 +780,78 @@ def _data_paths(value: Any, where: str) -> list[str]:
                 or not path.isprintable() or any(x in ('', '.', '..') for x in parts[2:])):
             raise ConfigError(f'{where}[{i}]: a full path below /home, /workspace or /library')
     return paths
+
+
+_REPO_HOST = r'[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?'
+_REPO_PATH = r'[A-Za-z0-9._~/-]*'
+REPOSITORY_URLS = {  # no user name with a password, no spaces, nothing that starts like an option
+    'sftp': (re.compile(rf'sftp:(?:[A-Za-z0-9._-]+@)?(?P<host>{_REPO_HOST}):{_REPO_PATH}'),
+             re.compile(rf'sftp://(?:[A-Za-z0-9._-]+@)?(?P<host>{_REPO_HOST})(?::(?P<port>[0-9]{{1,5}}))?/{_REPO_PATH}')),
+    'rest': (re.compile(rf'rest:https://(?P<host>{_REPO_HOST})(?::(?P<port>[0-9]{{1,5}}))?(?:/{_REPO_PATH})?'),),
+    's3': (re.compile(rf's3:https://(?P<host>{_REPO_HOST})(?::(?P<port>[0-9]{{1,5}}))?/{_REPO_PATH}'),),
+    'rclone': (re.compile(rf'rclone:[A-Za-z0-9_][A-Za-z0-9_.-]*:{_REPO_PATH}'),),
+}
+REPOSITORY_ENV = ('AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_DEFAULT_REGION',
+                  'RESTIC_REST_USERNAME', 'RESTIC_REST_PASSWORD')
+KNOWN_HOST_RE = re.compile(r'[A-Za-z0-9.\[\]:_-]+ (ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]{3}) [A-Za-z0-9+/=]+')
+
+
+def _repository(value: Any, where: str, name: str) -> Repository:
+    d = _obj(value, where, {'url'}, {'password', 'env', 'ssh_key', 'known_host', 'rclone_config', 'allow'})
+    url = _str(d['url'], f'{where}.url')
+    kind = url.partition(':')[0]
+    match = next((m for p in REPOSITORY_URLS.get(kind, ()) if (m := p.fullmatch(url))), None)
+    if match is None:
+        raise ConfigError(f'{where}.url: expected sftp:user@host:/path, sftp://user@host:port//path, rest:https://..., '
+                          f's3:https://... or rclone:remote:path, without a password in it')
+    targets = []
+    if kind != 'rclone':
+        port = match.groupdict().get('port') or (22 if kind == 'sftp' else 443)
+        targets.append((match['host'], _int(int(port), f'{where}.url port', 1, 65535)))
+    for i, item in enumerate(_list(d.get('allow', []), f'{where}.allow', 0, 16)):
+        host, _, port = _str(item, f'{where}.allow[{i}]').rpartition(':')
+        try:
+            if '/' in host:
+                host = str(ipaddress.ip_network(host))
+            elif not re.fullmatch(_REPO_HOST, host):
+                raise ValueError
+            targets.append((host, _int(int(port), f'{where}.allow[{i}]', 1, 65535)))
+        except ValueError:
+            raise ConfigError(f'{where}.allow[{i}]: expected host:port or network/bits:port') from None
+    if 'password' in d:
+        password = _secret(d['password'], f'{where}.password')
+    elif _BAO[0] is not None:
+        password = SecretRef('openbao', f'opstend/apps/workstation/{name}/backup#password', _BAO[0])
+    else:
+        raise ConfigError(f'{where}.password: required without the openbao section')
+    env_in = d.get('env', {})
+    if not isinstance(env_in, dict) or set(env_in) - set(REPOSITORY_ENV):
+        raise ConfigError(f'{where}.env: only {", ".join(REPOSITORY_ENV)}')
+    env = {k: _secret(v, f'{where}.env.{k}') for k, v in env_in.items()}
+    ssh_key = _secret(d['ssh_key'], f'{where}.ssh_key') if 'ssh_key' in d else None
+    known = _str(d['known_host'], f'{where}.known_host', KNOWN_HOST_RE) if 'known_host' in d else None
+    rclone = _secret(d['rclone_config'], f'{where}.rclone_config') if 'rclone_config' in d else None
+    if kind == 'sftp' and (ssh_key is None or known is None):
+        raise ConfigError(f'{where}: sftp needs ssh_key and known_host (the host key line of the server)')
+    if kind == 'rclone' and (rclone is None or not targets):
+        raise ConfigError(f'{where}: rclone needs rclone_config and allow (what it may connect to)')
+    return Repository(kind, url, password, env, ssh_key, known, rclone, targets)
+
+
+def _reader(value: Any) -> BackupReader:
+    d = _obj(value, 'backup_reader', {'vmid', 'bridge', 'ip', 'gateway', 'dns'}, {'vlan'})
+    ip = _str(d['ip'], 'backup_reader.ip')
+    try:
+        if '/' not in ip:
+            raise ValueError
+        ip = str(ipaddress.ip_interface(ip))
+    except ValueError:
+        raise ConfigError('backup_reader.ip: expected address/bits') from None
+    return BackupReader(_int(d['vmid'], 'backup_reader.vmid', 100, 999999999),
+                        _str(d['bridge'], 'backup_reader.bridge', BRIDGE_RE), ip,
+                        _addr(d['gateway'], 'backup_reader.gateway'),
+                        [_addr(x, 'backup_reader.dns') for x in _list(d['dns'], 'backup_reader.dns', 1, 3)],
+                        _int(d['vlan'], 'backup_reader.vlan', 1, 4094) if 'vlan' in d else None)
 
 
 def _volumes(value: Any, where: str) -> dict[str, int]:
@@ -881,7 +980,7 @@ def _openbao(value: Any) -> OpenBao:
 
 def parse_config(data: Any, path: str = '') -> Config:
     d = _obj(data, 'configuration', {'service', 'environment', 'proxmox', 'provisioning', 'defaults', 'workstations'},
-             {'host_display', 'gtt_margin_mib', 'mem_margin_mib', 'openbao', 'bookmark_sources'})
+             {'host_display', 'gtt_margin_mib', 'mem_margin_mib', 'openbao', 'bookmark_sources', 'backup_reader'})
     if d['service'] != 'workstation':
         raise ConfigError('service: expected "workstation"')
     _BAO[0] = None
@@ -927,6 +1026,14 @@ def _parse(d: dict, bao: OpenBao | None, path: str) -> Config:
             for ref in chrome_sources(app):
                 if ref not in sources:
                     raise ConfigError(f'{w.name}.apps[{app["id"]}]: bookmark source {ref} is not in bookmark_sources')
+    reader = _reader(d['backup_reader']) if d.get('backup_reader') is not None else None
+    if reader is None and any(w.repository for w in workstations):
+        raise ConfigError('backup_reader: a backup repository needs the reader VM')
+    if reader is not None:
+        if any(reader.vmid in (w.vmid, w.holder_vmid) for w in workstations):
+            raise ConfigError('backup_reader.vmid: belongs to a workstation or its holder VM')
+        if any(reader.ip.split('/')[0] == i.ip.split('/')[0] for w in workstations for i in w.interfaces):
+            raise ConfigError('backup_reader.ip: belongs to a workstation')
     macs = [i.mac for w in workstations for i in w.interfaces if i.mac]
     if len(set(macs)) != len(macs):
         raise ConfigError('workstations: MAC addresses must be unique')
@@ -967,6 +1074,7 @@ def _parse(d: dict, bao: OpenBao | None, path: str) -> Config:
         host_display=display,
         gtt_margin_mib=_int(d.get('gtt_margin_mib', 4096), 'gtt_margin_mib', 0, 65536),
         mem_margin_mib=_int(d.get('mem_margin_mib', 4096), 'mem_margin_mib', 0, 65536),
+        backup_reader=reader,
         openbao=bao,
         bookmark_sources=sources,
         path=path,
