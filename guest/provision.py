@@ -416,6 +416,11 @@ def validate(doc: dict) -> dict:
         raise Invalid('crash_dumps: expected true or false')
     if not isinstance(doc.setdefault('reverse_path_filter', False), bool):
         raise Invalid('reverse_path_filter: expected true or false')
+    for dev, networks in doc.setdefault('routes', {}).items():
+        if not re.fullmatch(r'eth[0-7]', dev):
+            raise Invalid('routes: bad interface')
+        for network in networks:
+            ipaddress.ip_network(network)
     doc['browser'].setdefault('mirror_console', False)
     names = {u['name'] for u in users}
     doc['console_users'] = list(doc.get('console_users') or [])
@@ -2274,6 +2279,9 @@ ROUTES_HOOKS = [f'/etc/networkd-dispatcher/{state}.d/50-workstation-routes'
 NETWORKD_KEEP = '/etc/systemd/networkd.conf.d/50-workstation.conf'
 
 
+ROUTES_KEPT = '/etc/workstation-routes.json'  # the networks of each card, read by routes.py
+
+
 NETWORKD_CONF = ('# Written by the workstation service (routes.py).\n[Network]\n'
                  'ManageForeignRoutes=no\nManageForeignRoutingPolicyRules=no\n')
 
@@ -2295,10 +2303,14 @@ def setup_routes(doc: dict) -> None:
             run(['systemctl', 'restart', 'systemd-networkd.service'])
         for hook in ROUTES_HOOKS:
             write(hook, f'#!/bin/sh\n# Written by the workstation service.\nexec python3 -B {LIB}/routes.py\n', 0o755)
+        if doc.get('routes'):
+            write(ROUTES_KEPT, json.dumps(doc['routes']) + '\n')
+        else:
+            p(ROUTES_KEPT).unlink(missing_ok=True)
         run(command)
     elif p(NETWORKD_KEEP).exists():
         run([*command, 'clear'])
-        for path in (*ROUTES_HOOKS, NETWORKD_KEEP):
+        for path in (*ROUTES_HOOKS, NETWORKD_KEEP, ROUTES_KEPT):
             p(path).unlink(missing_ok=True)
         run(['systemctl', 'restart', 'systemd-networkd.service'])
 

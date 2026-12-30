@@ -66,6 +66,7 @@ def guest_document(ws: Workstation, prov: Provisioning, console_resolution: str 
                    'encoder_preset': ws.stream.encoder_preset, 'encoder_threads': ws.stream.encoder_threads},
         'source_network': prov.source_network,
         'reverse_path_filter': len(ws.interfaces) > 1,
+        'routes': {f'eth{n}': i.routes for n, i in enumerate(ws.interfaces) if i.routes},  # cloud-init's names
         'console_resolution': console_resolution,
         'timezone': timezone,
         'volumes': sorted(ws.volumes),

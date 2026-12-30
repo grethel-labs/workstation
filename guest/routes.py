@@ -6,24 +6,37 @@ would leave through the wrong card (and the reverse-path check drops the request
 gets a table of its own, used for what carries that card's address as its source. Routes more specific than a
 default (attached networks, routes set by hand or by a VPN) still come first. One card: nothing changes.
 
+What the guest starts by itself takes the default route, except to the networks the configuration names for a
+card (interfaces[].routes, kept in /etc/workstation-routes.json): they go through that card's gateway.
+
     routes.py          set the rules from the addresses and gateways of this moment (networkd-dispatcher)
     routes.py clear    remove them
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 SPECIFIC, PER_CARD = '20000', '20001'  # rule priorities, both before the main table (32766)
 TABLE = 200  # plus the interface index
+PROTO = '201'  # marks the routes of the configured networks as ours
+KEPT = '/etc/workstation-routes.json'
 
 
-def plan(family: str, addresses: list[dict], routes: list[dict]) -> list[list[str]]:
+def _gateways(routes: list[dict]) -> dict[str, str]:
+    """The gateway of each card, from the default routes."""
     gateways: dict[str, str] = {}
     for route in sorted(routes, key=lambda r: r.get('metric', 0)):
         if route.get('gateway') and route.get('dev'):
             gateways.setdefault(route['dev'], route['gateway'])
+    return gateways
+
+
+def plan(family: str, addresses: list[dict], routes: list[dict]) -> list[list[str]]:
+    gateways = _gateways(routes)
     if len(gateways) < 2:
         return []
     out = []
@@ -63,7 +76,23 @@ def _there(run, family: str, tables: set[str]) -> tuple[list, list]:
                    if str(r.get('table')) in tables))
 
 
-def apply(run, clear: bool = False) -> None:
+def _networks(run, family: str, defaults: list[dict], networks: dict[str, list[str]]) -> None:
+    """Route the configured networks through their card. `replace` swaps a network's old gateway for the new one
+    at once, so there is no moment in which it takes the default route."""
+    gateways = _gateways(defaults)
+    wanted = {(str(net), gateways[dev], dev) for dev, nets in networks.items() if dev in gateways
+              for net in map(ipaddress.ip_network, nets) if f'-{net.version}' == family}
+    there = {(str(ipaddress.ip_network(r['dst'])), r.get('gateway'), r.get('dev'))
+             for r in json.loads(run(['ip', '-j', family, 'route', 'show', 'table', 'main', 'proto', PROTO]) or '[]')
+             if r.get('dst') != 'default'}
+    for net, gateway, dev in sorted(wanted - there):
+        run(['ip', family, 'route', 'replace', net, 'via', gateway, 'dev', dev, 'onlink', 'proto', PROTO])
+    named = {net for net, _, _ in wanted}
+    for net, gateway, dev in sorted(r for r in there if r[0] not in named):
+        run(['ip', family, 'route', 'del', net, 'via', gateway, 'dev', dev, 'proto', PROTO])
+
+
+def apply(run, clear: bool = False, networks: dict[str, list[str]] | None = None) -> None:
     """run(argv) gives the output, None when the command failed. What is already so is not touched: the hook
     also runs when nothing changed, and removing the rules would let a running stream leave the wrong way."""
     for family in ('-4', '-6'):
@@ -71,10 +100,13 @@ def apply(run, clear: bool = False) -> None:
         if not clear:
             addresses = json.loads(run(['ip', '-j', family, 'addr', 'show']) or '[]')
             defaults = json.loads(run(['ip', '-j', family, 'route', 'show', 'table', 'main', 'default']) or '[]')
+            _networks(run, family, defaults, networks or {})
             commands = plan(family, addresses, defaults)
             rules, tables = _wanted(commands)
             if _there(run, family, {t for t, _, _ in tables}) == (rules, tables):
                 continue
+        else:
+            _networks(run, family, [], {})
         for priority in (SPECIFIC, PER_CARD):
             while run(['ip', family, 'rule', 'del', 'priority', priority]) is not None:
                 pass
@@ -89,5 +121,12 @@ def _run(argv: list[str]) -> str | None:
     return done.stdout if done.returncode == 0 else None
 
 
+def _kept() -> dict[str, list[str]]:
+    try:
+        return json.loads(Path(KEPT).read_text())
+    except FileNotFoundError:
+        return {}
+
+
 if __name__ == '__main__':
-    apply(_run, clear=sys.argv[1:] == ['clear'])
+    apply(_run, clear=sys.argv[1:] == ['clear'], networks=_kept())

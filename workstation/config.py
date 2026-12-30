@@ -27,6 +27,7 @@ STORAGE_RE = re.compile(r'^[A-Za-z][A-Za-z0-9_.-]{0,63}$')
 BRIDGE_RE = re.compile(r'^[A-Za-z][A-Za-z0-9_.-]{0,15}$')
 IFACE_NAME_RE = re.compile(r'^[a-z][a-z0-9-]{0,14}$')
 MAC_RE = re.compile(r'^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$')
+MAX_ROUTES = 64
 MAX_INTERFACES = 8
 IMAGE_RE = re.compile(r'^[A-Za-z][A-Za-z0-9_.-]{0,63}:import/[A-Za-z0-9_.+-]{1,200}$')
 SSH_PUB_RE = re.compile(r'^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/=]{20,1024}( [^\n\r]{0,200})?$')
@@ -163,6 +164,7 @@ class Interface:
     dhcp: bool = False
     vlan: int | None = None
     mac: str | None = None  # upper case; None: Proxmox picks one and it is kept
+    routes: list[str] = field(default_factory=list)  # networks reached through this card's gateway
 
 
 @dataclass(frozen=True)
@@ -594,7 +596,7 @@ def _ip_interface(value: Any, where: str) -> str:
 
 
 def _interface(value: Any, where: str) -> Interface:
-    d = _obj(value, where, {'name', 'bridge'}, {'vlan', 'mac', 'dhcp', 'ip', 'gateway', 'dns'})
+    d = _obj(value, where, {'name', 'bridge'}, {'vlan', 'mac', 'dhcp', 'ip', 'gateway', 'dns', 'routes'})
     name = _str(d['name'], f'{where}.name', IFACE_NAME_RE)
     bridge = _str(d['bridge'], f'{where}.bridge', BRIDGE_RE)
     vlan = _int(d['vlan'], f'{where}.vlan', 1, 4094) if 'vlan' in d else None
@@ -615,7 +617,16 @@ def _interface(value: Any, where: str) -> Interface:
         if ipaddress.ip_address(gateway) not in ipaddress.ip_interface(ip).network:
             raise ConfigError(f'{where}.gateway: expected an address in {ipaddress.ip_interface(ip).network}')
     dns = [_addr(a, f'{where}.dns') for a in _list(d.get('dns', []), f'{where}.dns', 0, 3)]
-    return Interface(name, bridge, ip, gateway, dns, dhcp, vlan, mac)
+    routes = [_cidr(n, f'{where}.routes') for n in _list(d.get('routes', []), f'{where}.routes', 0, MAX_ROUTES)]
+    if routes and not dhcp and gateway is None:
+        raise ConfigError(f'{where}.routes: needs a gateway on this interface (its own or by DHCP)')
+    family = 4 if dhcp else ipaddress.ip_interface(ip).version
+    for net in map(ipaddress.ip_network, routes):
+        if net.version != family:
+            raise ConfigError(f'{where}.routes: {net}: expected IPv{family}, like the interface\'s gateway')
+        if net.prefixlen == 0:
+            raise ConfigError(f'{where}.routes: {net} is the default route; name networks')
+    return Interface(name, bridge, ip, gateway, dns, dhcp, vlan, mac, routes)
 
 
 def _interfaces(value: Any, where: str, source_network: str) -> list[Interface]:
@@ -633,6 +644,15 @@ def _interfaces(value: Any, where: str, source_network: str) -> list[Interface]:
         for b in range(a + 1, len(nets)):
             if nets[a].version == nets[b].version and nets[a].overlaps(nets[b]):
                 raise ConfigError(f'{where}: the networks {nets[a]} and {nets[b]} overlap')
+    routes = [ipaddress.ip_network(r) for i in out for r in i.routes]
+    if routes and len(out) == 1:
+        raise ConfigError(f'{where}[0].routes: of use only with more than one interface')
+    if len(set(routes)) != len(routes):
+        raise ConfigError(f'{where}: a network in routes belongs to only one interface')
+    for route in routes:
+        for net in nets:
+            if route.version == net.version and route.subnet_of(net):
+                raise ConfigError(f'{where}: routes: {route} is in the attached network {net}')
     mgmt = out[0]
     if mgmt.dhcp:
         raise ConfigError(f'{where}[0]: the first interface is the management interface; it needs a static ip')

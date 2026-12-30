@@ -116,6 +116,24 @@ class InterfacesConfigTest(unittest.TestCase):
         del data['workstations'][0]['interfaces']
         self.rejects(data, 'set network or interfaces')
 
+    def test_networks_reached_through_a_card(self):
+        ws = parse_config(with_interfaces(MGMT, {**LAN, 'routes': ['192.168.7.0/24', '10.60.0.0/16']})).workstations[0]
+        self.assertEqual([i.routes for i in ws.interfaces], [[], ['192.168.7.0/24', '10.60.0.0/16']])
+
+    def test_routes_that_cannot_work_are_rejected(self):
+        static = {'name': 'lan', 'bridge': 'vmbr0', 'ip': '10.0.1.5/24'}
+        for lan, text in (({**LAN, 'routes': ['0.0.0.0/0']}, 'the default route'),
+                          ({**LAN, 'routes': ['10.60.0.1/16']}, 'interfaces[1].routes'),
+                          ({**LAN, 'routes': ['fd00:1::/64']}, 'IPv4'),
+                          ({**LAN, 'routes': ['10.0.0.0/24']}, 'attached'),
+                          ({**LAN, 'routes': ['10.0.0.128/25']}, 'attached'),
+                          ({**static, 'routes': ['10.60.0.0/16']}, 'needs a gateway')):
+            with self.subTest(lan=lan):
+                self.rejects(with_interfaces(MGMT, lan), text)
+        self.rejects(with_interfaces({**MGMT, 'routes': ['10.60.0.0/16']}), 'more than one interface')
+        self.rejects(with_interfaces({**MGMT, 'routes': ['10.60.0.0/16']}, {**LAN, 'routes': ['10.60.0.0/16']}),
+                     'only one interface')
+
     def test_duplicates_and_overlaps(self):
         self.rejects(with_interfaces(MGMT, {**LAN, 'name': 'mgmt'}), 'names must be unique')
         self.rejects(with_interfaces(MGMT, {**LAN, 'bridge': 'vmbr1'}), 'same bridge and VLAN')

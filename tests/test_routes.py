@@ -1,5 +1,6 @@
 """With several network cards a request is answered through the card it came in on."""
 import json
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -43,6 +44,61 @@ class Plan(unittest.TestCase):
     def test_the_lower_metric_wins_among_two_gateways_of_one_card(self):
         more = TWO + [{'dst': 'default', 'gateway': '192.168.1.254', 'dev': 'eth1', 'metric': 900}]
         self.assertNotIn('192.168.1.254', str(routes.plan('-4', ADDRS, more)))
+
+
+class Networks(unittest.TestCase):
+    """Networks the configuration names for a card (interfaces[].routes)."""
+
+    WANTED = {'eth1': ['10.60.0.0/16', '192.168.4.7/32', 'fd00:1::/64']}
+
+    def kernel(self, there, defaults=TWO):
+        asked = []
+
+        def run(argv):
+            asked.append(' '.join(argv))
+            if argv[1] == '-j':
+                if 'proto' in argv:
+                    return json.dumps(there if argv[2] == '-4' else [])
+                if argv[2] == '-6' or argv[3] == 'rule':
+                    return '[]'
+                return json.dumps(ADDRS if argv[3] == 'addr' else defaults if 'main' in argv else [])
+            return None if argv[2:4] == ['rule', 'del'] else ''
+        return run, asked
+
+    def test_they_go_through_that_cards_gateway(self):
+        run, asked = self.kernel([])
+        routes.apply(run, networks=self.WANTED)
+        self.assertIn('ip -4 route replace 10.60.0.0/16 via 192.168.1.1 dev eth1 onlink proto 201', asked)
+        self.assertIn('ip -4 route replace 192.168.4.7/32 via 192.168.1.1 dev eth1 onlink proto 201', asked)
+        self.assertFalse([a for a in asked if 'fd00:1::' in a])  # the card has no IPv6 gateway
+
+    def test_nothing_is_touched_when_they_are_there(self):
+        there = [{'dst': '10.60.0.0/16', 'gateway': '192.168.1.1', 'dev': 'eth1'},
+                 {'dst': '192.168.4.7', 'gateway': '192.168.1.1', 'dev': 'eth1'}]
+        run, asked = self.kernel(there)
+        routes.apply(run, networks=self.WANTED)
+        self.assertFalse([a for a in asked if 'proto 201' in a and '-j' not in a])
+
+    def test_a_network_no_longer_named_and_an_old_gateway_go(self):
+        there = [{'dst': '10.70.0.0/16', 'gateway': '192.168.1.1', 'dev': 'eth1'},
+                 {'dst': '10.60.0.0/16', 'gateway': '192.168.1.254', 'dev': 'eth1'}]
+        run, asked = self.kernel(there)
+        routes.apply(run, networks=self.WANTED)
+        self.assertIn('ip -4 route del 10.70.0.0/16 via 192.168.1.1 dev eth1 proto 201', asked)
+        self.assertFalse([a for a in asked if 'route del 10.60' in a])  # replace swaps it
+        self.assertIn('ip -4 route replace 10.60.0.0/16 via 192.168.1.1 dev eth1 onlink proto 201', asked)
+
+    def test_a_card_without_its_gateway_yet_gets_none(self):
+        # DHCP has not answered: the hook runs again when it has
+        run, asked = self.kernel([], defaults=TWO[:1])
+        routes.apply(run, networks=self.WANTED)
+        self.assertFalse([a for a in asked if 'route replace 10.60' in a])
+
+    def test_clear_takes_them_away(self):
+        run, asked = self.kernel([{'dst': '10.60.0.0/16', 'gateway': '192.168.1.1', 'dev': 'eth1'}])
+        routes.apply(run, clear=True, networks=self.WANTED)
+        self.assertIn('ip -4 route del 10.60.0.0/16 via 192.168.1.1 dev eth1 proto 201', asked)
+        self.assertFalse([a for a in asked if 'replace' in a])
 
 
 class Apply(unittest.TestCase):
@@ -110,6 +166,59 @@ class Apply(unittest.TestCase):
             return json.dumps(TWO[:1]) if argv[1] == '-j' and 'main' in argv else run(argv)
         routes.apply(one_card)
         self.assertIn(['ip', '-4', 'rule', 'del', 'priority', '20001'], asked)
+
+
+NAMESPACE = r"""
+import json, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import routes
+def ip(*a): return subprocess.run(['ip', *a], check=True, capture_output=True, text=True).stdout
+def way(to, *src): return json.loads(ip('-j', 'route', 'get', to, *src))[0]
+ip('link', 'set', 'lo', 'up')
+for dev, own in (('eth0', '10.0.0.5/24'), ('eth1', '192.168.1.7/24')):
+    ip('link', 'add', dev, 'type', 'dummy'); ip('addr', 'add', own, 'dev', dev); ip('link', 'set', dev, 'up')
+ip('route', 'add', 'default', 'via', '10.0.0.1', 'dev', 'eth0')
+ip('route', 'add', 'default', 'via', '192.168.1.1', 'dev', 'eth1', 'metric', '200')
+ip('route', 'add', '10.80.0.0/16', 'via', '192.168.1.1', 'dev', 'eth1')      # one somebody set by hand
+seen = {'before': way('10.60.0.10')['dev']}
+routes.apply(routes._run, networks={'eth1': ['10.60.0.0/16', '10.80.0.0/16']})
+new = way('10.60.0.10')
+seen['after'] = [new['dev'], new['gateway'], new['prefsrc']]
+seen['by hand'] = way('10.80.1.1')['dev']
+seen['elsewhere'] = way('8.8.8.8')['dev']
+kept = ip('route', 'show', 'table', 'all')
+routes.apply(routes._run, networks={'eth1': ['10.60.0.0/16', '10.80.0.0/16']})
+seen['again'] = ip('route', 'show', 'table', 'all') == kept
+ip('route', 'del', 'default', 'via', '192.168.1.1', 'dev', 'eth1', 'metric', '200')
+ip('route', 'add', 'default', 'via', '192.168.1.254', 'dev', 'eth1', 'metric', '200')
+routes.apply(routes._run, networks={'eth1': ['10.60.0.0/16']})
+seen['new gateway'] = way('10.60.0.10')['gateway']
+seen['no longer named'] = way('10.80.1.1')['dev']
+routes.apply(routes._run, clear=True)
+seen['cleared'] = way('10.60.0.10')['dev']
+print(json.dumps(seen))
+"""
+
+
+def namespaces() -> bool:
+    try:
+        return subprocess.run(['unshare', '-rn', 'ip', 'link', 'add', 'x', 'type', 'dummy'], capture_output=True,
+                              timeout=20).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+@unittest.skipUnless(namespaces(), 'needs unprivileged network namespaces')
+class Kernel(unittest.TestCase):
+    def test_a_real_kernel_sends_the_networks_through_the_card(self):
+        done = subprocess.run(['unshare', '-rn', sys.executable, '-c', NAMESPACE, str(ROOT / 'guest')],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout), {
+            'before': 'eth0', 'after': ['eth1', '192.168.1.1', '192.168.1.7'], 'by hand': 'eth1',
+            'elsewhere': 'eth0', 'again': True, 'new gateway': '192.168.1.254', 'no longer named': 'eth0',
+            'cleared': 'eth0'})
+        self.assertEqual(done.stderr, '')
 
 
 if __name__ == '__main__':

@@ -446,6 +446,14 @@
                     "type": "string"
                   },
                   "description": "joined over all interfaces into one list of at most 3"
+                },
+                "routes": {
+                  "type": "array",
+                  "maxItems": 64,
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "networks the workstation reaches through this interface's gateway instead of the default route; needs several interfaces"
                 }
               }
             },

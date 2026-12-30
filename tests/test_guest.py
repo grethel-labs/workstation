@@ -860,6 +860,15 @@ class ProvisionDryRun(unittest.TestCase):
         self.assertIn(['python3', '-B', '/usr/local/lib/workstation/routes.py'],
                       [c['argv'] for c in self.commands()])
 
+    def test_networks_of_a_card_are_kept_for_the_route_program(self):
+        kept = '/etc/workstation-routes.json'
+        self.run_provision(document(reverse_path_filter=True, routes={'eth1': ['10.60.0.0/16']}))
+        self.assertEqual(json.loads(self.read(kept)), {'eth1': ['10.60.0.0/16']})
+        self.run_provision(document(reverse_path_filter=True))
+        self.assertFalse(self.exists(kept))
+        self.provision_failing(document(reverse_path_filter=True, routes={'eth1': ['10.60.0.0/16; reboot']}))
+        self.provision_failing(document(reverse_path_filter=True, routes={'eth1 up': ['10.60.0.0/16']}))
+
     def test_one_interface_gets_no_routing_rules_and_loses_earlier_ones(self):
         self.run_provision(document())
         self.assertFalse(self.exists(self.HOOK))
